@@ -176,56 +176,159 @@
         return _shapePartes(raw);
     }
 
-    // Mapa advogado(idPessoa) → [{ nomeParte, polo }]
+    // Índice de advogados e partes:
+    //   byId[idPessoa]   → [{ nomeParte, polo }]
+    //   byNome[nomeNorm] → [{ nomeParte, polo }]
     // Um advogado pode representar múltiplas partes (ex: mesmo escritório para 2+ reclamadas)
     function _buildAdvogadoPartesMap(partesRaw) {
-        const mapa = {};
+        const byId = {};
+        const byNome = {};
+        const ativo = [];
+        const passivo = [];
+        function addEntry(mapObj, key, nomeParte, polo) {
+            if (!key) return;
+            if (!mapObj[key]) mapObj[key] = [];
+            const jaExiste = mapObj[key].some(function(e) { return e.nomeParte === nomeParte && e.polo === polo; });
+            if (!jaExiste) mapObj[key].push({ nomeParte: nomeParte, polo: polo });
+        }
         function registrar(lista, polo) {
             for (const parte of (lista || [])) {
                 const nomeParte = (parte.nome || '').trim();
+                if (!nomeParte) continue;
+                if (polo === 'ATIVO') ativo.push({ nome: nomeParte });
+                if (polo === 'PASSIVO') passivo.push({ nome: nomeParte });
+                const idParte = parte.idPessoa || parte.id;
+                addEntry(byId, idParte, nomeParte, polo);
+                addEntry(byNome, _normalize(nomeParte), nomeParte, polo);
                 for (const repr of (parte.representantes || [])) {
                     const id = repr.idPessoa || repr.id;
-                    if (!id) continue;
-                    if (!mapa[id]) mapa[id] = [];
-                    const jaExiste = mapa[id].some(function(e) { return e.nomeParte === nomeParte; });
-                    if (!jaExiste) mapa[id].push({ nomeParte: nomeParte, polo: polo });
+                    const nomeRep = _normalize(repr.nome || '');
+                    addEntry(byId, id, nomeParte, polo);
+                    addEntry(byNome, nomeRep, nomeParte, polo);
                 }
             }
         }
-        registrar(partesRaw.ATIVO, 'ATIVO');
-        registrar(partesRaw.PASSIVO, 'PASSIVO');
-        registrar(partesRaw.TERCEIROS, 'TERCEIROS');
-        return mapa;
+        if (partesRaw) {
+            registrar(partesRaw.ATIVO, 'ATIVO');
+            registrar(partesRaw.PASSIVO, 'PASSIVO');
+            registrar(partesRaw.TERCEIROS, 'TERCEIROS');
+        }
+        return { byId, byNome, ativo, passivo };
     }
 
-    // Resolve a parte peticionante de um recurso via pipeline:
-    //   1. GET /documentos/id/{idDoc} → idPessoaInclusao → mapa advogado
-    //   2. Fallback: match título × nomes das partes
-    async function _resolverPartePeticionante(rec, advMap, passivo) {
-        // Estratégia 1: idPessoaInclusao → advogado → partes
-        if (rec.idDoc) {
+    function _inferirPoloDasPartes(partesEncontradas) {
+        if (!Array.isArray(partesEncontradas) || partesEncontradas.length === 0) return null;
+        const temPassivo = partesEncontradas.some(function(p) { return p.polo === 'PASSIVO'; });
+        const temAtivo = partesEncontradas.some(function(p) { return p.polo === 'ATIVO'; });
+        if (temPassivo && !temAtivo) return 'PASSIVO';
+        if (temAtivo && !temPassivo) return 'ATIVO';
+        if (temPassivo) return 'PASSIVO';
+        return partesEncontradas[0].polo || null;
+    }
+
+    // Resolve o responsável (polo + partes) de um recurso priorizando metadados da timeline:
+    //   1. timeline._raw: idSignatario/idUsuario → advIndex.byId
+    //   2. timeline._raw: nomeSignatario/nomeResponsavel → advIndex.byNome
+    //   3. timeline._raw: tipoPolo / participacaoProcesso (ativo vs passivo)
+    //   4. GET /documentos/id/{idDoc}: idPessoaInclusao / signatario / criador → advIndex
+    //   5. Fallback: primeira página do PDF (somente se ainda indefinido ou PASSIVO com 2+ reclamadas)
+    async function _resolverResponsavelRecurso(rec, advIndex, passivo, idProc) {
+        const raw = (rec && rec._raw) ? rec._raw : {};
+        const byId = (advIndex && advIndex.byId) ? advIndex.byId : {};
+        const byNome = (advIndex && advIndex.byNome) ? advIndex.byNome : {};
+        const ativoLista = (advIndex && advIndex.ativo) ? advIndex.ativo : [];
+
+        // 1. idSignatario / idUsuario direto da timeline
+        const idSig = raw.idSignatario || raw.idUsuario || null;
+        if (idSig && byId[idSig]) {
+            const partes = byId[idSig];
+            return { partes, polo: _inferirPoloDasPartes(partes), metodo: 'timeline-idSignatario' };
+        }
+
+        // 2. nomeSignatario / nomeResponsavel direto da timeline (cobre 2º Grau onde idSignatario não vem)
+        const nomesCandidatos = [raw.nomeSignatario, raw.nomeResponsavel, rec.nomeParte].filter(Boolean);
+        for (const n of nomesCandidatos) {
+            const norm = _normalize(n);
+            if (norm && byNome[norm]) {
+                const partes = byNome[norm];
+                return { partes, polo: _inferirPoloDasPartes(partes), metodo: 'timeline-nomeSignatario' };
+            }
+        }
+
+        // 3. tipoPolo / participacaoProcesso direto da timeline
+        const tipoPoloNorm = _normalize(raw.tipoPolo || raw.polo || '');
+        const partProcNorm = _normalize(raw.participacaoProcesso || '');
+        const ehAtivoTimeline =
+            tipoPoloNorm === 'ativo' ||
+            (/\b(reclamante|autor|autora|exequente|requerente|impetrante)\b/.test(partProcNorm) &&
+             !/\b(reclamad|reu|executad|requerid)\b/.test(partProcNorm));
+        if (ehAtivoTimeline) {
+            const partesAtivo = ativoLista.length > 0
+                ? [{ nomeParte: ativoLista[0].nome, polo: 'ATIVO' }]
+                : [];
+            return { partes: partesAtivo, polo: 'ATIVO', metodo: 'timeline-tipoPolo' };
+        }
+
+        const ehPassivoTimeline =
+            tipoPoloNorm === 'passivo' ||
+            /\b(reclamad|reu|executad|requerid)\b/.test(partProcNorm);
+
+        // 4. GET /documentos/id/{idDoc} → idPessoaInclusao / signatario / criador
+        if (rec && rec.idDoc) {
             try {
-                const meta = await _fetchDocMeta(rec.idDoc);
-                if (meta.idPessoaInclusao && advMap[meta.idPessoaInclusao]) {
-                    return { partes: advMap[meta.idPessoaInclusao], metodo: 'advogado' };
+                const meta = await _fetchDocMeta(rec.idDoc, idProc);
+                if (meta) {
+                    if (meta.idPessoaInclusao && byId[meta.idPessoaInclusao]) {
+                        const partes = byId[meta.idPessoaInclusao];
+                        return { partes, polo: _inferirPoloDasPartes(partes), metodo: 'docMeta-idPessoaInclusao' };
+                    }
+                    const metaNomes = [meta.signatario, meta.criador].filter(Boolean);
+                    for (const mn of metaNomes) {
+                        const norm = _normalize(mn);
+                        if (norm && byNome[norm]) {
+                            const partes = byNome[norm];
+                            return { partes, polo: _inferirPoloDasPartes(partes), metodo: 'docMeta-signatario' };
+                        }
+                    }
                 }
             } catch (e) {
                 warn('[prep] docMeta falhou para idDoc=' + rec.idDoc + ':', e.message);
             }
         }
-        // Estratégia 2: match título × nomes das partes (fallback)
-        var tituloNorm = _normalize(rec.titulo || '');
-        var matches = [];
-        for (var p = 0; p < passivo.length; p++) {
+
+        // Se a timeline já confirmou PASSIVO e há só 1 reclamada, não precisa ler PDF
+        if (ehPassivoTimeline && Array.isArray(passivo) && passivo.length === 1) {
+            return {
+                partes: [{ nomeParte: passivo[0].nome, polo: 'PASSIVO' }],
+                polo: 'PASSIVO',
+                metodo: 'timeline-tipoPolo-passivo-unico',
+            };
+        }
+
+        // 5. Fallback: título × nomes das partes passivas
+        var tituloNorm = _normalize((rec && rec.titulo) || '');
+        var matchesTitulo = [];
+        for (var p = 0; p < (passivo || []).length; p++) {
             var pNorm = _normalize(passivo[p].nome);
             var palavras = pNorm.split(/\s+/).filter(Boolean);
             if (palavras.length >= 2 &&
                 tituloNorm.indexOf(palavras[0]) !== -1 &&
                 tituloNorm.indexOf(palavras[palavras.length - 1]) !== -1) {
-                matches.push({ nomeParte: passivo[p].nome, polo: 'PASSIVO' });
+                matchesTitulo.push({ nomeParte: passivo[p].nome, polo: 'PASSIVO' });
             }
         }
-        if (matches.length > 0) return { partes: matches, metodo: 'titulo' };
+        if (matchesTitulo.length > 0) {
+            return { partes: matchesTitulo, polo: 'PASSIVO', metodo: 'titulo' };
+        }
+
+        // 6. Último fallback: primeira página do PDF (somente quando polo já é PASSIVO com 2+ reclamadas
+        // ou quando todos os metadados da timeline/docMeta estavam ausentes)
+        if (ehPassivoTimeline) {
+            const resPdf = await _resolverPartePorConteudoRecurso(rec, passivo, idProc);
+            if (resPdf) return { partes: resPdf.partes, polo: 'PASSIVO', metodo: resPdf.metodo };
+            return { partes: [], polo: 'PASSIVO', metodo: 'timeline-tipoPolo-passivo' };
+        }
+
         return null;
     }
 
@@ -293,20 +396,24 @@
 
     // Classifica item da timeline sem tocar no DOM.
     function _classifyItem(item) {
+        const tipoNorm = _normalize(item.tipo || '');
         const low = _normalize(
             (item.titulo || '') + ' ' +
             (item.nomeDocumento || '') + ' ' +
             (item.descricao || '') + ' ' +
             (item.tipo || '')
         );
+        const ehNaoRecurso =
+            /\b(decis[aã]o|despacho|certid[aã]o|intima[cç][aã]o|of[ií]cio|contrarraz[oõ]es|contra[\s-]*raz[oõ]es)\b/.test(tipoNorm) ||
+            /\b(decis[aã]o|despacho|certid[aã]o|intima[cç][aã]o|contrarraz[oõ]es|contra[\s-]*raz[oõ]es)\b/.test(low);
 
         let categoria = 'outro';
         if (/senten[cç]a/.test(low)) categoria = 'sentenca';
         else if (/acord[aã]o/.test(low) && !/intima/.test(low)) categoria = 'acordao';
         else if (/despacho/.test(low) || (/decis[aã]o/.test(low) && /despacho/.test(low))) categoria = 'despacho';
-        else if (/recurso de revista/.test(low)) categoria = 'RR';
-        else if (/recurso[\s-]*adesivo/.test(low)) categoria = 'RA';
-        else if (/recurso ordin[aá]rio/.test(low)) categoria = 'RO';
+        else if (!ehNaoRecurso && /recurso de revista/.test(low)) categoria = 'RR';
+        else if (!ehNaoRecurso && /recurso[\s-]*adesivo/.test(low)) categoria = 'RA';
+        else if (!ehNaoRecurso && /recurso ordin[aá]rio/.test(low)) categoria = 'RO';
         else if (/edital/.test(low)) categoria = 'edital';
         else if (/periciai.*aj.*jt|periciai.*aj|perito.*aj.*jt/.test(low)) categoria = 'hon_ajjt';
 
@@ -317,7 +424,10 @@
             titulo: item.titulo || '',
             tipo: item.tipo || '',
             data: _normData(item.data || item.atualizadoEm || ''),
-            polo: item.polo || item.tipoItemTimeline || null,
+            polo: item.tipoPolo || item.polo || item.tipoItemTimeline || null,
+            participacaoProcesso: item.participacaoProcesso || null,
+            idSignatario: item.idSignatario || item.idUsuario || null,
+            nomeSignatario: item.nomeSignatario || item.nomeResponsavel || null,
             nomeParte: item.nomeParte || item.nomeAutor || null,
             anexos: (item.anexos || []).map(function(a) {
                 return {
@@ -1214,7 +1324,7 @@
         return { sentencaAlvo, sentencaDados };
     }
 
-    async function _extrairDepositosDaTimeline(items, passivo, idProc) {
+    async function _extrairDepositosDaTimeline(items, passivo, idProc, advIndex) {
         const procIdEfetivo = idProc || _idProcesso();
         const todosRecursos = (items || []).filter(function(i) {
             return i.categoria === 'RO' || i.categoria === 'RR' || i.categoria === 'RA';
@@ -1230,15 +1340,20 @@
             const recItemIdx = items.indexOf(rec);
             const ocorreuDepoisDoAcordao = oldestAcordaoItemIdx !== -1 && recItemIdx < oldestAcordaoItemIdx;
 
-            const resolucaoConteudo = await _resolverPartePorConteudoRecurso(rec, passivo, procIdEfetivo);
-            const nomesPartes = resolucaoConteudo
-                ? resolucaoConteudo.partes.map(function(p) { return p.nomeParte; }).join(' + ')
-                : '';
-            const polo = resolucaoConteudo
-                ? 'PASSIVO'
+            const resolucao = await _resolverResponsavelRecurso(rec, advIndex, passivo, procIdEfetivo);
+            const polo = (resolucao && resolucao.polo)
+                ? resolucao.polo
                 : _detectarPoloPassivo(rec._raw, passivo);
+            const partesPassivas = resolucao
+                ? (resolucao.partes || []).filter(function(p) { return p.polo === 'PASSIVO'; })
+                : [];
+            const nomesPartes = partesPassivas.length > 0
+                ? partesPassivas.map(function(p) { return p.nomeParte; }).join(' + ')
+                : (resolucao && resolucao.partes ? resolucao.partes.map(function(p) { return p.nomeParte; }).join(' + ') : '');
 
-            dbg('[prep] Recurso', rec.categoria, '(idProc=' + procIdEfetivo + ') → parte:', nomesPartes, '(' + polo + ') via', resolucaoConteudo ? resolucaoConteudo.metodo : 'não localizada no conteúdo');
+            dbg('[prep] Recurso', rec.categoria, '(idProc=' + procIdEfetivo + ') → parte:', nomesPartes, '(' + polo + ') via', resolucao ? resolucao.metodo : 'não localizada');
+
+            if (polo === 'ATIVO') continue;
 
             if (polo === 'PASSIVO') {
                 recursosPassivo.push({
@@ -1296,8 +1411,11 @@
 
         console.log('[prep.js] Iniciando extração de custas e depósitos do processo relacionado id=' + idRel);
         let partesRel = { ativo: [], passivo: [], outros: [] };
+        let advIndexRel = null;
         try {
-            partesRel = await _fetchPartes(idRel);
+            const partesRawRel = await _get(_base(idRel) + '/partes');
+            partesRel = _shapePartes(partesRawRel);
+            advIndexRel = _buildAdvogadoPartesMap(partesRawRel);
         } catch (e) {
             warn('[prep] Falha ao buscar partes do relacionado id=' + idRel + ':', e.message);
         }
@@ -1310,7 +1428,7 @@
         const acordaos = items.filter(function(i) { return i.categoria === 'acordao'; });
 
         const { sentencaAlvo, sentencaDados } = await _extrairSentencaDaTimeline(items, passivoRel, idRel);
-        const { depositos, recursosPassivo } = await _extrairDepositosDaTimeline(items, passivoRel, idRel);
+        const { depositos, recursosPassivo } = await _extrairDepositosDaTimeline(items, passivoRel, idRel, advIndexRel);
 
         return {
             origem: 'relacionado',
@@ -1355,7 +1473,7 @@
                 ? partesData.passivo
                 : partes.passivo || [];
             const advMap = _buildAdvogadoPartesMap(partesRaw);
-            dbg('[prep] Passivo:', passivo.length, 'parte(s), advMap:', Object.keys(advMap).length, 'advogado(s)');
+            dbg('[prep] Passivo:', passivo.length, 'parte(s), advMap:', Object.keys(advMap.byId).length, 'id(s) /', Object.keys(advMap.byNome).length, 'nome(s)');
 
             // 2. Timeline via API
             const rawItems = await _fetchTimeline();
@@ -1418,7 +1536,7 @@
             }
 
             // 6. Depositos - mesma funcao compartilhada com processo relacionado
-            const { depositos, recursosPassivo } = await _extrairDepositosDaTimeline(items, passivo);
+            const { depositos, recursosPassivo } = await _extrairDepositosDaTimeline(items, passivo, null, advMap);
 
             // 7. Editais - partes intimadas
             let partesIntimadasEdital = [];

@@ -2051,7 +2051,9 @@
             const custasSentenca = prep.sentenca?.custas || '';
             const dataSentenca = prep.sentenca?.data || '';
             const temCustasPlanilha = !!custasPlanilha;
-            const temRecurso = (prep.recursosPassivo && prep.recursosPassivo.length > 0) || (prep.depositos && prep.depositos.length > 0);
+            const temRecursoPassivo =
+                (Array.isArray(prep.recursosPassivo) && prep.recursosPassivo.length > 0) ||
+                (Array.isArray(prep.depositos) && prep.depositos.some(d => d && d.polo === 'PASSIVO'));
 
             if (temCustasPlanilha && $('val-custas')) {
                 $('val-custas').value = custasPlanilha;
@@ -2095,13 +2097,13 @@
                 if (isCumprimento) {
                     if (temCustasPlanilha) {
                         custasStatusEl.value = 'devidas';
-                    } else if (temRecurso) {
+                    } else if (temRecursoPassivo) {
                         custasStatusEl.value = 'recurso';
                     } else {
                         custasStatusEl.value = 'devidas';
                     }
                 } else {
-                    custasStatusEl.value = temRecurso ? 'pagas' : 'devidas';
+                    custasStatusEl.value = temRecursoPassivo ? 'pagas' : 'devidas';
                 }
             }
         }

@@ -53,7 +53,7 @@ const _pgNormNome = s => (s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toUp
 // Extrai nome e valor da descrição do mandado de pagamento.
 // Ex.: "(Alvará - SISCONDJ-JT - MARIA JUSCILENE BATISTA VELOSO (R$ 20.887,12))"
 function _pgParseMandado(doc) {
-    const t = (doc.desc || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+    const t = ((doc.texto || '') + ' ' + (doc.desc || '')).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
     const mVal = t.match(/r\$\s*([\d.]+,\d{2})/i);
     if (!mVal) return null;
     const nome = t.replace(/[()]/g, ' ')
@@ -112,11 +112,14 @@ function _pgAnalisarConteudoAlvara(bruto) {
         (/conta\s+vinculada\s+do\s+fgts/.test(norm) && /seguro[\s-]+desemprego/.test(norm)) ||
         (/libera[cç]ao\s+do\s+fgts|levantamento\s+do\s+fgts/.test(norm) && !/deposito\s+judicial\s+trabalhista/.test(norm));
 
-    // 2) Extrai beneficiário/favorecido em múltiplos formatos (SISCONDJ, alvará HTML clássico, FGTS/SD)
+    // 2) Extrai beneficiário/favorecido em múltiplos formatos (SISCONDJ pontilhado, alvará HTML clássico, FGTS/SD)
     let beneficiario = null;
     const padroesBenef = [
-        /benefici[áa]rio[s]?\s*[:\-]\s*([^\n]{3,110})/i,
+        // Formato Alvará Eletrônico SISCONDJ/BB: "Beneficiario.........: NOME" (evita "CPF/CNPJ Beneficiario:" e "Tipo Beneficiario....:")
+        /(?:^|\n)\s*benefici[áa]rio[s]?\s*\.+\s*:\s*([^\n]{3,110})/i,
+        /(?:^|\n)\s*benefici[áa]rio[s]?\s*[:\-]\s*([^\n]{3,110})/i,
         /autorizo\s+o\(a\)\s+sr\(a\)\.?\s+([^\n]{3,140}?)(?=\s+(?:cpf|cnpj|ou\s+seu|a\s+levantar|a\s+receber|a\s+sacar)|\n|$)/i,
+        /(?:^|\n)\s*favorecido\s*\.+\s*:\s*([^\n]{3,110})/i,
         /favorecido\s*[:\-]\s*([^\n]{3,110})/i,
         /em\s+favor\s+de\s+([^\n]{3,110}?)(?=\s+(?:cpf|cnpj|oab|,|\.)|\n|$)/i,
     ];
@@ -124,7 +127,8 @@ function _pgAnalisarConteudoAlvara(bruto) {
         const m = texto.match(rx);
         if (m && m[1]) {
             const limpo = _pgLimparNomeExtraido(m[1]);
-            if (limpo.length >= 3) {
+            // Descarta falso match numérico (CPF/CNPJ)
+            if (limpo.length >= 3 && !/^[\d./\-]+$/.test(limpo)) {
                 beneficiario = limpo;
                 break;
             }
@@ -135,8 +139,10 @@ function _pgAnalisarConteudoAlvara(bruto) {
     let valor = null;
     if (!temFgtsOuSd) {
         const padroesVal = [
+            // Formato Alvará Eletrônico SISCONDJ/BB: "Valor................: 2.991,50"
+            /(?:^|\n)\s*valor\s*\.+\s*:\s*(?:R\$\s*)?([\d.]+,\d{2})/i,
             /levantar\s+o\s+importe\s+de\s+R\$\s*([\d.]+,\d{2})/i,
-            /valor\s+(?:total|l[ií]quido|principal|a\s+liberar)\s*[:\-]?\s*R\$\s*([\d.]+,\d{2})/i,
+            /valor\s+(?:total|l[ií]quido|principal|a\s+liberar)\s*[.\s]*[:\-]?\s*(?:R\$\s*)?([\d.]+,\d{2})/i,
             /R\$\s*([\d.]+,\d{2})/i,
         ];
         for (const rx of padroesVal) {
@@ -422,7 +428,13 @@ window.executarPgto = async function () {
 
     for (const alv of alvaras) {
         let registrado = false;
-        const elemAlv = resolverElemento(alv);
+        let elemAlv = resolverElemento(alv);
+        if (!elemAlv && alv.parentId && typeof encontrarElementoPorUid === 'function') {
+            elemAlv = encontrarElementoPorUid(alv.parentId);
+        }
+        if (elemAlv && !elements.includes(elemAlv) && elemAlv.closest) {
+            elemAlv = elemAlv.closest('li.tl-item-container, .timeline-item') || elemAlv;
+        }
         if (elemAlv) {
             const idx = elements.indexOf(elemAlv);
             if (idx !== -1) {

@@ -46,7 +46,7 @@ function _pjeTlClassApi(item) {
     // Mandado de pagamento NÃO é o alvará em si (é a certidão que o expede):
     // não entra na lista, mas fica marcado para a conferência (a descrição
     // traz nome + valor que são batidos em executarPgto).
-    if (titulo.includes('mandado de pagamento')) return 'MandadoPagamento';
+    if (titulo.includes('mandado de pagamento') || _norm(item.tipo || '').includes('mandado de pagamento')) return 'MandadoPagamento';
     if (low.includes('alvara')) {
         const tipoDoc = _norm(item.tipo || '');
         // "Expedição"/"expedido" na descrição nunca é alvará a liberar
@@ -198,7 +198,10 @@ window.lerTimelineCompleta = async function () {
 
         // Certidão (Alvará) com anexo "Documento Diverso (Alvará)":
         // conta apenas o anexo — o documento principal não é listado.
-        const ehCertidaoAlvara = tipo === 'Alvarás' && _norm(item.titulo || '').startsWith('certidao');
+        const ehCertidaoAlvara = tipo === 'Alvarás' && (
+            _norm(item.tipo || '') === 'certidao' ||
+            _norm(item.titulo || '').startsWith('certidao')
+        );
         const anexosAlvara = ehCertidaoAlvara
             ? anexosApi.filter(ax => _norm((ax.titulo || '') + ' ' + (ax.nomeDocumento || '')).includes('alvara'))
             : [];

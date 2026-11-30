@@ -148,19 +148,55 @@
     }
 
     async function _obterTemplateMinuta(idProc, codTipo, idEstrutura, idDocExistente) {
+        let exData = null;
         if (idDocExistente) {
             try {
                 const ex = await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/documentos/minuta/${idDocExistente}`);
-                if (ex.data && Array.isArray(ex.data.topicos) && ex.data.topicos.length) {
-                    return ex.data;
-                }
+                if (ex.data && typeof ex.data === 'object') exData = ex.data;
             } catch (_) {}
         }
-        const r = await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/documentos/minuta/${codTipo}/template`, {
-            method: 'POST',
-            params: { idEstruturaDocumento: idEstrutura },
-        });
-        return r.data || {};
+
+        let tmplData = null;
+        if (idEstrutura) {
+            try {
+                const r = await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/documentos/minuta/${codTipo}/template`, {
+                    method: 'POST',
+                    params: { idEstruturaDocumento: idEstrutura },
+                });
+                if (r.data && typeof r.data === 'object') tmplData = r.data;
+            } catch (_) {}
+        }
+
+        const tmplTops = (tmplData && Array.isArray(tmplData.topicos)) ? tmplData.topicos : [];
+        const exTops = (exData && Array.isArray(exData.topicos)) ? exData.topicos : [];
+
+        let topicos;
+        if (tmplTops.length && exTops.length) {
+            // Garante todos os tópicos obrigatórios da estrutura (evita 404 "Tópico com id=X não foi informado"),
+            // preservando metadados/dataModificacao dos tópicos já persistidos na minuta.
+            const exById = new Map(exTops.filter(t => t && t.id !== undefined).map(t => [String(t.id), t]));
+            topicos = tmplTops.map(t => {
+                const match = t && t.id !== undefined ? exById.get(String(t.id)) : null;
+                return match ? Object.assign({}, t, match) : Object.assign({}, t);
+            });
+            // Preserva tópicos extras já existentes no servidor que não estejam no template
+            const tmplIds = new Set(topicos.filter(t => t && t.id !== undefined).map(t => String(t.id)));
+            for (const et of exTops) {
+                if (et && et.id !== undefined && !tmplIds.has(String(et.id))) {
+                    topicos.push(Object.assign({}, et));
+                }
+            }
+        } else if (tmplTops.length) {
+            topicos = tmplTops.map(t => Object.assign({}, t));
+        } else {
+            topicos = exTops.map(t => Object.assign({}, t));
+        }
+
+        return {
+            topicos,
+            version: (exData && exData.version !== undefined) ? exData.version : (tmplData ? tmplData.version : undefined),
+            md5: (exData && exData.md5) ? exData.md5 : (tmplData ? tmplData.md5 : undefined),
+        };
     }
 
     // ── Sigilo e Visibilidade em lote ─────────────────────────────
@@ -342,7 +378,8 @@
             body: metaPayload,
         })).data;
 
-        const tmpl = await _obterTemplateMinuta(idProc, 'A', estrutura.id, metaRes.id);
+        const idEstruturaEfetivaA = (metaRes && metaRes.estruturaDocumento && metaRes.estruturaDocumento.id) || (estrutura && estrutura.id);
+        const tmpl = await _obterTemplateMinuta(idProc, 'A', idEstruturaEfetivaA, metaRes.id);
         const topicos = (tmpl.topicos || []).map(t => {
             const c = Object.assign({}, t);
             if (!c.somenteLeitura && c.conteudo === undefined) c.conteudo = '';
@@ -415,7 +452,8 @@
             body: metaPayload,
         })).data;
 
-        const tmpl = await _obterTemplateMinuta(idProc, 'M', estrutura.id, metaRes.id);
+        const idEstruturaEfetivaM = (metaRes && metaRes.estruturaDocumento && metaRes.estruturaDocumento.id) || (estrutura && estrutura.id);
+        const tmpl = await _obterTemplateMinuta(idProc, 'M', idEstruturaEfetivaM, metaRes.id);
         const topicos = (tmpl.topicos || []).map(t => {
             const c = Object.assign({}, t);
             if (!c.somenteLeitura && c.conteudo === undefined) c.conteudo = '';

@@ -1137,7 +1137,7 @@ def atribuir_visibilidade_sigilo_api(
     res = client.request_gateway(
         "POST",
         f"/pje-comum-api/api/processos/id/{pid}/documentos/0/sigilo/0/visibilidadesigilo",
-        params={"apenasPessoaComParteENaoParte": "true", "armazenarHistorico": "true"},
+        params={"apenasPessoaComParteENaoParte": "false", "armazenarHistorico": "true"},
         json_data=payload,
         headers={"Content-Type": "application/json"},
     )
@@ -1264,4 +1264,49 @@ def sobrestar_prazo_api(
         "id_evento": id_evento,
         "prazo_meses": meses,
         "prazo_expiracao": prazo_iso,
+    }
+
+
+# ============================================================================
+# 6. FECHAMENTO DE EXPEDIENTES (PATCH /expedientes/fechamentos)
+# ============================================================================
+
+def fechar_expedientes_api(
+    driver: Any,
+    ids_expedientes: List[Any],
+    *,
+    id_processo: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Fecha um ou mais expedientes abertos via PATCH /processos/id/{pid}/expedientes/fechamentos."""
+    pid = _extrair_id_processo(driver, id_processo)
+    if not pid:
+        raise ValueError("id_processo não identificado")
+    ids_int = [int(i) for i in (ids_expedientes or []) if i]
+    if not ids_int:
+        return {"ok": True, "id_processo": pid, "fechados": [], "quantidade": 0}
+
+    client, trt_host = _criar_client(driver)
+    origin = f"https://{trt_host}"
+    res = client.request_gateway(
+        "PATCH",
+        f"/pje-comum-api/api/processos/id/{pid}/expedientes/fechamentos",
+        json_data=ids_int,
+        headers={
+            "Content-Type": "application/json",
+            "Origin": origin,
+            "Referer": f"{origin}/pjekz/processo/{pid}/detalhe",
+            "X-Grau-Instancia": "1",
+        },
+        timeout=20,
+    )
+    if not res.get("ok"):
+        raise RuntimeError(
+            f"Erro em PATCH /expedientes/fechamentos (HTTP {res.get('status')}): {res.get('error')}"
+        )
+    return {
+        "ok": True,
+        "status": res.get("status"),
+        "id_processo": pid,
+        "fechados": ids_int,
+        "quantidade": len(ids_int),
     }

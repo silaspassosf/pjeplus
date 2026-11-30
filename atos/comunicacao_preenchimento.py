@@ -35,10 +35,30 @@ def escolher_opcao_select_js(driver, seletor_select, valor_desejado, debug=False
         el_presente = wait_for_clickable(driver, seletor_select, timeout=10, by=By.CSS_SELECTOR)
         if not el_presente:
             return False
-        safe_click_no_scroll(driver, el_presente)
 
-        espera.ate_aparecer(driver, 'div.cdk-overlay-pane', teto=0.3)
-        aguardar_renderizacao_nativa(driver, 'mat-option[role="option"]', 'aparecer', 10)
+        opcoes_visiveis = False
+        for tentativa in range(1, 4):
+            try:
+                if tentativa == 1:
+                    safe_click_no_scroll(driver, el_presente)
+                else:
+                    el_retry = espera.elemento(driver, f'{seletor_select} .mat-select-trigger', teto=1) or el_presente
+                    try:
+                        el_retry.click()
+                    except Exception:
+                        safe_click_no_scroll(driver, el_retry)
+            except Exception:
+                safe_click_no_scroll(driver, el_presente)
+
+            if aguardar_renderizacao_nativa(driver, 'mat-option[role="option"]', 'aparecer', 2 if tentativa < 3 else 6):
+                opcoes_visiveis = True
+                break
+            if debug:
+                logger.info('[SELECT] Tentativa %d/3 não abriu opções para %s — retentando clique...', tentativa, seletor_select)
+
+        if not opcoes_visiveis:
+            limpar_overlays_headless(driver)
+            return False
 
         opcoes = espera.elementos(driver, 'mat-option[role="option"]')
         valor_norm = normalizar_string(valor_desejado)

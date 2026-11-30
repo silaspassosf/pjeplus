@@ -732,22 +732,38 @@ def _expediente_prazo30_aberto(driver, log: bool = True):
 
     abertos_30 = [it for it in itens
                   if str(it.get('prazoLegal')) == '30' and not it.get('fechado')]
+    ids_30 = [int(it['id']) for it in abertos_30 if it.get('id')]
 
     if log:
-        logger.info('[INTIMACAO][API] %d expediente(s) consultados; %d com prazo 30 em aberto',
-                    len(itens), len(abertos_30))
-    return bool(abertos_30)
+        logger.info('[INTIMACAO][API] %d expediente(s) consultados; %d com prazo 30 em aberto (ids=%s)',
+                    len(itens), len(abertos_30), ids_30)
+    return ids_30
 
 
 def fechar_intimacao(driver: Any, log: bool = True) -> bool:
-    """Fecha a intimacao do processo."""
+    """Fecha a intimacao de prazo 30 do processo (API-first com fallback DOM)."""
     logger.info('[INTIMACAO] === INICIO ===')
     try:
-        # A consulta não usa DOM, então evita o trecho mais frágil da função
-        tem_30 = _expediente_prazo30_aberto(driver, log=log)
-        if tem_30 is False:
+        # Consulta via API os expedientes de prazo 30 em aberto
+        ids_30 = _expediente_prazo30_aberto(driver, log=log)
+        if ids_30 is not None and len(ids_30) == 0:
             logger.info('[INTIMACAO] [0] Nenhuma intimação de prazo 30 em aberto (API) — nada a fazer')
             return True
+
+        if ids_30:
+            try:
+                from atos.api_fluxos import api_fluxos_habilitada, fechar_expedientes_api
+                if api_fluxos_habilitada():
+                    res_api = fechar_expedientes_api(driver, ids_30)
+                    if res_api and res_api.get('ok'):
+                        logger.info(
+                            '[INTIMACAO][API-FIRST] ✅ %d expediente(s) prazo 30 fechado(s) via API (ids=%s)',
+                            res_api.get('quantidade', len(ids_30)),
+                            ids_30,
+                        )
+                        return True
+            except Exception as e_api:
+                logger.warning('[INTIMACAO][API-FIRST] Fallback para DOM (%s: %s)', type(e_api).__name__, e_api)
 
         logger.info('[INTIMACAO] [1] Tentando abrir menu #botao-menu...')
         try:

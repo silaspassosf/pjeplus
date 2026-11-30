@@ -479,16 +479,29 @@
     }
 
     // ── 3. AUTOGIGS (PRAZO / COMENTÁRIO / LEMBRETE) ───────────────
-    async function _calcularDataPrazoGigs(prazoStr) {
+    const _cacheTiposGigs = { lista: null };
+
+    async function _resolverIdOJ(idProc) {
+        const proc = (await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}`)).data || {};
+        const oj = (proc.orgaoJulgador && proc.orgaoJulgador.id) || proc.idOrgaoJulgador;
+        if (!oj) throw new Error('idOrgaoJulgador não encontrado no processo');
+        return Number(oj);
+    }
+
+    async function _calcularDataPrazoGigs(prazoStr, idOJ) {
         const s = String(prazoStr || '').trim();
-        if (!s || s === '-1') return null;
+        const hoje = new Date().toISOString().slice(0, 10);
+        if (!s) return null;
+        if (s === '-1') return hoje;
         if (/^\d{2}\/\d{2}\/\d{4}$/.test(s)) {
             const [d, m, y] = s.split('/');
             return `${y}-${m}-${d}`;
         }
         if (/^\d+$/.test(s)) {
             try {
-                const r = await pjeFetch(`/pje-gigs-api/api/atividade/retorna-prazo/${s}`);
+                const r = await pjeFetch(`/pje-gigs-api/api/atividade/retorna-prazo/${s}`, {
+                    params: { idOrgaoJulgador: idOJ, dataInicio: hoje },
+                });
                 if (typeof r.data === 'string' && r.data) return r.data.slice(0, 10);
                 if (r.data && r.data.dataPrazo) return String(r.data.dataPrazo).slice(0, 10);
             } catch (_) {}
@@ -501,59 +514,84 @@
 
     async function executarGigs(cfg, idProc) {
         const tipo = _norm(cfg.tipo);
-        if (tipo === 'comentario') {
-            await pjeFetch('/pje-gigs-api/api/comentario', {
-                method: 'POST',
-                body: {
-                    idProcesso: Number(idProc),
-                    descricao: cfg.observacao || '',
-                },
-            });
-            return { ok: true, tipo: 'comentario', observacao: cfg.observacao };
-        }
         if (tipo === 'lembrete') {
-            // Lembretes ainda usam dialog do PJe se não houver endpoint; tenta API e fallback UI
             const btnPostit = document.querySelector('pje-icone-post-it button, button[aria-label*="Lembrete" i]');
             if (btnPostit) btnPostit.click();
             return { ok: true, tipo: 'lembrete', aviso: 'Dialog de lembrete aberto (título: ' + (cfg.tipo_atividade || cfg.nm_botao) + ')' };
         }
 
+        const idOJ = await _resolverIdOJ(idProc);
+
+        if (tipo === 'comentario') {
+            const visMap = { local: 'L', global: 'G', restrita: 'R', restrito: 'R', privado: 'R', privada: 'R' };
+            const tipoVis = visMap[_norm(cfg.prazo || 'local')] || 'L';
+            const rCom = await pjeFetch('/pje-gigs-api/api/comentario', {
+                method: 'POST',
+                body: {
+                    idProcesso: Number(idProc),
+                    descricao: cfg.observacao || '',
+                    tipoVisibilidade: tipoVis,
+                    idOrgaoJulgador: idOJ,
+                },
+            });
+            return { ok: true, tipo: 'comentario', id: rCom.data && rCom.data.id, observacao: cfg.observacao };
+        }
+
         // Atividade GIGS (prazo / preparo)
-        const dataPrazo = await _calcularDataPrazoGigs(cfg.prazo);
-        const tiposAtiv = (await pjeFetch('/pje-gigs-api/api/tipoatividade')).data || [];
+        if (!_cacheTiposGigs.lista) {
+            const rt = await pjeFetch('/pje-gigs-api/api/tiposatividades');
+            _cacheTiposGigs.lista = Array.isArray(rt.data) ? rt.data : [];
+        }
+        const tiposAtiv = _cacheTiposGigs.lista;
         const alvoTipo = _norm(cfg.tipo_atividade || 'Prazo');
         const tipoAtivObj =
             tiposAtiv.find(t => _norm(t.descricao || t.nome) === alvoTipo) ||
             tiposAtiv.find(t => _norm(t.descricao || t.nome).includes(alvoTipo)) ||
             tiposAtiv[0];
 
-        let idResponsavel = null;
+        const hoje = new Date().toISOString().slice(0, 10);
+        const dataPrazo = await _calcularDataPrazoGigs(cfg.prazo, idOJ);
+
+        const payload = {
+            idProcesso: Number(idProc),
+            tipoAtividade: { id: tipoAtivObj ? Number(tipoAtivObj.id) : 1 },
+            tipoDiaPrazo: 'U',
+            observacao: cfg.observacao || '',
+            destaque: false,
+            reabrir: false,
+            idOrgaoJulgador: idOJ,
+        };
+        if (dataPrazo) {
+            payload.dataPrazo = dataPrazo;
+            payload.dataInicioPrazo = hoje;
+        }
+
         if (cfg.responsavel && cfg.responsavel.trim()) {
             try {
                 if (!_cacheUsuariosGigs.lista) {
-                    const ru = await pjeFetch('/pje-gigs-api/api/usuario');
+                    const ru = await pjeFetch('/pje-gigs-api/api/responsaveis');
                     _cacheUsuariosGigs.lista = Array.isArray(ru.data) ? ru.data : [];
                 }
                 const respAlvo = _norm(cfg.responsavel);
                 const u = _cacheUsuariosGigs.lista.find(x => _norm(x.nome || x.nomeUsuario || '').includes(respAlvo));
-                if (u) idResponsavel = u.id || u.idUsuario;
+                if (u && (u.id || u.idUsuario)) {
+                    payload.idUsuarioDestinatario = Number(u.id || u.idUsuario);
+                    if (u.nome || u.nomeUsuario) payload.nomeUsuarioDestinatario = String(u.nome || u.nomeUsuario);
+                }
             } catch (_) {}
         }
 
-        const payload = {
-            idProcesso: Number(idProc),
-            idTipoAtividade: tipoAtivObj ? Number(tipoAtivObj.id) : 1,
-            descricao: cfg.observacao || '',
-            dataPrazo: dataPrazo,
-            statusAtividade: 'P',
-        };
-        if (idResponsavel) payload.idUsuarioResponsavel = Number(idResponsavel);
-
-        await pjeFetch('/pje-gigs-api/api/atividade', {
+        const rAtv = await pjeFetch('/pje-gigs-api/api/atividade', {
             method: 'POST',
             body: payload,
         });
-        return { ok: true, tipo: 'atividade', prazo: dataPrazo, observacao: cfg.observacao };
+        return {
+            ok: true,
+            tipo: 'atividade',
+            id: rAtv.data && rAtv.data.id,
+            prazo: (rAtv.data && rAtv.data.dataPrazo) || dataPrazo,
+            observacao: cfg.observacao,
+        };
     }
 
     // ── 4. MOVIMENTO (API) ────────────────────────────────────────

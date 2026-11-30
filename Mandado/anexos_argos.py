@@ -285,6 +285,7 @@ def tratar_anexos_argos(driver: Any, documentos_sequenciais: List[Any], log: boo
             api_fluxos_habilitada,
             aplicar_sigilo_api,
             atribuir_visibilidade_sigilo_api,
+            atualizar_timeline_parcial,
             _extrair_id_processo,
             _criar_client,
         )
@@ -311,6 +312,7 @@ def tratar_anexos_argos(driver: Any, documentos_sequenciais: List[Any], log: boo
                     if len(ids_esp) == len(anexos_especiais):
                         aplicar_sigilo_api(driver, ids_esp, id_processo=pid)
                         atribuir_visibilidade_sigilo_api(driver, ids_esp, id_processo=pid, polo='ATIVO', visibilidade=True)
+                        atualizar_timeline_parcial(driver)
                         for _, tipo in anexos_especiais:
                             found_sigilo[tipo] = True
                             sigilo_anexos[tipo] = 'sim'

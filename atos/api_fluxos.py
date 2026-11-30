@@ -354,11 +354,25 @@ def anex_carta_api(
 # 2. ATO_ (CLS-API + MINUTA M + INTIMAÇÕES + MOVIMENTOS VIA API)
 # ============================================================================
 
-def _cls_api_puro(driver: Any, client: Any, id_processo: str, conclusao_tipo: str) -> int:
-    """Leva o processo até a tarefa de minutar (Despacho/Decisão/Sentença) usando só HTTP."""
+def _cls_api_puro(
+    driver: Any,
+    client: Any,
+    id_processo: str,
+    conclusao_tipo: str,
+    conclusao_api: Optional[str] = None,
+) -> int:
+    """Leva o processo até a tarefa de minutar (Despacho/Decisão/Sentença) usando só HTTP.
+
+    Suporta transição direta de Prazos Vencidos (511), Análise (500), Sobrestamento (333)
+    e qualquer outra tarefa com rota até Conclusão ao magistrado (502).
+    """
     from atos.judicial_api import (
         _ApiTarefas,
+        TAREFA_ANALISE,
+        TAREFA_CONCLUSAO,
         TAREFAS_MINUTAR,
+        TRANSICAO_ANALISE,
+        TRANSICAO_CONCLUSAO,
         resolver_tipo_conclusao,
         _achar_transicao,
     )
@@ -374,34 +388,62 @@ def _cls_api_puro(driver: Any, client: Any, id_processo: str, conclusao_tipo: st
     if id_tarefa in TAREFAS_MINUTAR:
         logger.info("[ATO-API] Já está em tarefa de minutar: %s (%s)", id_tarefa, nome_tarefa)
     else:
-        # 1) Se não estiver em 502 (Conclusão ao magistrado), transiciona para lá
-        if id_tarefa != 502:
-            trans = api.transicoes(tarefa["idTaskInstance"])
-            destino_cls = _achar_transicao(trans, "Conclusão ao magistrado")
-            if not destino_cls:
-                raise RuntimeError(f"Sem transição para Conclusão a partir de {id_tarefa} ({nome_tarefa})")
-            api.transitar(tarefa["idTaskInstance"], destino_cls)
-            tarefa = api.tarefa_atual()
-            id_tarefa = int(tarefa["idTarefa"])
+        if not api.verificar_bloqueio(id_tarefa):
+            raise RuntimeError(f"Tarefa {id_tarefa} ({nome_tarefa}) bloqueada ou inacessível")
 
-        # 2) Em 502, seleciona tipo de conclusão e transiciona para Elaborar
-        tipos = api.tipos_conclusao()
-        tipo_obj = resolver_tipo_conclusao(tipos, conclusao_tipo)
-        if not tipo_obj:
-            raise RuntimeError(f"Tipo de conclusão '{conclusao_tipo}' não encontrado")
-        api.gravar_variavel(tarefa["idTaskInstance"], "pje:fluxo:conclusao:tipo", tipo_obj["id"])
-        trans = api.transicoes(tarefa["idTaskInstance"])
-        destino_min = (
-            _achar_transicao(trans, "Elaborar decisão")
-            or _achar_transicao(trans, "Elaborar despacho")
-            or _achar_transicao(trans, "Elaborar sentença")
-            or (trans[0].get("nome") if trans else None)
+        # 1) Roteia até 502 (Conclusão ao magistrado) usando idTarefa (nunca idTaskInstance)
+        for _ in range(4):
+            if id_tarefa == TAREFA_CONCLUSAO:
+                break
+            if id_tarefa == 333:
+                nova = api.encerrar_sobrestamento(id_tarefa)
+                if not nova:
+                    raise RuntimeError(f"Falha ao encerrar sobrestamento (tarefa {id_tarefa})")
+                id_tarefa = int(nova["idTarefa"])
+                nome_tarefa = nova.get("nomeTarefa", "")
+                continue
+            if id_tarefa == TAREFA_ANALISE:
+                nova = api.transitar_direto(id_tarefa, TRANSICAO_CONCLUSAO)
+                if nova:
+                    id_tarefa = int(nova["idTarefa"])
+                    nome_tarefa = nova.get("nomeTarefa", "")
+                    continue
+            trans = api.transicoes(id_tarefa)
+            destino = (
+                _achar_transicao(trans, TRANSICAO_CONCLUSAO)
+                or _achar_transicao(trans, TRANSICAO_ANALISE)
+            )
+            if not destino:
+                raise RuntimeError(f"Sem transição para Conclusão/Análise a partir de {id_tarefa} ({nome_tarefa})")
+            nova = api.transitar_direto(id_tarefa, destino)
+            if not nova:
+                raise RuntimeError(f"Falha ao transitar {id_tarefa} -> {destino}")
+            logger.info("[ATO-API] Transição %s → %s (%s)", id_tarefa, nova.get("idTarefa"), nova.get("nomeTarefa"))
+            id_tarefa = int(nova["idTarefa"])
+            nome_tarefa = nova.get("nomeTarefa", "")
+
+        if id_tarefa != TAREFA_CONCLUSAO:
+            raise RuntimeError(f"Não alcançou Conclusão (502); tarefa atual: {id_tarefa} ({nome_tarefa})")
+
+        # 2) Em 502, escolhe magistrado + tipo de conclusão e conclui direto para 503/504/505
+        dados_conc = api.dados_conclusao()
+        if not dados_conc:
+            raise RuntimeError("Falha ao obter dados de conclusão (502)")
+        id_mag = dados_conc.get("idMagistradoSugerido")
+        if not id_mag:
+            raise RuntimeError("Sem magistrado sugerido na conclusão (502)")
+        tipo_obj = resolver_tipo_conclusao(
+            dados_conc.get("tipos") or [],
+            conclusao_tipo,
+            conclusao_api=conclusao_api,
         )
-        if not destino_min:
-            raise RuntimeError(f"Sem transição de saída da conclusão 502: {trans}")
-        api.transitar(tarefa["idTaskInstance"], destino_min)
-        tarefa = api.tarefa_atual()
-        id_tarefa = int(tarefa["idTarefa"])
+        if not tipo_obj:
+            raise RuntimeError(f"Tipo de conclusão '{conclusao_tipo}' (api={conclusao_api!r}) não encontrado")
+        minuta = api.concluir_direto(tipo_obj["nomeBotao"], id_mag)
+        if not minuta or not minuta.get("idTarefa"):
+            raise RuntimeError(f"Falha em concluir_direto('{tipo_obj['nomeBotao']}')")
+        id_tarefa = int(minuta["idTarefa"])
+        logger.info("[ATO-API] Concluso '%s' → %s (%s)", tipo_obj["nomeBotao"], id_tarefa, minuta.get("nomeTarefa"))
 
     # Desbloqueia/reserva a tarefa (PUT /processos/id/{id}/tarefas/{idTarefa}/)
     client.request_gateway(
@@ -450,7 +492,7 @@ def ato_judicial_api(
             prazo_int = int(m_p.group(1))
 
     # 1) CLS até a tarefa de minutar
-    id_tarefa = _cls_api_puro(driver, client, pid, conclusao_api or conclusao_tipo)
+    id_tarefa = _cls_api_puro(driver, client, pid, conclusao_tipo, conclusao_api=conclusao_api)
 
     # 2) Parâmetros da minuta M
     res_param = client.request_gateway("GET", f"/pje-comum-api/api/processos/id/{pid}/documentos/minuta/M/parametros")
@@ -1310,3 +1352,31 @@ def fechar_expedientes_api(
         "fechados": ids_int,
         "quantidade": len(ids_int),
     }
+
+
+def atualizar_timeline_parcial(driver: Any) -> bool:
+    """Recarrega apenas a timeline do PJe (sem F5 na página toda) para refletir mutações API."""
+    try:
+        from Fix.core import _executar_js
+        ok = _executar_js(
+            driver,
+            """
+            const btn =
+                document.querySelector('button[aria-label*="Recarregar linha do tempo" i]') ||
+                document.querySelector('button[mattooltip*="Recarregar linha do tempo" i]');
+            if (btn) { btn.click(); return 'btn'; }
+            const tl = document.querySelector('pje-timeline');
+            if (tl && tl.__ngContext__) {
+                for (const item of tl.__ngContext__) {
+                    if (item && typeof item === 'object' && typeof item.atualizarDados === 'function') {
+                        item.atualizarDados();
+                        return 'ng';
+                    }
+                }
+            }
+            return '';
+            """,
+        )
+        return bool(ok)
+    except Exception:
+        return False

@@ -1087,7 +1087,7 @@ def retirar_sigilo_fluxo_argos(driver: Any, documentos_sequenciais: List[Any], l
 
     # ── Via API-first em lote (PATCH /documentos/0/sigilo): remove sigilo de todo o bloco em 1 chamada ──
     try:
-        from atos.api_fluxos import api_fluxos_habilitada, remover_sigilo_api, _extrair_id_processo, _criar_client
+        from atos.api_fluxos import api_fluxos_habilitada, remover_sigilo_api, atualizar_timeline_parcial, _extrair_id_processo, _criar_client
         if api_fluxos_habilitada():
             pid = _extrair_id_processo(driver)
             if pid:
@@ -1111,6 +1111,7 @@ def retirar_sigilo_fluxo_argos(driver: Any, documentos_sequenciais: List[Any], l
                             ids_remover.append(int(it['id']))
                     if ids_remover:
                         remover_sigilo_api(driver, ids_remover, id_processo=pid)
+                        atualizar_timeline_parcial(driver)
                         logger.info('[SIGILO_ARGOS][API] Sigilo removido em lote de %d documento(s) (%s)', len(ids_remover), ids_remover)
                     else:
                         logger.info('[SIGILO_ARGOS][API] Nenhum documento sigiloso no bloco (%d UIDs verificados)', len(uids_bloco))

@@ -96,12 +96,19 @@ window.hoverAndDispatch = function(el) {
 
 // ── SPA monitor ──────────────────────────────────────────────────
 window.monitorarSPA = function(onNavigate) {
+    let lastRoute = location.pathname + location.search;
+    const dispararSeMudouRota = () => {
+        const atual = location.pathname + location.search;
+        if (atual === lastRoute) return; // ignora mudanças apenas de #hash (ex.: #documento na timeline)
+        lastRoute = atual;
+        setTimeout(onNavigate, 50);
+    };
     const orig = history.pushState.bind(history);
     history.pushState = function (...args) {
         orig(...args);
-        setTimeout(onNavigate, 50);
+        dispararSeMudouRota();
     };
-    window.addEventListener('popstate', () => setTimeout(onNavigate, 50));
+    window.addEventListener('popstate', dispararSeMudouRota);
 }
 
 // ── Anti-duplicação ──────────────────────────────────────────────

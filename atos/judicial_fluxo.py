@@ -607,6 +607,57 @@ def ato_judicial(
                 logger.error(f'[ATO][COLETA] Erro na coleta de conteúdo: {e} — prosseguindo')
 
         if modelo_nome:
+            # ── Via API-first (sem risco): apenas quando não há assinatura, CKEditor custom,
+            # visibilidade de sigilo ou GIGS acoplado. Qualquer erro cai no fluxo DOM abaixo.
+            _via_api_opt = kwargs.get('via_api', None)
+            _pode_ato_api = (
+                bool(conclusao_tipo)
+                and not Assinar
+                and not inserir_conteudo
+                and not coleta_conteudo
+                and not gigs
+                and not kwargs.get('forcar_minutar_elaborar', False)
+            )
+            if _pode_ato_api:
+                try:
+                    from .api_fluxos import api_fluxos_habilitada, ato_judicial_api
+                    if api_fluxos_habilitada(_via_api_opt):
+                        res_api = ato_judicial_api(
+                            driver,
+                            conclusao_tipo=conclusao_tipo,
+                            conclusao_api=kwargs.get('conclusao_api'),
+                            modelo_nome=modelo_nome,
+                            descricao=descricao,
+                            prazo=prazo,
+                            marcar_pec=bool(marcar_pec) if marcar_pec is not None else False,
+                            marcar_primeiro_destinatario=bool(marcar_primeiro_destinatario),
+                            intimar=intimar,
+                            perito=bool(perito),
+                            destinatario=destinatario,
+                            destinatarios_alvo=destinatarios_alvo,
+                            movimento=movimento,
+                            sigilo=sigilo,
+                            atribuir_visibilidade_autor=atribuir_visibilidade_autor,
+                        )
+                        if res_api and res_api.get('ok'):
+                            sig_on = (
+                                sigilo.strip().lower() in ('sim', 'true', '1', 's')
+                                if isinstance(sigilo, str)
+                                else bool(sigilo)
+                            )
+                            dur_api = time.time() - timing_inicio
+                            logger.info(
+                                '[ATO][API-FIRST] ✅ Concluído via API em %.2fs (idDoc=%s, modelo=%s, mov=%s)',
+                                dur_api,
+                                res_api.get('id_documento'),
+                                res_api.get('modelo'),
+                                bool(res_api.get('movimento_lancado')),
+                            )
+                            log_fim('ATO', {'status': 'sucesso_api', 'sigilo': sig_on, 'tempo': f'{dur_api:.3f}s'})
+                            return True, sig_on
+                except Exception as e_api:
+                    logger.warning('[ATO][API-FIRST] Fallback para DOM (%s: %s)', type(e_api).__name__, e_api)
+
             logger.info(f'[ATO] Executando fluxo CLS com modelo: {modelo_nome}')
 
             if not conclusao_tipo:

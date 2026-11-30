@@ -793,6 +793,18 @@ def carta(driver: Any, log: bool = True, limite_intimacoes: Optional[int] = None
         return False
 
     try:
+        from Fix.extracao import registrar_enderecos_correio
+        registrar_enderecos_correio(
+            driver,
+            numero_processo=process_number,
+            table_data=table_data,
+            log=log,
+        )
+    except Exception as e:
+        if log:
+            logger.error(f"[CARTA] Falha ao registrar enderecos em correio.json: {e}")
+
+    try:
         sucesso = salvar_conteudo_clipboard(
             conteudo=conteudo_final,
             numero_processo=process_number,

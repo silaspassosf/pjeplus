@@ -91,7 +91,7 @@ def idpj(
         tem_bloqueio_recente = verificar_bloqueio_recente(driver, debug=debug)
 
         try:
-            bndt(driver, operacao="inclusao", polo="passivo", debug=debug)
+            bndt(driver, inclusao=True, debug=debug)
         except Exception as e:
             logger.error(f"[IDPJ] Erro no BNDT inclusão: {e}")
 

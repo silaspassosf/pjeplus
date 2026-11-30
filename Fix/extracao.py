@@ -1691,14 +1691,113 @@ def criar_comentario(driver, observacao, visibilidade='LOCAL', timeout=10, log=T
         return False
 
 
+def _bndt_incluir_por_api(
+    driver,
+    id_processo: Optional[str] = None,
+    polo: str = "PASSIVO",
+    debug: bool = False,
+) -> Optional[bool]:
+    """Tenta incluir partes adimplentes do polo informado no BNDT via API REST.
+
+    Retorna:
+      - True: todas as partes elegíveis foram incluídas (ou já não havia adimplentes).
+      - False: bloqueio definitivo de negócio (ex.: classe judicial não permite BNDT).
+      - None: API indisponível / erro transitório (chamador deve usar fallback UI).
+    """
+    try:
+        if not id_processo:
+            url_atual = getattr(driver, 'current_url', '') or ''
+            m_id = re.search(r'/processo/(\d+)', url_atual)
+            if m_id:
+                id_processo = m_id.group(1)
+        if not id_processo:
+            return None
+
+        # Evita tentar HTTP real quando o driver é um dublê de teste sem cookies/sessão
+        tem_sessao_real = (
+            hasattr(driver, 'get_cookies')
+            or hasattr(driver, 'context')
+            or (hasattr(driver, 'page') and getattr(driver.page, 'context', None) is not None)
+        )
+        if not tem_sessao_real:
+            return None
+
+        from Fix.variaveis import session_from_driver, PjeApiClient
+        sess, trt_host = session_from_driver(driver)
+        if not sess or not trt_host:
+            return None
+        # Garante que há cookies de sessão autenticada antes de disparar chamada de rede
+        if not getattr(sess, 'cookies', None) and getattr(sess, '_browser_context', None) is None:
+            return None
+        try:
+            if hasattr(sess, 'cookies') and len(sess.cookies) == 0 and getattr(sess, '_browser_context', None) is None:
+                return None
+        except Exception:
+            pass
+
+        client = PjeApiClient(sess, trt_host)
+        adimplentes = client.debitos_trabalhistas_adimplentes_bndt(str(id_processo), polo=polo)
+        if adimplentes is None:
+            logger.warning(f'[BNDT][API] Falha ao consultar adimplentes do processo {id_processo} — fallback UI')
+            return None
+
+        if not adimplentes:
+            logger.info(f'[BNDT][API] Processo {id_processo}: nenhuma parte adimplente no polo {polo} — nada a incluir')
+            return True
+
+        incluidas = 0
+        falhas = 0
+        for parte in adimplentes:
+            if not isinstance(parte, dict):
+                continue
+            id_parte = parte.get('id') or parte.get('idParte') or parte.get('idPessoa')
+            nome_parte = parte.get('nome') or parte.get('nomeParte') or str(id_parte)
+            if not id_parte:
+                logger.warning(f'[BNDT][API] Parte sem id no payload adimplentes: {parte}')
+                continue
+            res = client.incluir_debito_trabalhista_bndt(str(id_processo), id_parte, id_situacao=1)
+            if res.get('ok'):
+                incluidas += 1
+                logger.info(f'[BNDT][API] Parte incluída no BNDT: {nome_parte} (idParte={id_parte}, HTTP {res.get("status")})')
+            else:
+                falhas += 1
+                err_msg = str((res.get('error') or {}).get('message') or '')
+                logger.warning(f'[BNDT][API] Erro ao incluir parte {nome_parte} (idParte={id_parte}): HTTP {res.get("status")} {err_msg}')
+                if 'classe judicial' in err_msg.lower():
+                    logger.warning('[BNDT][API] Classe judicial do processo não permite cadastro no BNDT')
+                    return False
+
+        if falhas == 0 and incluidas > 0:
+            logger.info(f'[BNDT][API] Inclusão concluída com sucesso ({incluidas} parte(s) no polo {polo})')
+            return True
+        if falhas > 0:
+            return None
+        return True
+    except Exception as e:
+        logger.warning(f'[BNDT][API] Exceção na inclusão via API ({e}) — fallback UI')
+        return None
+
+
 def bndt(driver, inclusao=False, debug=False, **kwargs):
-    """Executa rotinas BNDT no polo Passivo."""
+    """Executa rotinas BNDT no polo Passivo (inclusão API-first com fallback UI)."""
+    if not inclusao and str(kwargs.get('operacao', '')).strip().lower().startswith('incl'):
+        inclusao = True
     try:
         logger.info(f'BNDT: parâmetro inclusao recebido: {inclusao!r} (tipo: {type(inclusao)})')
     except Exception:
         pass
     operacao = "Inclusão" if inclusao else "Exclusão"
     logger.info(f'Iniciando operação BNDT: {operacao}')
+
+    if inclusao and kwargs.get('via_api', True):
+        res_api = _bndt_incluir_por_api(
+            driver,
+            id_processo=kwargs.get('id_processo'),
+            polo=str(kwargs.get('polo', 'PASSIVO')).upper(),
+            debug=debug,
+        )
+        if res_api is not None:
+            return bool(res_api)
 
     main_window = driver.current_window_handle
     nova_aba = None
@@ -2753,3 +2852,572 @@ def analise_outros(driver):
     if not texto:
         logger.error("ERRO em analise_outros: Nao foi possivel extrair o texto da certidao")
     logger.info('[OUTROS] Analise Outros concluida')
+
+
+# ============================================================================
+# REGISTRO DE ENDEREÇOS DE CORREIO (correio.json)
+# ============================================================================
+
+CORREIO_DB_PATH = Path('correio.json')
+
+
+def _normalizar_nome_correio(nome: str) -> str:
+    if not nome:
+        return ''
+    txt = unicodedata.normalize('NFKD', str(nome))
+    txt = ''.join(ch for ch in txt if not unicodedata.combining(ch))
+    txt = re.sub(r'[^A-Za-z0-9\s]', ' ', txt).upper()
+    return re.sub(r'\s+', ' ', txt).strip()
+
+
+def _parse_data_correio(valor: Any) -> Optional[datetime.date]:
+    if not valor:
+        return None
+    if isinstance(valor, datetime.datetime):
+        return valor.date()
+    if isinstance(valor, datetime.date):
+        return valor
+    txt = str(valor).strip()
+    if not txt:
+        return None
+    m_br = re.search(r'(\d{2})/(\d{2})/(\d{4})', txt)
+    if m_br:
+        try:
+            return datetime.date(int(m_br.group(3)), int(m_br.group(2)), int(m_br.group(1)))
+        except ValueError:
+            return None
+    m_iso = re.search(r'(\d{4})-(\d{2})-(\d{2})', txt)
+    if m_iso:
+        try:
+            return datetime.date(int(m_iso.group(1)), int(m_iso.group(2)), int(m_iso.group(3)))
+        except ValueError:
+            return None
+    return None
+
+
+def _extrair_documento_parte(parte: dict) -> str:
+    if not isinstance(parte, dict):
+        return ''
+    candidatos = [
+        parte.get('documento'),
+        parte.get('cpfCnpj'),
+        parte.get('cpf'),
+        parte.get('cnpj'),
+        parte.get('numeroDocumento'),
+        parte.get('numeroDocumentoPrincipal'),
+    ]
+    pessoa = parte.get('pessoa')
+    if isinstance(pessoa, dict):
+        candidatos.extend([
+            pessoa.get('documento'),
+            pessoa.get('cpfCnpj'),
+            pessoa.get('cpf'),
+            pessoa.get('cnpj'),
+            pessoa.get('numeroDocumento'),
+            pessoa.get('numeroDocumentoPrincipal'),
+        ])
+    for val in candidatos:
+        if val and str(val).strip():
+            raw = str(val).strip()
+            digitos = re.sub(r'\D', '', raw)
+            if len(digitos) in (11, 14):
+                return raw
+    return ''
+
+
+def _coletar_partes_api(client: Any, id_processo: str) -> list:
+    """Coleta lista achatada de partes [{nome, nome_norm, cpf}] via API do PJe."""
+    if not client or not id_processo:
+        return []
+    try:
+        raw = client.partes(str(id_processo), com_inativas=True)
+        if not raw:
+            raw = client.partes(str(id_processo))
+    except Exception as e:
+        logger.warning('[CORREIO] Falha ao consultar API de partes (%s): %s', id_processo, e)
+        return []
+
+    itens_brutos = []
+    if isinstance(raw, list):
+        itens_brutos = raw
+    elif isinstance(raw, dict):
+        for chave in (
+            'PASSIVO', 'passivo', 'poloPassivo', 'reu',
+            'ATIVO', 'ativo', 'poloAtivo', 'autor',
+            'OUTROS', 'outros', 'TERCEIROS', 'terceiros', 'outrosInteressados',
+        ):
+            grupo = raw.get(chave)
+            if isinstance(grupo, list):
+                itens_brutos.extend(grupo)
+        if not itens_brutos:
+            for val in raw.values():
+                if isinstance(val, list):
+                    itens_brutos.extend(val)
+
+    partes = []
+    vistos = set()
+    for p in itens_brutos:
+        if not isinstance(p, dict):
+            continue
+        pessoa_obj = p.get('pessoa') if isinstance(p.get('pessoa'), dict) else {}
+        nome = str(
+            p.get('nome')
+            or p.get('nomeParte')
+            or pessoa_obj.get('nome')
+            or ''
+        ).strip()
+        if not nome:
+            continue
+        cpf = _extrair_documento_parte(p)
+        nome_norm = _normalizar_nome_correio(nome)
+        chave_dup = (nome_norm, re.sub(r'\D', '', cpf))
+        if chave_dup in vistos:
+            continue
+        vistos.add(chave_dup)
+        partes.append({
+            'nome': nome,
+            'nome_norm': nome_norm,
+            'cpf': cpf,
+        })
+    return partes
+
+
+def _resolver_parte_por_nome(nome_destinatario: str, partes: list) -> tuple:
+    """Retorna (nome_canonico, cpf_cnpj) cruzando destinatário com partes da API."""
+    alvo_norm = _normalizar_nome_correio(nome_destinatario)
+    if not alvo_norm:
+        return (str(nome_destinatario or '').strip(), '')
+
+    # 1. Match exato
+    for p in partes:
+        if p['nome_norm'] == alvo_norm:
+            return (p['nome'], p['cpf'])
+
+    # 2. Match por prefixo / contenção (ex.: nome truncado no eCarta)
+    for p in partes:
+        if len(alvo_norm) >= 6 and (p['nome_norm'].startswith(alvo_norm) or alvo_norm.startswith(p['nome_norm'])):
+            return (p['nome'], p['cpf'])
+
+    # 3. Match por sobreposição de tokens significativos
+    tokens_alvo = [t for t in alvo_norm.split() if len(t) > 2]
+    melhor = None
+    melhor_score = 0.0
+    if tokens_alvo:
+        set_alvo = set(tokens_alvo)
+        for p in partes:
+            tokens_p = [t for t in p['nome_norm'].split() if len(t) > 2]
+            if not tokens_p:
+                continue
+            inter = set_alvo.intersection(tokens_p)
+            score = len(inter) / max(len(set_alvo), 1)
+            if score >= 0.7 and len(inter) >= 2 and score > melhor_score:
+                melhor_score = score
+                melhor = p
+    if melhor:
+        return (melhor['nome'], melhor['cpf'])
+
+    return (str(nome_destinatario or '').strip(), '')
+
+
+def _resolver_id_doc_timeline(timeline: list, id_pje: str) -> Optional[str]:
+    """Resolve id curto (idUnicoDocumento) ou numérico para o ID numérico da API de documentos."""
+    alvo = str(id_pje or '').strip()
+    if not alvo:
+        return None
+    alvo_low = alvo.lower()
+
+    for item in (timeline or []):
+        if not isinstance(item, dict):
+            continue
+        candidatos = [item]
+        anexos = item.get('anexos') or item.get('documentosAnexos') or []
+        if isinstance(anexos, list):
+            candidatos.extend(a for a in anexos if isinstance(a, dict))
+        for doc in candidatos:
+            id_unico = str(doc.get('idUnicoDocumento') or '').strip().lower()
+            id_num = str(doc.get('id') or doc.get('idDocumento') or '').strip()
+            if id_unico and id_unico == alvo_low:
+                return id_num or alvo
+            if id_num and id_num.lower() == alvo_low:
+                return id_num
+
+    if alvo.isdigit():
+        return alvo
+    return None
+
+
+def _extrair_endereco_e_destinatario_texto(texto: str, destinatario_esperado: str = '') -> tuple:
+    """Extrai (pessoa_confirmada, endereco) do texto de uma intimação de correio do PJe."""
+    if not texto or not isinstance(texto, str):
+        return (None, None)
+
+    # Normaliza quebras mantendo estrutura de linhas quando houver
+    texto_limpo = texto.replace('\r\n', '\n').replace('\r', '\n')
+    texto_flat = re.sub(r'\s+', ' ', texto_limpo).strip()
+
+    pessoa_confirmada = None
+    endereco = None
+
+    # 1. Tenta confirmar destinatário explícito no cabeçalho
+    m_dest = re.search(
+        r'DESTINAT[ÁA]RIO\s*[:\-]\s*([^\n]{3,140}?)(?=\s+(?:ENDERE[ÇC]O|RUA|AV\.|AVENIDA|ALAMEDA|TRAVESSA|ESTRADA|RODOVIA|PRA[ÇC]A|CEP|CPF|CNPJ|PROCESSO|INTIMA[ÇC][ÃA]O|NOTIFICA[ÇC][ÃA]O)\b|\n|$)',
+        texto_limpo,
+        re.IGNORECASE,
+    )
+    if m_dest:
+        cand = re.sub(r'\s+', ' ', m_dest.group(1)).strip(' :-–—;,')
+        if len(cand) >= 3:
+            pessoa_confirmada = cand
+
+    if not pessoa_confirmada and destinatario_esperado:
+        dest_norm = _normalizar_nome_correio(destinatario_esperado)
+        texto_norm = _normalizar_nome_correio(texto_flat)
+        if dest_norm and dest_norm in texto_norm:
+            pessoa_confirmada = destinatario_esperado.strip()
+
+    # 2. Tenta padrão explícito "ENDEREÇO: ... CEP 00000-000" (ou sem CEP)
+    m_end_label = re.search(
+        r'ENDERE[ÇC]O\s*[:\-]\s*(.{10,260}?(?:CEP\s*[:\-]?\s*\d{2}\.?\d{3}-?\d{3}|\d{5}-\d{3}))',
+        texto_flat,
+        re.IGNORECASE,
+    )
+    if m_end_label:
+        endereco = m_end_label.group(1).strip(' :-–—;,')
+
+    # 3. Padrão de janela de envelope / corpo com CEP: busca trecho entre destinatário/logradouro e CEP
+    if not endereco:
+        m_cep = re.search(r'(?:CEP\s*[:\-]?\s*)?\b\d{5}-\d{3}\b', texto_flat, re.IGNORECASE)
+        if m_cep:
+            fim_cep = m_cep.end()
+            inicio_janela = max(0, fim_cep - 260)
+            trecho = texto_flat[inicio_janela:fim_cep]
+
+            # Se destinatário esperado aparece no trecho, corta logo após ele
+            cortado = None
+            if destinatario_esperado:
+                tokens_dest = [re.escape(t) for t in destinatario_esperado.strip().split() if len(t) > 1]
+                if tokens_dest:
+                    pat_dest = r'\s+'.join(tokens_dest[:4])
+                    m_d = re.search(pat_dest, trecho, re.IGNORECASE)
+                    if m_d:
+                        resto = trecho[m_d.end():].strip(' :-–—;,')
+                        if len(resto) >= 12:
+                            cortado = resto
+
+            if not cortado:
+                # Procura início de logradouro comum no trecho
+                m_log = re.search(
+                    r'\b(?:RUA|R\.|AVENIDA|AV\.|ALAMEDA|AL\.|TRAVESSA|TV\.|ESTRADA|EST\.|RODOVIA|ROD\.|PRA[ÇC]A|P[ÇC]A\.|LARGO|VIELA|PASSAGEM|CONDOM[ÍI]NIO|FAZENDA|S[ÍI]TIO|CH[ÁA]CARA|LOTEAMENTO|QUADRA|SETOR|VIA)\b.*',
+                    trecho,
+                    re.IGNORECASE,
+                )
+                if m_log:
+                    cortado = m_log.group(0).strip(' :-–—;,')
+                else:
+                    # Corta após rótulo DESTINATÁRIO: <nome> ou último marcador conhecido
+                    m_after = re.search(r'(?:ENDERE[ÇC]O|LOCAL)\s*[:\-]\s*(.+)$', trecho, re.IGNORECASE)
+                    if m_after:
+                        cortado = m_after.group(1).strip(' :-–—;,')
+
+            if cortado:
+                # Remove eventual prefixo de CPF/CNPJ colado antes do logradouro
+                cortado = re.sub(r'^(?:CPF|CNPJ)\s*[:\-]?\s*[\d./\-]+\s*[-–—,:]?\s*', '', cortado, flags=re.IGNORECASE).strip()
+                if len(cortado) >= 12:
+                    endereco = cortado
+
+    # 4. Fallback: rótulo ENDEREÇO sem CEP
+    if not endereco:
+        m_end_sem_cep = re.search(
+            r'ENDERE[ÇC]O\s*[:\-]\s*([^\n]{10,200})',
+            texto_limpo,
+            re.IGNORECASE,
+        )
+        if m_end_sem_cep:
+            cand_end = re.sub(r'\s+', ' ', m_end_sem_cep.group(1)).strip(' :-–—;,')
+            if len(cand_end) >= 10:
+                endereco = cand_end
+
+    if endereco:
+        endereco = re.sub(r'\s+', ' ', endereco).strip(' :-–—;,')
+        # Evita capturar texto jurídico gigante caso algo tenha vazado
+        if len(endereco) > 260:
+            endereco = endereco[:260].strip()
+
+    return (pessoa_confirmada, endereco)
+
+
+def _carregar_correio_db(caminho: Path) -> dict:
+    try:
+        if caminho.exists():
+            dados = json.loads(caminho.read_text(encoding='utf-8'))
+            if isinstance(dados, dict):
+                return dados
+    except Exception as e:
+        logger.warning('[CORREIO] Falha ao ler %s (iniciando vazio): %s', caminho, e)
+    return {}
+
+
+def _salvar_correio_db(caminho: Path, dados: dict) -> None:
+    caminho.parent.mkdir(parents=True, exist_ok=True)
+    caminho.write_text(json.dumps(dados, ensure_ascii=False, indent=2), encoding='utf-8')
+
+
+def registrar_enderecos_correio(
+    driver: Any,
+    numero_processo: str,
+    table_data: list,
+    id_processo: Optional[str] = None,
+    caminho_json: Any = CORREIO_DB_PATH,
+    log: bool = True,
+) -> list:
+    """Registra em correio.json o endereço positivo (menor tempo entre remessa e entrega)
+    ou 'EDITAL' (quando nenhuma intimação da pessoa foi recebida) para cada destinatário
+    coletado na execução da função carta().
+
+    Estrutura por processo em correio.json:
+    {
+      "<numero_processo>": [
+        {
+          "processo": "...",
+          "pessoa": "...",
+          "cpf": "...",
+          "endereco": "<endereço positivo | EDITAL>",
+          "status": "ENTREGUE | EDITAL",
+          "id_intimacao": "...",
+          "data_envio": "dd/mm/aaaa",
+          "data_entrega": "dd/mm/aaaa",
+          "dias_entrega": 4,
+          "atualizado_em": "ISO-8601"
+        }
+      ]
+    }
+    """
+    if not numero_processo or not table_data:
+        return []
+
+    numero_proc = str(numero_processo).strip()
+    caminho = Path(caminho_json)
+
+    client = None
+    id_proc = str(id_processo).strip() if id_processo else ''
+    try:
+        from Fix.variaveis import cliente_para, obter_texto_documento
+        client = cliente_para(driver)
+        if not id_proc:
+            try:
+                from Fix.core import extrair_id_processo
+                id_proc = str(extrair_id_processo(driver) or '').strip()
+            except Exception:
+                id_proc = ''
+        if not id_proc:
+            m_url = re.search(r'/processo/(\d+)', getattr(driver, 'current_url', '') or '')
+            if m_url:
+                id_proc = m_url.group(1)
+        if not id_proc and client:
+            id_proc = str(client.id_processo_por_numero(numero_proc) or '').strip()
+    except Exception as e:
+        obter_texto_documento = None
+        if log:
+            logger.warning('[CORREIO] API do PJe indisponivel para %s: %s', numero_proc, e)
+
+    partes = _coletar_partes_api(client, id_proc) if (client and id_proc) else []
+    timeline = []
+    if client and id_proc:
+        try:
+            timeline = client.timeline(id_proc, buscarDocumentos=True, buscarMovimentos=False) or []
+        except Exception as e:
+            if log:
+                logger.warning('[CORREIO] Falha ao obter timeline (%s): %s', id_proc, e)
+            timeline = []
+
+    # Cache local de leitura de documentos nesta chamada
+    cache_docs: dict = {}
+
+    def _ler_intimacao(id_pje_val: str) -> Optional[str]:
+        chave = str(id_pje_val or '').strip()
+        if not chave or not client or not id_proc or not obter_texto_documento:
+            return None
+        if chave in cache_docs:
+            return cache_docs[chave]
+        id_doc_num = _resolver_id_doc_timeline(timeline, chave)
+        if not id_doc_num:
+            cache_docs[chave] = None
+            return None
+        try:
+            texto_doc = obter_texto_documento(client, id_proc, id_doc_num)
+        except Exception as e:
+            if log:
+                logger.warning('[CORREIO] Erro ao ler documento %s via API: %s', id_doc_num, e)
+            texto_doc = None
+        cache_docs[chave] = texto_doc
+        return texto_doc
+
+    # Agrupa registros da tabela por destinatário normalizado
+    grupos: dict = {}
+    for item in table_data:
+        if not isinstance(item, dict):
+            continue
+        dest_raw = str(item.get('DESTINATARIO') or '').strip()
+        chave_dest = _normalizar_nome_correio(dest_raw) or f"SEM_NOME_{item.get('ID_PJE', '')}"
+        status = str(item.get('STATUS') or '').strip()
+        falso_positivo = bool(item.get('FALSO_POSITIVO'))
+        is_devolvido = bool(
+            falso_positivo
+            or re.search(r'devolvid[oa]', status, re.IGNORECASE)
+        )
+        dt_envio = _parse_data_correio(item.get('DATA_ENVIO'))
+        dt_entrega = None if is_devolvido else _parse_data_correio(item.get('DATA_ENTREGA'))
+        is_entregue = (not is_devolvido) and (
+            dt_entrega is not None
+            or bool(re.search(r'entregue|recebid[oa]', status, re.IGNORECASE))
+        )
+        dias_entrega = None
+        if is_entregue and dt_envio and dt_entrega and dt_entrega >= dt_envio:
+            dias_entrega = (dt_entrega - dt_envio).days
+
+        grupos.setdefault(chave_dest, []).append({
+            'item': item,
+            'dest_raw': dest_raw,
+            'id_pje': str(item.get('ID_PJE') or '').strip(),
+            'data_envio_str': str(item.get('DATA_ENVIO') or '').strip(),
+            'data_entrega_str': '' if is_devolvido else str(item.get('DATA_ENTREGA') or '').strip(),
+            'dt_envio': dt_envio,
+            'dt_entrega': dt_entrega,
+            'is_entregue': is_entregue,
+            'dias_entrega': dias_entrega,
+        })
+
+    agora_iso = datetime.datetime.now().isoformat(timespec='seconds')
+    novos_registros = []
+
+    for chave_dest, entradas in grupos.items():
+        positivas = [e for e in entradas if e['is_entregue']]
+
+        if positivas:
+            # Menor tempo entre remessa e entrega primeiro; desempate por entrega mais recente
+            positivas.sort(
+                key=lambda e: (
+                    e['dias_entrega'] is None,
+                    e['dias_entrega'] if e['dias_entrega'] is not None else 10**9,
+                    -(e['dt_entrega'].toordinal() if e['dt_entrega'] else 0),
+                )
+            )
+            escolhida = positivas[0]
+            pessoa_doc = None
+            endereco_final = None
+
+            # Consulta via API a intimação escolhida (e demais positivas caso falte endereço)
+            for cand in positivas:
+                texto_doc = _ler_intimacao(cand['id_pje'])
+                if not texto_doc:
+                    continue
+                p_doc, end_doc = _extrair_endereco_e_destinatario_texto(texto_doc, cand['dest_raw'])
+                if p_doc and not pessoa_doc:
+                    pessoa_doc = p_doc
+                if end_doc:
+                    escolhida = cand
+                    endereco_final = end_doc
+                    if p_doc:
+                        pessoa_doc = p_doc
+                    break
+
+            nome_base = pessoa_doc or escolhida['dest_raw']
+            pessoa_canonica, cpf = _resolver_parte_por_nome(nome_base, partes)
+            if not cpf and escolhida['dest_raw'] and escolhida['dest_raw'] != nome_base:
+                p2, cpf2 = _resolver_parte_por_nome(escolhida['dest_raw'], partes)
+                if cpf2:
+                    pessoa_canonica, cpf = p2, cpf2
+
+            registro = {
+                'processo': numero_proc,
+                'pessoa': pessoa_canonica or nome_base,
+                'cpf': cpf,
+                'endereco': endereco_final or '',
+                'status': 'ENTREGUE',
+                'id_intimacao': escolhida['id_pje'],
+                'data_envio': escolhida['data_envio_str'],
+                'data_entrega': escolhida['data_entrega_str'],
+                'dias_entrega': escolhida['dias_entrega'],
+                'atualizado_em': agora_iso,
+            }
+        else:
+            # Nenhuma intimação recebida para esta pessoa -> EDITAL
+            entradas.sort(
+                key=lambda e: -(e['dt_envio'].toordinal() if e['dt_envio'] else 0)
+            )
+            ref = entradas[0]
+            pessoa_doc = None
+            texto_doc = _ler_intimacao(ref['id_pje'])
+            if texto_doc:
+                pessoa_doc, _ = _extrair_endereco_e_destinatario_texto(texto_doc, ref['dest_raw'])
+
+            nome_base = pessoa_doc or ref['dest_raw']
+            pessoa_canonica, cpf = _resolver_parte_por_nome(nome_base, partes)
+            if not cpf and ref['dest_raw'] and ref['dest_raw'] != nome_base:
+                p2, cpf2 = _resolver_parte_por_nome(ref['dest_raw'], partes)
+                if cpf2:
+                    pessoa_canonica, cpf = p2, cpf2
+
+            registro = {
+                'processo': numero_proc,
+                'pessoa': pessoa_canonica or nome_base,
+                'cpf': cpf,
+                'endereco': 'EDITAL',
+                'status': 'EDITAL',
+                'id_intimacao': ref['id_pje'],
+                'data_envio': ref['data_envio_str'],
+                'data_entrega': '',
+                'dias_entrega': None,
+                'atualizado_em': agora_iso,
+            }
+
+        novos_registros.append(registro)
+
+    if not novos_registros:
+        return []
+
+    db = _carregar_correio_db(caminho)
+    existentes = db.get(numero_proc)
+    if not isinstance(existentes, list):
+        existentes = []
+
+    def _chave_registro(reg: dict) -> str:
+        cpf_dig = re.sub(r'\D', '', str(reg.get('cpf') or ''))
+        if cpf_dig:
+            return f"cpf:{cpf_dig}"
+        return f"nome:{_normalizar_nome_correio(reg.get('pessoa') or '')}"
+
+    indice = {_chave_registro(r): i for i, r in enumerate(existentes) if isinstance(r, dict)}
+    for novo in novos_registros:
+        chave = _chave_registro(novo)
+        if chave in indice:
+            antigo = existentes[indice[chave]]
+            # Se já existe endereço positivo válido e o novo é EDITAL, preserva o positivo apenas se não for melhor?
+            # Atualiza sempre quando o novo é ENTREGUE (preferindo menor dias_entrega se ambos positivos com endereço)
+            if antigo.get('status') == 'ENTREGUE' and novo.get('status') == 'ENTREGUE':
+                dias_ant = antigo.get('dias_entrega')
+                dias_nov = novo.get('dias_entrega')
+                if (
+                    antigo.get('endereco')
+                    and isinstance(dias_ant, int)
+                    and (not isinstance(dias_nov, int) or dias_ant < dias_nov)
+                ):
+                    continue
+            existentes[indice[chave]] = novo
+        else:
+            indice[chave] = len(existentes)
+            existentes.append(novo)
+
+    db[numero_proc] = existentes
+    try:
+        _salvar_correio_db(caminho, db)
+        if log:
+            logger.info(
+                '[CORREIO] %d registro(s) gravado(s) em %s para processo %s',
+                len(novos_registros), caminho, numero_proc,
+            )
+    except Exception as e:
+        if log:
+            logger.error('[CORREIO] Falha ao salvar %s: %s', caminho, e)
+
+    return novos_registros

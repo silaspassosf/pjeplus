@@ -157,7 +157,8 @@ ato_bloq = make_ato_wrapper(
     marcar_pec=True,
     movimento=None,
     gigs=None,
-    marcar_primeiro_destinatario=False
+    marcar_primeiro_destinatario=False,
+    inserir_conteudo=_inserir_relatorio_conciso_sisbajud
 )
 
 ato_idpj = make_ato_wrapper(

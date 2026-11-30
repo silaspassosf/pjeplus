@@ -71,10 +71,10 @@ def _processar_series(driver, series_validas, tipo_fluxo, log=True, estrategia=N
 
             try:
                 processed_since_pause = 0
-                base_delay = 3.0
-                jitter_min, jitter_max = 0.5, 1.5
-                pause_after = 2
-                pause_duration = 20
+                base_delay = 1.0
+                jitter_min, jitter_max = 0.2, 0.8
+                pause_after = 5
+                pause_duration = 5
                 ordens = _navegar_e_extrair_ordens_serie(driver, serie, log)
                 if not ordens:
                     if log:

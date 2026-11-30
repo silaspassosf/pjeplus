@@ -239,15 +239,10 @@ def tarefa_ja_executada_pec(atv: Any, progresso: Optional[Dict[str, Any]] = None
     tarefas_executadas = progresso.get("tarefas_executadas", [])
 
     chave_canon = _canonica(chave)
-    hoje = datetime.now().strftime('%Y-%m-%d')
-    datas = progresso.get('datas_execucao') or {}
     for salva in tarefas_executadas:
-        if not isinstance(salva, str) or _canonica(salva) != chave_canon:
+        if not isinstance(salva, str):
             continue
-        data_ref = datas.get(salva)
-        if data_ref is None and '::' in salva:
-            data_ref = datas.get(salva.split('::', 1)[0].strip())
-        if data_ref in (None, hoje):
+        if salva == chave or _canonica(salva) == chave_canon:
             return True
 
     if hasattr(atv, 'numero_processo') and getattr(atv, 'observacao', None):
@@ -841,7 +836,15 @@ class PECOrquestrador:
             fechar_abas_ao_final=True,
             erros_criticos_extras=('RESTART_PEC', 'acesso negado', 'acesso-negado', 'acesso_negado_sessao'),
         )
-        res = executar_fluxo_lote(self.driver, items, spec)
+        if apenas_aquecimento_assinatura:
+            setattr(self.driver, '_pec_modo_aquecimento', True)
+        try:
+            res = executar_fluxo_lote(self.driver, items, spec)
+        finally:
+            if apenas_aquecimento_assinatura:
+                setattr(self.driver, '_pec_modo_aquecimento', False)
+        if apenas_aquecimento_assinatura and res.get('processados', 0) > 0:
+            setattr(self.driver, '_pec_assinatura_aquecida', True)
         if critical_exc[0]:
             raise critical_exc[0]
 

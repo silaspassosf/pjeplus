@@ -456,10 +456,22 @@ def estrategia_tendo_em_vista_que(driver, resultado_sisbajud, sigilo_anexos, tip
             num_reclamadas = 0
         if num_reclamadas == 1:
             if resultado_sisbajud != 'positivo' and all(v == 'nao' for v in (sigilo_anexos or {}).values()):
+                try:
+                    from Fix.extracao import bndt
+                    logger.info('[ARGOS][REGRAS] 1 reclamada sem bloqueio — executando BNDT inclusão (API) antes de ato_meios')
+                    bndt(driver, inclusao=True, id_processo=id_proc, debug=debug)
+                except Exception as e_bndt:
+                    logger.warning(f'[ARGOS][REGRAS] Falha ao incluir no BNDT (prosseguindo com ato_meios): {e_bndt}')
                 if debug:
                     logger.info('[ARGOS][REGRAS] Chamando ato_meios (1 reclamada, SISBAJUD negativo/indefinido, sem sigilo)')
                 return _executar_ato_seguro(driver, ato_meios, 'ato_meios', debug=debug)
             elif resultado_sisbajud != 'positivo' and any(v == 'sim' for v in (sigilo_anexos or {}).values()):
+                try:
+                    from Fix.extracao import bndt
+                    logger.info('[ARGOS][REGRAS] 1 reclamada sem bloqueio — executando BNDT inclusão (API) antes de ato_termoE')
+                    bndt(driver, inclusao=True, id_processo=id_proc, debug=debug)
+                except Exception as e_bndt:
+                    logger.warning(f'[ARGOS][REGRAS] Falha ao incluir no BNDT (prosseguindo com ato_termoE): {e_bndt}')
                 if debug:
                     logger.info('[ARGOS][REGRAS] Chamando ato_termoE (1 reclamada, SISBAJUD negativo, com sigilo)')
                 return _executar_ato_seguro(driver, ato_termoE, 'ato_termoE', debug=debug)

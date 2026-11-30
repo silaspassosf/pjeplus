@@ -92,9 +92,18 @@ def _voltar_para_lista_principal(driver, log=True):
             'button i.fa-chevron-left',
             '.fa-chevron-left',
         )
+        js_eh_lista_series = (
+            "!location.href.includes('/desdobrar') && !location.href.includes('/detalhes') && "
+            "Array.from(document.querySelectorAll('table.mat-table thead, table[mat-table] thead')).some("
+            "th => (th.textContent || '').toUpperCase().includes('ID DA S'))"
+        )
+
         botao_voltar_clicado = False
-        for _ in range(2):
-            botao_voltar_clicado = False
+        for _ in range(3):
+            if espera.ate_js(driver, js_eh_lista_series, teto=0.4):
+                return True
+            url_antes = driver.current_url or ''
+            clicou = False
             for seletor in seletores_voltar:
                 try:
                     _fechar_dropdown_ou_esc(driver)
@@ -104,15 +113,17 @@ def _voltar_para_lista_principal(driver, log=True):
                         continue
                     botao = espera.elemento(botao_icon, './ancestor::button[1]', teto=0.2) or botao_icon
                     safe_click_no_scroll(driver, botao)
+                    clicou = True
                     botao_voltar_clicado = True
+                    espera.ate_js(driver, f"location.href !== {url_antes!r}", teto=4)
                     espera.ate_aparecer(driver, 'table.mat-table', teto=5)
                     break
                 except Exception:
                     continue
-            if not botao_voltar_clicado:
+            if not clicou:
                 break
 
-        return botao_voltar_clicado
+        return bool(espera.ate_js(driver, js_eh_lista_series, teto=2)) or botao_voltar_clicado
     except Exception as e:
         if log:
             logger.error("[SISBAJUD] Erro ao voltar para lista principal: %s", e)

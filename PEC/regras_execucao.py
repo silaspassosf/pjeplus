@@ -329,6 +329,19 @@ def _sisbajud_processar_ordem(driver, atv):
     return _executar_sisbajud(driver, atv, processar_ordem_via_api)
 
 
+def _sisbajud_extrair_dados(driver, atv):
+    from SISB.api_dados import executar_extracao_dados_sisb_api
+    obs = (atv or {}).get('observacao') or ''
+    return _executar_sisbajud(
+        driver, atv,
+        lambda d, dados_processo, driver_pje, log, fechar_driver:
+            executar_extracao_dados_sisb_api(
+                d, dados_processo, driver_pje=driver_pje,
+                observacao=obs, log=log, fechar_driver=fechar_driver,
+            ),
+    )
+
+
 def _audx_mov_int(driver, atv):
     """audx: movimenta diretamente para destino Audiencia via API."""
     from atos.movimentos_fluxo import movimentar_inteligente
@@ -406,6 +419,7 @@ registry = RuleRegistry("pec", BUCKET_ORDEM)
 registry.register(r'(?:teimosinha|t2)[\s\-_/:(]*60|(?:teimosinha|t2)[\s\-_/:(]*sessenta|\b60\s*d\b|60\s+dias|sessenta\s+dias?',    'sisbajud_teimosinha', _sisbajud_minuta_60)
 registry.register(r'\bteimosinha\b|\bt2\b',                             'sisbajud_teimosinha', _sisbajud_minuta)
 registry.register(r'\b(?:xs\s+)?resultado\b|\bsisbajud\s+resultado\b|\bresultado\s+teimosinha\b', 'sisbajud_resultado', _sisbajud_processar_ordem)
+registry.register(r'\binffo\b', 'sisbajud_resultado', _sisbajud_extrair_dados)
 registry.register(r'\bxs\s+carta\b',                                    'carta',    _carta_exec)
 registry.register(r'\bsob\s+chip\b',                                    'xs_sob',   _w(def_chip))
 registry.register(r'\bsobrestamento\s+vencido\b',                       'sobrestamento', _def_sob)

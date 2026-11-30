@@ -1085,6 +1085,41 @@ def retirar_sigilo_fluxo_argos(driver: Any, documentos_sequenciais: List[Any], l
         'total_processados': 0,
     }
 
+    # ── Via API-first em lote (PATCH /documentos/0/sigilo): remove sigilo de todo o bloco em 1 chamada ──
+    try:
+        from atos.api_fluxos import api_fluxos_habilitada, remover_sigilo_api, _extrair_id_processo, _criar_client
+        if api_fluxos_habilitada():
+            pid = _extrair_id_processo(driver)
+            if pid:
+                uids_bloco = set()
+                for u in (uids_sigilosos_hint or []):
+                    if u:
+                        uids_bloco.add(str(u).strip().lower())
+                for el in documentos_sequenciais:
+                    txt_el = getattr(el, 'text', '') or ''
+                    for m_uid in re.findall(r'\b([a-f0-9]{7})\b', txt_el, flags=re.IGNORECASE):
+                        uids_bloco.add(m_uid.lower())
+                if uids_bloco:
+                    client_api, _ = _criar_client(driver)
+                    tl_items = client_api.timeline(pid, buscarDocumentos=True, buscarMovimentos=False) or []
+                    ids_remover = []
+                    for it in tl_items:
+                        if not isinstance(it, dict):
+                            continue
+                        uid_it = str(it.get('idUnicoDocumento') or '').strip().lower()
+                        if uid_it in uids_bloco and it.get('documentoSigiloso') and it.get('id'):
+                            ids_remover.append(int(it['id']))
+                    if ids_remover:
+                        remover_sigilo_api(driver, ids_remover, id_processo=pid)
+                        logger.info('[SIGILO_ARGOS][API] Sigilo removido em lote de %d documento(s) (%s)', len(ids_remover), ids_remover)
+                    else:
+                        logger.info('[SIGILO_ARGOS][API] Nenhum documento sigiloso no bloco (%d UIDs verificados)', len(uids_bloco))
+                    resultado['total_processados'] = len(ids_remover)
+                    resultado['certidao_devolucao'] = {'status': 'removido_api' if ids_remover else 'ja_sem_sigilo'}
+                    return resultado
+    except Exception as e_api:
+        logger.warning('[SIGILO_ARGOS][API] Fallback para DOM (%s: %s)', type(e_api).__name__, e_api)
+
     def _resumo(el: Any) -> str:
         try:
             return ((getattr(el, 'text', '') or '').strip().splitlines() or [''])[0][:70]

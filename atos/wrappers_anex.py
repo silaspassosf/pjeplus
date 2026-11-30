@@ -68,6 +68,53 @@ def make_juntada_wrapper(
                 debug,
             )
 
+        # ── Via API-first (sem risco): certidão/documento HTML sem assinatura e sem CKEditor custom.
+        # Qualquer erro cai no fluxo DOM (wrapper_juntada_geral) abaixo.
+        _via_api_opt = overrides.pop('via_api', None)
+        _assinar_on = str(assinar_eff or '').strip().lower() in ('sim', 'true', '1', 's')
+        _sigilo_on = str(sigilo_eff or '').strip().lower() in ('sim', 'true', '1', 's')
+        _pode_anex_api = (
+            not _assinar_on
+            and bool(modelo_eff)
+            and not coleta_eff
+            and not substituir_eff
+            and (
+                (inserir_conteudo is None and conteudo_builder is None and 'inserir_conteudo' not in overrides)
+                or wrapper_name == 'anex_carta'
+            )
+        )
+        if _pode_anex_api:
+            try:
+                from .api_fluxos import api_fluxos_habilitada, anexar_documento_api
+                if api_fluxos_habilitada(_via_api_opt):
+                    subs_api = None
+                    if wrapper_name == 'anex_carta':
+                        ecarta_html = overrides.get('ecarta_html')
+                        if ecarta_html is None:
+                            from Fix.utils import obter_ultimo_conteudo_clipboard
+                            ecarta_html = obter_ultimo_conteudo_clipboard(numero_processo, debug=debug)
+                        if ecarta_html:
+                            subs_api = {'--': str(ecarta_html)}
+                    res_api = anexar_documento_api(
+                        driver,
+                        tipo_doc=tipo_eff or 'Certidão',
+                        titulo=descricao_eff or tipo_eff or 'Certidão',
+                        modelo_nome=modelo_eff,
+                        substituir_termos=subs_api,
+                        sigilo=_sigilo_on,
+                    )
+                    if res_api and res_api.get('ok'):
+                        logger.info(
+                            '[ANEX][API-FIRST] ✅ %s concluído via API (idDoc=%s, modelo=%s, subs=%d)',
+                            wrapper_name or modelo_eff,
+                            res_api.get('id_documento'),
+                            res_api.get('modelo'),
+                            res_api.get('substituicoes', 0),
+                        )
+                        return True
+            except Exception as e_api:
+                logger.warning('[ANEX][API-FIRST] Fallback para DOM (%s: %s)', type(e_api).__name__, e_api)
+
         inserir_eff = overrides.pop('inserir_conteudo', None)
         if inserir_eff is None:
             if conteudo_builder is not None:
@@ -295,6 +342,40 @@ anex_poupa = make_juntada_wrapper(
     wrapper_name='anex_poupa',
 )
 
+def _builder_conteudo_dados(
+    driver: Any = None,
+    numero_processo: Optional[str] = None,
+    debug: bool = True,
+    conteudo_dados: Optional[str] = None,
+    **_: Any,
+) -> Callable[[Any, Optional[str], bool], bool]:
+    """Preenche o marcador `--` do modelo placeholder `anex_dados` com os dados SISBAJUD extraídos via API."""
+    from Fix.utils import substituir_marcador_por_conteudo
+
+    def inserir_fn(driver: Any, numero_processo: Optional[str] = None, debug: bool = True) -> bool:
+        return substituir_marcador_por_conteudo(
+            driver=driver,
+            conteudo_customizado=conteudo_dados or '',
+            debug=debug,
+            marcador='--',
+        )
+
+    return inserir_fn
+
+
+# Juntada de extração de dados SISBAJUD (observação `inffo <protocolo>`).
+anex_dados = make_juntada_wrapper(
+    tipo='Certidão',
+    descricao='Dados SISBAJUD',
+    modelo='dadossisb',
+    assinar='nao',
+    sigilo='sim',
+    coleta_conteudo=None,
+    substituir_link=False,
+    conteudo_builder=_builder_conteudo_dados,
+    wrapper_name='anex_dados',
+)
+
 # Alias curto mantido para conveniência no P2B
 poupa = anex_poupa
 
@@ -309,5 +390,6 @@ __all__ = [
     'anex_retifidpj',
     'anex_devcp',
     'anex_poupa',
+    'anex_dados',
     'poupa',
 ]

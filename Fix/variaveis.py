@@ -307,6 +307,30 @@ class PjeApiClient:
         except Exception:
             return None
 
+    def debitos_trabalhistas_adimplentes_bndt(
+        self, id_processo: str, polo: str = "PASSIVO"
+    ) -> Optional[List[Dict[str, Any]]]:
+        """Obtém partes adimplentes (ainda não incluídas no BNDT) para o polo informado."""
+        path = f"/pje-comum-api/api/processos/id/{id_processo}/debitostrabalhistas/adimplentes"
+        res = self.request_gateway("GET", path, params={"polo": str(polo).upper()}, timeout=15)
+        if not res.get("ok"):
+            return None
+        dados = res.get("data")
+        return dados if isinstance(dados, list) else None
+
+    def incluir_debito_trabalhista_bndt(
+        self, id_processo: str, id_parte: Any, id_situacao: int = 1
+    ) -> Dict[str, Any]:
+        """Inclui uma parte no BNDT via POST /debitostrabalhistas (idSituacao=1: Inclusão)."""
+        path = f"/pje-comum-api/api/processos/id/{id_processo}/partes/{id_parte}/debitostrabalhistas"
+        return self.request_gateway(
+            "POST",
+            path,
+            json_data={"idSituacao": int(id_situacao)},
+            headers={"Content-Type": "application/json"},
+            timeout=15,
+        )
+
     def gateway_get(self, path: str, params: Optional[Dict] = None, timeout: int = 20) -> Dict[str, Any]:
         """GET generico com envelope {'ok', 'status', 'data', 'error'}."""
         try:
@@ -397,6 +421,13 @@ class PjeApiClient:
                     timeout: int = 15) -> Dict[str, Any]:
         """PUT via gateway."""
         return self.request_gateway('PUT', path, params=params, json_data=json_data,
+                                    headers=headers, timeout=timeout)
+
+    def gateway_delete(self, path: str, *, json_data: Optional[Any] = None,
+                       params: Optional[Dict] = None, headers: Optional[Dict[str, str]] = None,
+                       timeout: int = 15) -> Dict[str, Any]:
+        """DELETE via gateway."""
+        return self.request_gateway('DELETE', path, params=params, json_data=json_data,
                                     headers=headers, timeout=timeout)
 
     def transitar_tarefa_processo(
@@ -620,57 +651,207 @@ class PjeApiClient:
             cache[chave] = data_iso
         return data_iso
 
+    def resolver_id_oj_processo(self, id_processo: Any) -> Optional[int]:
+        """Resolve o `idOrgaoJulgador` de um processo via `processo_por_id`."""
+        proc_data = self.processo_por_id(str(id_processo))
+        if not isinstance(proc_data, dict):
+            return None
+        oj_obj = proc_data.get("orgaoJulgador")
+        oj_raw = (oj_obj.get("id") if isinstance(oj_obj, dict) else None) or proc_data.get("idOrgaoJulgador")
+        if oj_raw is None:
+            return None
+        try:
+            return int(oj_raw)
+        except (TypeError, ValueError):
+            return None
+
+    def atividades_gigs_concluidas(self, id_processo: Any, timeout: int = 15) -> Optional[List[Dict[str, Any]]]:
+        """Lista atividades GIGS concluídas do processo (`GET /pje-gigs-api/api/atividade/processo/{id}/concluida/`)."""
+        res = self.gateway_get(
+            f"/pje-gigs-api/api/atividade/processo/{id_processo}/concluida/",
+            timeout=timeout,
+        )
+        if res.get("status") == 401:
+            raise PermissionError("sessao_expirada_401")
+        if not res.get("ok"):
+            return None
+        dados = res.get("data")
+        return dados if isinstance(dados, list) else None
+
+    def tipos_atividades_gigs(
+        self,
+        *,
+        cache: Optional[List[Dict[str, Any]]] = None,
+        timeout: int = 15,
+    ) -> Optional[List[Dict[str, Any]]]:
+        """Lista tipos de atividade GIGS disponíveis (`GET /pje-gigs-api/api/tiposatividades`)."""
+        if cache is not None and len(cache) > 0:
+            return cache
+        res = self.gateway_get("/pje-gigs-api/api/tiposatividades", timeout=timeout)
+        if res.get("status") == 401:
+            raise PermissionError("sessao_expirada_401")
+        if not res.get("ok"):
+            return None
+        dados = res.get("data")
+        if not isinstance(dados, list):
+            return None
+        if cache is not None:
+            cache.clear()
+            cache.extend(dados)
+        return dados
+
+    def responsaveis_gigs(
+        self,
+        *,
+        cache: Optional[List[Dict[str, Any]]] = None,
+        timeout: int = 15,
+    ) -> Optional[List[Dict[str, Any]]]:
+        """Lista responsáveis GIGS disponíveis (`GET /pje-gigs-api/api/responsaveis`)."""
+        if cache is not None and len(cache) > 0:
+            return cache
+        res = self.gateway_get("/pje-gigs-api/api/responsaveis", timeout=timeout)
+        if res.get("status") == 401:
+            raise PermissionError("sessao_expirada_401")
+        if not res.get("ok"):
+            return None
+        dados = res.get("data")
+        if not isinstance(dados, list):
+            return None
+        if cache is not None:
+            cache.clear()
+            cache.extend(dados)
+        return dados
+
+    def resolver_responsavel_gigs(
+        self,
+        responsavel: Union[str, int, Dict[str, Any]],
+        *,
+        cache: Optional[List[Dict[str, Any]]] = None,
+        timeout: int = 15,
+    ) -> Optional[Dict[str, Any]]:
+        """Resolve responsável GIGS por ID, CPF ou nome (normalizado sem acentos)."""
+        if isinstance(responsavel, dict):
+            if responsavel.get("id") is not None:
+                return responsavel
+            responsavel = responsavel.get("nome") or responsavel.get("numeroCpf") or ""
+
+        if isinstance(responsavel, int):
+            lista = self.responsaveis_gigs(cache=cache, timeout=timeout) or []
+            for item in lista:
+                if isinstance(item, dict) and item.get("id") == responsavel:
+                    return item
+            return {"id": responsavel, "nome": None}
+
+        alvo = str(responsavel or "").strip()
+        if not alvo:
+            return None
+
+        lista = self.responsaveis_gigs(cache=cache, timeout=timeout)
+        if not lista:
+            return None
+
+        if alvo.isdigit():
+            alvo_int = int(alvo)
+            for item in lista:
+                if isinstance(item, dict) and (
+                    item.get("id") == alvo_int or str(item.get("numeroCpf") or "").strip() == alvo
+                ):
+                    return item
+
+        def _norm_nome(texto: Any) -> str:
+            s = unicodedata.normalize("NFKD", str(texto or ""))
+            s = "".join(ch for ch in s if not unicodedata.combining(ch))
+            return " ".join(s.upper().split())
+
+        alvo_norm = _norm_nome(alvo)
+        ativos = [it for it in lista if isinstance(it, dict) and not it.get("desabilitado")]
+        candidatos = ativos or [it for it in lista if isinstance(it, dict)]
+
+        for item in candidatos:
+            if _norm_nome(item.get("nome")) == alvo_norm or _norm_nome(item.get("nomeConsulta")) == alvo_norm:
+                return item
+        for item in candidatos:
+            nome_n = _norm_nome(item.get("nome"))
+            cons_n = _norm_nome(item.get("nomeConsulta"))
+            if alvo_norm in nome_n or alvo_norm in cons_n:
+                return item
+        return None
+
     def criar_atividade_gigs_api(
         self,
         id_processo: Any,
         observacao: str,
         *,
-        dias: int = -1,
+        dias: Optional[int] = -1,
         id_oj: Optional[int] = None,
         tipo_atividade_id: int = 24,
         tipo_dia_prazo: str = "U",
+        dias_corridos: bool = False,
+        responsavel: Optional[Union[str, int, Dict[str, Any]]] = None,
         destaque: bool = False,
         reabrir: bool = False,
         data_prazo_cache: Optional[Dict[Tuple[int, int, str], str]] = None,
+        responsaveis_cache: Optional[List[Dict[str, Any]]] = None,
         timeout: int = 15,
     ) -> Dict[str, Any]:
         """Cria atividade GIGS via `POST /pje-gigs-api/api/atividade` (validado ao vivo TRT2).
 
         - `dias=-1` → `dataPrazo = hoje` (status 'A Vencer', equivalente a `-1//xs1` em lote)
         - `dias=1`  → `dataPrazo = próximo dia útil` (status 'No Prazo', equivalente a `1//xs1`)
+        - `dias=None` → cria atividade sem prazo
+        - `dias_corridos=True` ou `tipo_dia_prazo="C"` → calcula prazo em dias corridos
+        - `responsavel` → nome, CPF, ID ou dict resolvido via `/pje-gigs-api/api/responsaveis`
         """
-        from datetime import date
+        from datetime import date, timedelta
 
         pid = int(id_processo)
-        oj = int(id_oj) if id_oj is not None else None
-        if oj is None:
-            proc_data = self.processo_por_id(str(pid))
-            if isinstance(proc_data, dict):
-                oj_obj = proc_data.get("orgaoJulgador")
-                oj_raw = (oj_obj.get("id") if isinstance(oj_obj, dict) else None) or proc_data.get("idOrgaoJulgador")
-                if oj_raw is not None:
-                    oj = int(oj_raw)
+        oj = int(id_oj) if id_oj is not None else self.resolver_id_oj_processo(pid)
         if oj is None:
             return {"ok": False, "status": None, "motivo": "id_oj_indisponivel", "error": "idOrgaoJulgador não resolvido", "data": None}
 
-        hoje = date.today().isoformat()
-        data_prazo = self.calcular_data_prazo_gigs(
-            dias, oj, data_inicio=hoje, cache=data_prazo_cache, timeout=timeout,
-        )
-        if not data_prazo:
-            return {"ok": False, "status": None, "motivo": "falha_retorna_prazo", "error": f"retorna-prazo/{dias} indisponível", "data": None}
+        tipo_dia = "C" if dias_corridos else str(tipo_dia_prazo or "U").upper()
+        hoje_dt = date.today()
+        hoje = hoje_dt.isoformat()
+        data_prazo: Optional[str] = None
 
-        payload = {
+        if dias is not None:
+            dias_int = int(dias)
+            if tipo_dia == "C":
+                data_prazo = (hoje_dt + timedelta(days=max(0, dias_int))).isoformat() if dias_int >= 0 else hoje
+            else:
+                data_prazo = self.calcular_data_prazo_gigs(
+                    dias_int, oj, data_inicio=hoje, cache=data_prazo_cache, timeout=timeout,
+                )
+                if not data_prazo:
+                    return {"ok": False, "status": None, "motivo": "falha_retorna_prazo", "error": f"retorna-prazo/{dias_int} indisponível", "data": None}
+
+        payload: Dict[str, Any] = {
             "idProcesso": pid,
             "tipoAtividade": {"id": int(tipo_atividade_id)},
-            "dataPrazo": data_prazo,
-            "dataInicioPrazo": hoje,
-            "tipoDiaPrazo": tipo_dia_prazo,
-            "observacao": str(observacao),
+            "tipoDiaPrazo": tipo_dia,
+            "observacao": str(observacao or ""),
             "destaque": bool(destaque),
             "reabrir": bool(reabrir),
             "idOrgaoJulgador": oj,
         }
+        if data_prazo is not None:
+            payload["dataPrazo"] = data_prazo
+            payload["dataInicioPrazo"] = hoje
+
+        if responsavel is not None and str(responsavel).strip():
+            resp_obj = self.resolver_responsavel_gigs(responsavel, cache=responsaveis_cache, timeout=timeout)
+            if not resp_obj or resp_obj.get("id") is None:
+                return {
+                    "ok": False,
+                    "status": None,
+                    "motivo": "responsavel_nao_encontrado",
+                    "error": f"Responsável '{responsavel}' não encontrado em /pje-gigs-api/api/responsaveis",
+                    "data": None,
+                }
+            payload["idUsuarioDestinatario"] = int(resp_obj["id"])
+            if resp_obj.get("nome"):
+                payload["nomeUsuarioDestinatario"] = str(resp_obj["nome"])
+
         res = self.gateway_post("/pje-gigs-api/api/atividade", json_data=payload, timeout=timeout)
         if res.get("status") == 401:
             raise PermissionError("sessao_expirada_401")
@@ -687,6 +868,193 @@ class PjeApiClient:
             "ok": False,
             "status": res.get("status"),
             "motivo": "falha_criar_atividade",
+            "error": res.get("error"),
+            "data": dados,
+        }
+
+    def excluir_atividade_gigs(self, id_atividade: Any, *, timeout: int = 15) -> Dict[str, Any]:
+        """Exclui atividade GIGS via `DELETE /pje-gigs-api/api/atividade/{id}` (HTTP 204)."""
+        aid = int(id_atividade)
+        res = self.gateway_delete(f"/pje-gigs-api/api/atividade/{aid}", timeout=timeout)
+        if res.get("status") == 401:
+            raise PermissionError("sessao_expirada_401")
+        if res.get("ok"):
+            return {
+                "ok": True,
+                "status": res.get("status"),
+                "id": aid,
+                "error": None,
+            }
+        return {
+            "ok": False,
+            "status": res.get("status"),
+            "id": aid,
+            "error": res.get("error"),
+        }
+
+    def excluir_atividades_gigs_por_filtro(
+        self,
+        id_processo: Any,
+        *,
+        contem: Optional[Union[str, List[str], Tuple[str, ...]]] = None,
+        apenas_vencidos: bool = True,
+        dry_run: bool = False,
+        timeout: int = 15,
+    ) -> Dict[str, Any]:
+        """Lista atividades GIGS do processo e exclui via API as que atendem aos filtros.
+
+        - `apenas_vencidos=True`: exige status contendo 'VENCID' ou `dataPrazo < hoje`
+          (ignorando concluídas/canceladas).
+        - `contem`: string ou lista de substrings (case-insensitive, sem acentos) na `observacao`.
+        - `dry_run=True`: apenas retorna as candidatas sem disparar DELETE.
+        """
+        from datetime import date
+
+        pid = str(id_processo)
+        atividades = self.atividades_gigs(pid)
+        if atividades is None:
+            return {
+                "ok": False,
+                "motivo": "falha_listar_atividades",
+                "total_encontradas": 0,
+                "excluidas": [],
+                "falhas": [],
+                "dry_run": dry_run,
+            }
+
+        def _norm_txt(texto: Any) -> str:
+            s = unicodedata.normalize("NFKD", str(texto or ""))
+            s = "".join(ch for ch in s if not unicodedata.combining(ch))
+            return s.lower()
+
+        if contem is None:
+            termos: List[str] = []
+        elif isinstance(contem, str):
+            termos = [_norm_txt(contem)] if contem.strip() else []
+        else:
+            termos = [_norm_txt(t) for t in contem if str(t or "").strip()]
+
+        hoje_iso = date.today().isoformat()
+        candidatas: List[Dict[str, Any]] = []
+        for atv in atividades:
+            if not isinstance(atv, dict):
+                continue
+            status = str(atv.get("statusAtividade") or "").upper()
+            if any(s in status for s in ("CONCLU", "CANCELA")):
+                continue
+            if apenas_vencidos:
+                data_prazo = str(atv.get("dataPrazo") or "")[:10]
+                esta_vencida = ("VENCID" in status) or (len(data_prazo) == 10 and data_prazo < hoje_iso)
+                if not esta_vencida:
+                    continue
+            if termos:
+                obs_norm = _norm_txt(atv.get("observacao"))
+                if not any(t in obs_norm for t in termos):
+                    continue
+            candidatas.append(atv)
+
+        excluidas: List[Dict[str, Any]] = []
+        falhas: List[Dict[str, Any]] = []
+        for atv in candidatas:
+            aid = atv.get("id")
+            if aid is None:
+                continue
+            if dry_run:
+                excluidas.append({"id": aid, "observacao": atv.get("observacao"), "dataPrazo": atv.get("dataPrazo"), "dry_run": True})
+                continue
+            r_del = self.excluir_atividade_gigs(aid, timeout=timeout)
+            if r_del.get("ok"):
+                excluidas.append({"id": aid, "observacao": atv.get("observacao"), "dataPrazo": atv.get("dataPrazo"), "status": r_del.get("status")})
+            else:
+                falhas.append({"id": aid, "observacao": atv.get("observacao"), "error": r_del.get("error"), "status": r_del.get("status")})
+
+        return {
+            "ok": len(falhas) == 0,
+            "total_encontradas": len(candidatas),
+            "excluidas": excluidas,
+            "falhas": falhas,
+            "dry_run": dry_run,
+        }
+
+    def excluir_gigs_teimosinha_vencidos(
+        self,
+        id_processo: Any,
+        *,
+        dry_run: bool = False,
+        timeout: int = 15,
+    ) -> Dict[str, Any]:
+        """Apaga via API todas as atividades GIGS vencidas do processo cuja observação contenha 'teimosinha'."""
+        return self.excluir_atividades_gigs_por_filtro(
+            id_processo,
+            contem="teimosinha",
+            apenas_vencidos=True,
+            dry_run=dry_run,
+            timeout=timeout,
+        )
+
+    def comentarios_gigs_arquivados(self, id_processo: Any, timeout: int = 15) -> Optional[List[Dict[str, Any]]]:
+        """Lista comentários GIGS arquivados do processo (`GET /pje-gigs-api/api/comentario/processo/{id}/arquivados`)."""
+        res = self.gateway_get(
+            f"/pje-gigs-api/api/comentario/processo/{id_processo}/arquivados",
+            timeout=timeout,
+        )
+        if res.get("status") == 401:
+            raise PermissionError("sessao_expirada_401")
+        if not res.get("ok"):
+            return None
+        dados = res.get("data")
+        return dados if isinstance(dados, list) else None
+
+    def criar_comentario_gigs_api(
+        self,
+        id_processo: Any,
+        descricao: str,
+        *,
+        visibilidade: str = "LOCAL",
+        id_oj: Optional[int] = None,
+        timeout: int = 15,
+    ) -> Dict[str, Any]:
+        """Cria comentário GIGS via `POST /pje-gigs-api/api/comentario`."""
+        pid = int(id_processo)
+        oj = int(id_oj) if id_oj is not None else self.resolver_id_oj_processo(pid)
+        if oj is None:
+            return {"ok": False, "status": None, "motivo": "id_oj_indisponivel", "error": "idOrgaoJulgador não resolvido", "data": None}
+
+        mapa_vis = {
+            "LOCAL": "L",
+            "L": "L",
+            "GLOBAL": "G",
+            "G": "G",
+            "RESTRITA": "R",
+            "RESTRITO": "R",
+            "PRIVADO": "R",
+            "PRIVADA": "R",
+            "R": "R",
+        }
+        vis_norm = str(visibilidade or "LOCAL").strip().upper()
+        tipo_vis = mapa_vis.get(vis_norm, vis_norm)
+
+        payload = {
+            "idProcesso": pid,
+            "descricao": str(descricao or ""),
+            "tipoVisibilidade": tipo_vis,
+            "idOrgaoJulgador": oj,
+        }
+        res = self.gateway_post("/pje-gigs-api/api/comentario", json_data=payload, timeout=timeout)
+        if res.get("status") == 401:
+            raise PermissionError("sessao_expirada_401")
+        dados = res.get("data")
+        if res.get("ok") and isinstance(dados, dict) and dados.get("id"):
+            return {
+                "ok": True,
+                "status": res.get("status"),
+                "id": dados.get("id"),
+                "data": dados,
+            }
+        return {
+            "ok": False,
+            "status": res.get("status"),
+            "motivo": "falha_criar_comentario",
             "error": res.get("error"),
             "data": dados,
         }

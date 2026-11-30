@@ -5,9 +5,23 @@ import time
 import urllib.parse
 
 from Fix import espera
-from Fix.core import safe_click_no_scroll, wait_for_page_load
+from Fix.core import safe_click_no_scroll
 
 logger = logging.getLogger(__name__)
+
+_HOSTS_SISBAJUD = ('sisbajud.pdpj.jus.br', 'sisbajud.cnj.jus.br')
+
+
+def _host_sisbajud(driver):
+    """Detecta o host SISBAJUD ativo na sessão atual (default: sisbajud.pdpj.jus.br)."""
+    try:
+        url = driver.current_url or ''
+        parsed = urllib.parse.urlparse(url)
+        if parsed.hostname and parsed.hostname.lower() in _HOSTS_SISBAJUD:
+            return parsed.hostname.lower()
+    except Exception:
+        pass
+    return _HOSTS_SISBAJUD[0]
 
 
 def dispensar_dialog_ordem_pendente(driver, log=True, timeout: float = 0.0):
@@ -40,75 +54,98 @@ def dispensar_dialog_ordem_pendente(driver, log=True, timeout: float = 0.0):
 
 
 def _navegar_e_extrair_ordens_serie(driver, serie, log=True):
-    """Navega para uma série específica e extrai suas ordens."""
+    """Navega diretamente para a URL de detalhes da série e extrai suas ordens."""
     try:
-        id_serie = serie.get('id_serie')
+        id_serie = str(serie.get('id_serie') or '').strip()
         if not id_serie:
             return []
-        if log:
-            logger.info("[SISBAJUD] Navegando para detalhes da serie %s via menu", id_serie)
 
-        linha_index = serie.get('linha_index')
-        if linha_index is None:
-            if log:
-                logger.info("[SISBAJUD] Falha ao abrir serie: linha_index ausente")
-            return []
-
-        tabela = espera.elemento(driver, "table.mat-table", teto=10)
-        linhas = espera.elementos(tabela, "tbody tr.mat-row, tbody tr[mat-row]", teto=1) if tabela else []
-        if linha_index >= len(linhas):
-            if log:
-                logger.info("[SISBAJUD] Indice %s fora de escopo (%s linhas)", linha_index, len(linhas))
-            return []
-
-        linha_el = linhas[linha_index]
-        espera._executar_script(driver, "arguments[0].scrollIntoView({block: 'center', inline: 'nearest'});", linha_el)
-        espera.assentar(driver, 0.5)
-
+        host = _host_sisbajud(driver)
+        url_serie = f"https://{host}/teimosinha/{id_serie}/detalhes"
         aberto = False
-        btn_menu = espera.elemento(linha_el, "button.mat-menu-trigger.mat-icon-button", teto=0.5)
-        if btn_menu:
-            try:
-                espera._executar_script(driver, "arguments[0].click();", btn_menu)
-                espera.assentar(driver, 0.8)
-                itens_menu = espera.elementos(driver, "button[role='menuitem'].mat-menu-item", teto=1)
-                alvo = next(
-                    (it for it in itens_menu if 'detalh' in (it.text or '').strip().lower()),
-                    itens_menu[0] if itens_menu else None,
-                )
-                if alvo:
-                    espera._executar_script(driver, "arguments[0].click();", alvo)
-                    aberto = True
-            except Exception:
-                pass
 
-        if not aberto:
-            btn_det = espera.elemento(linha_el, "button.mat-icon-button", teto=0.3)
-            if btn_det:
-                try:
-                    safe_click_no_scroll(driver, btn_det)
-                    aberto = True
-                except Exception:
-                    pass
-
-        if not aberto:
-            td = espera.elemento(linha_el, "td", teto=0.3)
-            if td:
-                try:
-                    espera._executar_script(driver, "arguments[0].click();", td)
-                    aberto = True
-                except Exception:
-                    pass
-
-        if not aberto:
-            if log:
-                logger.info("[SISBAJUD] Nao foi possivel abrir a serie %s", id_serie)
-            return []
-
+        # Caminho primário: navegação determinística por URL (independe de linha_index/Voltar)
         try:
-            wait_for_page_load(driver, timeout=6)
-        except Exception:
-            espera.assentar(driver, 1)
+            url_atual = (driver.current_url or '').lower()
+            if f"/teimosinha/{id_serie}/detalhes" not in url_atual:
+                if log:
+                    logger.info("[SISBAJUD] Navegando direto para serie %s: %s", id_serie, url_serie)
+                driver.get(url_serie)
+            else:
+                if log:
+                    logger.info("[SISBAJUD] Já na página de detalhes da serie %s", id_serie)
+
+            espera.ate_url(driver, f"/{id_serie}/detalhes", teto=10)
+            dispensar_dialog_ordem_pendente(driver, log=log, timeout=1.0)
+            if espera.ate_aparecer(driver, "table.mat-table tbody tr.mat-row, table.mat-table tbody tr[mat-row]", teto=10):
+                aberto = True
+        except Exception as e_url:
+            if log:
+                logger.info("[SISBAJUD] Navegacao direta para serie %s falhou (%s) — tentando fallback via menu", id_serie, e_url)
+
+        # Fallback via menu da tabela de séries (somente se linha_index existir e estivermos na lista de séries)
+        if not aberto:
+            linha_index = serie.get('linha_index')
+            if linha_index is None:
+                if log:
+                    logger.info("[SISBAJUD] Falha ao abrir serie %s (URL direta não carregou e linha_index ausente)", id_serie)
+                return []
+
+            if log:
+                logger.info("[SISBAJUD] Fallback: navegando para detalhes da serie %s via menu", id_serie)
+
+            tabela = espera.elemento(driver, "table.mat-table", teto=10)
+            linhas = espera.elementos(tabela, "tbody tr.mat-row, tbody tr[mat-row]", teto=1) if tabela else []
+            if linha_index >= len(linhas):
+                if log:
+                    logger.info("[SISBAJUD] Indice %s fora de escopo (%s linhas)", linha_index, len(linhas))
+                return []
+
+            linha_el = linhas[linha_index]
+            espera._executar_script(driver, "arguments[0].scrollIntoView({block: 'center', inline: 'nearest'});", linha_el)
+            espera.assentar(driver, 0.5)
+
+            btn_menu = espera.elemento(linha_el, "button.mat-menu-trigger.mat-icon-button", teto=0.5)
+            if btn_menu:
+                try:
+                    espera._executar_script(driver, "arguments[0].click();", btn_menu)
+                    espera.assentar(driver, 0.8)
+                    itens_menu = espera.elementos(driver, "button[role='menuitem'].mat-menu-item", teto=1)
+                    alvo = next(
+                        (it for it in itens_menu if 'detalh' in (it.text or '').strip().lower()),
+                        itens_menu[0] if itens_menu else None,
+                    )
+                    if alvo:
+                        espera._executar_script(driver, "arguments[0].click();", alvo)
+                        aberto = True
+                except Exception:
+                    pass
+
+            if not aberto:
+                btn_det = espera.elemento(linha_el, "button.mat-icon-button", teto=0.3)
+                if btn_det:
+                    try:
+                        safe_click_no_scroll(driver, btn_det)
+                        aberto = True
+                    except Exception:
+                        pass
+
+            if not aberto:
+                td = espera.elemento(linha_el, "td", teto=0.3)
+                if td:
+                    try:
+                        espera._executar_script(driver, "arguments[0].click();", td)
+                        aberto = True
+                    except Exception:
+                        pass
+
+            if not aberto:
+                if log:
+                    logger.info("[SISBAJUD] Nao foi possivel abrir a serie %s", id_serie)
+                return []
+
+            espera.ate_url(driver, "/detalhes", teto=10)
+            espera.ate_aparecer(driver, "table.mat-table tbody tr.mat-row, table.mat-table tbody tr[mat-row]", teto=10)
 
         from .ordens_dados import _extrair_ordens_da_serie
         ordens = _extrair_ordens_da_serie(driver, log)

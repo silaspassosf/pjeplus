@@ -143,6 +143,11 @@ class PWDriver:
         self._handles[f"pw-window-{self._proximo_handle}"] = pagina
         pagina.on("dialog", self._ao_abrir_dialogo)
         pagina.on("close", lambda p=pagina: self._ao_fechar_pagina(p))
+        try:
+            from . import probe_api
+            probe_api.anexar_se_ativo(pagina)
+        except Exception:
+            pass
 
     def _ao_fechar_pagina(self, pagina):
         self._urls_por_pagina.pop(id(pagina), None)

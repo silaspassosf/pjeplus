@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         PJe Probe
 // @namespace    pjeplus.probe
-// @version      1.3
-// @description  Botao PROBE: grava seletores (ranking de estabilidade) e endpoints de API (fetch+XHR) da tela. Sobrevive a navegacao/login MESMO ATRAVESSANDO ORIGENS DIFERENTES (GM_setValue nao e por origem). Ao parar, copia relatorio para a area de transferencia.
+// @version      2.0
+// @description  Botao PROBE v2: grava seletores estaveis (formcontrolname, data-*, timeline, mat-label, sem lixo mat-form-field-label-N), endpoints API completos (payload + headers sanitizados + shape de resposta, separados em MUTACAO vs LEITURA) e hovers maisPJe. Sobrevive a navegacao/origens diferentes via GM_setValue.
 // @match        *://*.jus.br/*
 // @run-at       document-end
 // @noframes
@@ -10,40 +10,16 @@
 // @grant        GM_getValue
 // @grant        GM_deleteValue
 // ==/UserScript==
-/**
- * v1.2: alem de seletores e endpoints, grava os HOVERS da barra maisPJe.
- *
- *   Fica restrito a #maisPJe_bt_detalhes_base: so entra o hover cujo elemento
- *   esta dentro dessa barra. Hover em qualquer outra coisa da pagina e
- *   ignorado.
- *
- *   Grava duas coisas por hover: o ICONE que recebeu o hover e o BOTAO que
- *   recebeu o clique nos 5s seguintes. O menu inteiro nao e listado.
- *   O relatorio sai assim:
- *       hover: #maisPJe_bt_detalhes_anexarDocumentos   "Anexar Documentos"
- *         clique: <button> id=7 name="Siscon" "Siscon"
- *
- * v1.1: troca sessionStorage (isolado por origem) por GM_setValue/GM_getValue
- * (compartilhado entre TODAS as origens que o script casa via @match) — resolve
- * o caso em que o fluxo de login/navegacao atravessa dominios diferentes dentro
- * de .jus.br e o estado da gravacao se perdia na troca de origem.
- *
- * Usa unsafeWindow.fetch / unsafeWindow.XMLHttpRequest para garantir que o
- * patch de rede afeta o fetch/XHR REAL da pagina, mesmo que o Tampermonkey
- * rode este script em sandbox (quando ha @grant alem de "none").
- *
- * Limitacao conhecida (nao tem como contornar via JS de pagina): um POST-back
- * classico de formulario HTML (navegacao nativa do browser, sem passar por
- * fetch/XHR) NAO aparece aqui. Para captura completa de TODA chamada de rede
- * em uma sessao inteira, incluindo essas, use DevTools -> Network -> "Preserve
- * Log" antes de navegar (exportavel como HAR).
- */
 (function pjeProbe() {
   'use strict';
 
   if (unsafeWindow.__pjeProbe) return;
 
-  var STORAGE_KEY = '__pjeProbeState__';
+  var STORAGE_KEY = '__pjeProbeState_v2__';
+  var SENSIVEIS_RE = /(senha|chave|password|passwd|secret|token|authorization|cookie|otp|totp|pin)/i;
+  var DYNAMIC_ID_RE = /^(ng-|mat-|cdk-)|^\d/;
+  var DYNAMIC_ARIA_RE = /^(mat-form-field-label|mat-input|mat-select|mat-option|cdk-|ng-)/i;
+  var STATIC_EXT_RE = /\.(js|mjs|css|png|jpe?g|gif|svg|ico|woff2?|ttf|eot|map|webp)(\?|$)/i;
 
   var state = {
     recording: false,
@@ -54,11 +30,12 @@
     hovers: {},
     origFetch: null,
     origOpen: null,
+    origSetHeader: null,
     origSend: null,
   };
   unsafeWindow.__pjeProbe = state;
 
-  // ── Persistencia entre paginas E entre origens (GM_setValue) ───────────
+  // ── Persistencia cross-origin (GM_setValue) ───────────────────────────
 
   function salvarEstado() {
     try {
@@ -86,7 +63,7 @@
     try { GM_deleteValue(STORAGE_KEY); } catch (e) {}
   }
 
-  // ── Seletores (mesmo criterio de tools/grab_recorder.js) ──────────────
+  // ── Seletores (otimizado para Angular Material / PJe / SISBAJUD) ──────
 
   function closestBounded(el, selector, maxLevels) {
     var node = el, level = 0;
@@ -98,12 +75,6 @@
     return null;
   }
 
-  // Checkbox de documento na timeline: o id real do input (mat-checkbox-N-input)
-  // e um contador sequencial global do Angular Material (filtrado pelo regex
-  // ^(ng-|mat-|cdk-) no bloco "id" abaixo, ja que muda a cada reload), mas o
-  // item pai tem id estavel com prefixo "doc_" e um
-  // mat-label.sr-only com a descricao do documento — usa essa combinacao como
-  // candidato de alta prioridade antes do fallback generico de classes.
   function candidatoTimelinePje(el) {
     var matCheckbox = closestBounded(el, 'mat-checkbox', 4);
     var itemContainer = el.closest('[id^="doc_"], .tl-item-container, .tl-item-desc');
@@ -127,48 +98,83 @@
     };
   }
 
+  function matFieldLabel(el) {
+    var ff = closestBounded(el, 'mat-form-field', 6);
+    if (!ff) return '';
+    var lbl = ff.querySelector('mat-label, label.mat-form-field-label');
+    return lbl ? (lbl.innerText || lbl.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 40) : '';
+  }
+
   function candidatos(el) {
     var tag = el.tagName.toLowerCase();
     var list = [];
 
-    if (el.id && !/^(ng-|mat-|cdk-)/.test(el.id) && !/^\d/.test(el.id) && el.id.length < 50) {
+    // 1. formcontrolname (ouro no Angular / PJe / SISBAJUD)
+    var fcnEl = el.getAttribute('formcontrolname') ? el : closestBounded(el, '[formcontrolname]', 3);
+    if (fcnEl) {
+      var fcn = fcnEl.getAttribute('formcontrolname');
+      if (fcn && fcn.length < 60) {
+        list.push({
+          selector: fcnEl.tagName.toLowerCase() + '[formcontrolname="' + fcn + '"]',
+          stability: 'high', type: 'formcontrolname',
+          text: matFieldLabel(fcnEl),
+        });
+      }
+    }
+
+    // 2. id estavel (exclui ng-/mat-/cdk- e numericos)
+    if (el.id && !DYNAMIC_ID_RE.test(el.id) && el.id.length < 50) {
       list.push({ selector: '#' + CSS.escape(el.id), stability: 'high', type: 'id' });
     }
 
+    // 3. data-* estavel
     for (var i = 0; i < el.attributes.length; i++) {
       var attr = el.attributes[i];
-      if (attr.name.indexOf('data-') === 0 && attr.value && attr.value.length < 80) {
+      if (attr.name.indexOf('data-') === 0 && attr.name !== 'data-pje-probe-ui' && attr.value && attr.value.length < 80) {
         list.push({ selector: '[' + attr.name + '="' + attr.value + '"]', stability: 'high', type: 'data-attr' });
         break;
       }
     }
 
+    // 4. timeline PJe
     var pjeTimeline = candidatoTimelinePje(el);
     if (pjeTimeline) list.push(pjeTimeline);
 
-    var aria = el.getAttribute('aria-label') || el.getAttribute('aria-labelledby');
-    if (aria && aria.length < 80) {
+    // 5. name / ng-reflect-name / routerlink / mattooltip / placeholder
+    var nameAttr = el.getAttribute('name') || el.getAttribute('ng-reflect-name');
+    if (nameAttr && nameAttr.length < 60) {
+      var typeAttr = el.getAttribute('type');
+      var base = typeAttr ? tag + '[name="' + nameAttr + '"][type="' + typeAttr + '"]' : tag + '[name="' + nameAttr + '"]';
+      list.push({ selector: base, stability: 'high', type: 'name-attr' });
+    }
+
+    var tooltip = el.getAttribute('mattooltip') || el.getAttribute('title');
+    if (tooltip && tooltip.length >= 2 && tooltip.length < 60) {
+      var tAttr = el.getAttribute('mattooltip') ? 'mattooltip' : 'title';
+      list.push({ selector: tag + '[' + tAttr + '="' + tooltip + '"]', stability: 'medium', type: tAttr });
+    }
+
+    var placeholder = el.getAttribute('placeholder');
+    if (placeholder && placeholder.length >= 2 && placeholder.length < 60) {
+      list.push({ selector: tag + '[placeholder="' + placeholder + '"]', stability: 'medium', type: 'placeholder' });
+    }
+
+    // 6. aria-label (somente se NAO for dinamico tipo mat-form-field-label-5)
+    var aria = el.getAttribute('aria-label');
+    if (aria && aria.length < 80 && !DYNAMIC_ARIA_RE.test(aria)) {
       list.push({ selector: tag + '[aria-label="' + aria + '"]', stability: 'medium', type: 'aria' });
     }
 
-    var ngName = el.getAttribute('ng-reflect-name');
-    if (ngName) {
-      list.push({ selector: '[ng-reflect-name="' + ngName + '"]', stability: 'medium', type: 'ng-reflect-name' });
-    }
-
-    var nameAttr = el.getAttribute('name');
-    if (nameAttr) {
-      var typeAttr = el.getAttribute('type');
-      var base = typeAttr ? tag + '[name="' + nameAttr + '"][type="' + typeAttr + '"]' : tag + '[name="' + nameAttr + '"]';
-      list.push({ selector: base, stability: 'medium', type: 'name-attr' });
-    }
-
+    // 7. role + mat-class
     var role = el.getAttribute('role');
-    var matClasses = Array.prototype.filter.call(el.classList, function (c) { return c.indexOf('mat-') === 0 && !/\d{4,}/.test(c); });
+    var matClasses = Array.prototype.filter.call(el.classList, function (c) {
+      return c.indexOf('mat-') === 0 && !/\d{4,}/.test(c);
+    });
     if (role && matClasses.length > 0) {
       list.push({ selector: tag + '[role="' + role + '"].' + matClasses[0], stability: 'medium', type: 'role-mat' });
     }
 
+    // 8. classes estaveis
     var stableClasses = Array.prototype.filter.call(el.classList, function (c) {
       return !/^(ng-|_ng|cdk-|mat-ripple|mat-focus|ng-tns|ng-star)/.test(c) && !/\d{5,}/.test(c) && c.length > 2;
     });
@@ -176,6 +182,7 @@
       list.push({ selector: tag + '.' + stableClasses.slice(0, 3).join('.'), stability: 'low', type: 'tag-class' });
     }
 
+    // 9. texto
     var txt = (el.innerText || el.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 40);
     if (txt && txt.length >= 3 && txt.length <= 40 && !/\d{5,}/.test(txt)) {
       list.push({ selector: '//' + tag + '[normalize-space(.)="' + txt + '"]', stability: 'low', type: 'xpath-text' });
@@ -186,7 +193,16 @@
   }
 
   function labelFor(el) {
-    return (el.innerText || el.value || el.getAttribute('aria-label') || el.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 40);
+    return (
+      matFieldLabel(el) ||
+      el.getAttribute('mattooltip') ||
+      el.getAttribute('title') ||
+      el.innerText ||
+      el.value ||
+      el.getAttribute('aria-label') ||
+      el.textContent ||
+      ''
+    ).trim().replace(/\s+/g, ' ').slice(0, 45);
   }
 
   function registrarSeletor(el) {
@@ -198,7 +214,8 @@
       state.selectorIndex[key] = state.selectors.length;
       state.selectors.push({
         selector: best.selector, stability: best.stability, type: best.type,
-        tag: el.tagName.toLowerCase(), text: best.text || labelFor(el), count: 1,
+        tag: el.tagName.toLowerCase(), text: best.text || labelFor(el),
+        rota: location.pathname, count: 1,
       });
     }
     salvarEstado();
@@ -207,26 +224,16 @@
   function onInteraction(ev) {
     try {
       if (ev.target.closest && ev.target.closest('[data-pje-probe-ui]')) return;
-      var el = (ev.target.closest && ev.target.closest('button, a, input, select, textarea, mat-select, mat-option, [role="button"], [tabindex]')) || ev.target;
+      var el = (ev.target.closest && ev.target.closest(
+        'button, a, input, select, textarea, mat-select, mat-option, mat-checkbox, [formcontrolname], [role="button"], [tabindex]'
+      )) || ev.target;
       if (el && el.nodeType === 1) registrarSeletor(el);
-    } catch (e) {
-      // nunca deixar o probe quebrar a pagina do usuario
-    }
+    } catch (e) {}
   }
 
   // ── Hovers da maisPJe ──────────────────────────────────────────────────
-  //
-  // Grava SO o hover cujo elemento esta dentro de #maisPJe_bt_detalhes_base
-  // (a barra de icones da extensao), e o clique que vier nos 5s seguintes.
-  // Uma linha por hover: o icone e o botao clicado. O menu inteiro NAO e
-  // listado — nao serve para nada.
-  //
-  // Fica separado de state.selectors de proposito: sao coisas diferentes.
-  // Um seletor e "como achar este elemento"; um hover e "que menu este
-  // icone abre".
 
   var MAISPJE_BASE = '#maisPJe_bt_detalhes_base';
-  var MAISPJE_MENU = 'maisPjeContainerAA';
 
   function iconeDoHover(ev) {
     var alvo = ev.target;
@@ -234,7 +241,6 @@
     return alvo.closest(MAISPJE_BASE + ' button[aria-label], ' + MAISPJE_BASE + ' a[aria-label]');
   }
 
-  // Descreve UM elemento: o que basta para reproduzir o clique depois.
   function descrever(el) {
     if (!el) return null;
     return {
@@ -246,35 +252,18 @@
     };
   }
 
-  // Grava o ICONE que recebeu o hover e os botoes que receberam clique
-  // depois dele. Listar o menu inteiro nao serve para nada — o que importa
-  // e "hover em X, clique em Y".
   function registrarHoverMaisPje(iconeEl) {
     if (!state.recording) return;
-
     var rotulo = iconeEl.getAttribute('aria-label') || '';
     var chave = iconeEl.id || rotulo;
     var agora = Date.now();
-
-    // O mouse entra e sai do mesmo icone o tempo todo: agrupa pela chave e
-    // acumula os cliques feitos nessa janela.
     var h = state.hovers[chave];
     if (!h) {
-      h = state.hovers[chave] = {
-        id: iconeEl.id || '',
-        rotulo: rotulo,
-        vezes: 0,
-        cliques: [],
-        em: null
-      };
+      h = state.hovers[chave] = { id: iconeEl.id || '', rotulo: rotulo, vezes: 0, cliques: [], em: null };
     }
     h.vezes++;
     h.em = agora;
-
-    // Janela: cliques nos proximos 5s contam como "depois deste hover".
-    // A extensao monta os botoes ~500ms depois, entao isso cobre a espera.
     state._janelaHover = { chave: chave, em: agora };
-
     salvarEstado();
   }
 
@@ -283,72 +272,176 @@
       if (!state.recording) return;
       var icone = iconeDoHover(ev);
       if (icone) registrarHoverMaisPje(icone);
-    } catch (e) {
-      // nunca deixar o probe quebrar a pagina do usuario
-    }
+    } catch (e) {}
   }
 
-  // Clique: se houver janela de hover aberta, anota o BOTAO clicado nela.
-  // Uma entrada por botao (com contagem), nao uma por clique.
   function onCliqueMaisPje(ev) {
     try {
       if (!state.recording) return;
       var janela = state._janelaHover;
-      if (!janela) return;
-      if (Date.now() - janela.em > 5000) return;
+      if (!janela || Date.now() - janela.em > 5000) return;
       if (ev.target.closest && ev.target.closest('[data-pje-probe-ui]')) return;
-
       var h = state.hovers[janela.chave];
       if (!h || !ev.target.closest) return;
-
       var botao = ev.target.closest('button, a');
       if (!botao) return;
-
       var d = descrever(botao);
       var igual = null;
       for (var i = 0; i < h.cliques.length; i++) {
-        if (h.cliques[i].id === d.id && h.cliques[i].name === d.name &&
-            h.cliques[i].texto === d.texto) { igual = h.cliques[i]; break; }
+        if (h.cliques[i].id === d.id && h.cliques[i].name === d.name && h.cliques[i].texto === d.texto) {
+          igual = h.cliques[i]; break;
+        }
       }
-      if (igual) { igual.vezes++; }
+      if (igual) igual.vezes++;
       else { d.vezes = 1; h.cliques.push(d); }
-
       salvarEstado();
-    } catch (e) {
-      // nunca deixar o probe quebrar a pagina do usuario
-    }
+    } catch (e) {}
   }
 
-  // ── Endpoints (mesmo mecanismo de Script/bookmarklet_spy.js) ───────────
+  // ── Endpoints (com payload sanitizado + headers custom + shape JSON) ──
+
+  function classificarServico(url) {
+    var low = String(url || '').toLowerCase();
+    if (low.indexOf('sisbajud') >= 0) return 'sisbajud';
+    if (low.indexOf('/pje-gigs-api/') >= 0) return 'pje-gigs-api';
+    if (low.indexOf('/pje-comum-api/') >= 0) return 'pje-comum-api';
+    if (low.indexOf('/pje-seguranca/') >= 0) return 'pje-seguranca';
+    if (low.indexOf('/pje-consulta-api/') >= 0) return 'pje-consulta-api';
+    if (low.indexOf('ecarta') >= 0) return 'ecarta';
+    if (low.indexOf('sso.cloud') >= 0 || low.indexOf('/realms/') >= 0) return 'sso';
+    return location.host || 'web';
+  }
 
   function urlTemplate(url) {
-    return String(url).replace(location.origin, '').replace(/[?#].*$/, '')
-      .replace(/\/\d{5,}/g, '/{id}')
-      .replace(/\/[a-f0-9]{8,}/gi, '/{hash}');
+    var clean = String(url).replace(/^https?:\/\/[^/]+/, '');
+    var parts = clean.split('?');
+    var path = parts[0]
+      .replace(/\/\d{20}(?=\/|$)/g, '/{cnj}')
+      .replace(/\/\d{5,}(?=\/|$)/g, '/{id}')
+      .replace(/\/[0-9a-f]{8}-[0-9a-f-]{27,}(?=\/|$)/gi, '/{uuid}')
+      .replace(/\/[0-9a-f]{16,}(?=\/|$)/gi, '/{hash}');
+    var q = '';
+    if (parts[1]) {
+      var keys = parts[1].split('&').map(function (p) { return p.split('=')[0]; }).filter(Boolean);
+      if (keys.length) q = '?' + keys.sort().map(function (k) { return k + '=...'; }).join('&');
+    }
+    return path + q;
   }
 
   function tryJson(text) {
     if (!text || typeof text !== 'string') return null;
-    try { return JSON.parse(text); } catch (e) { return null; }
+    var s = text.trim();
+    if (!s || (s[0] !== '{' && s[0] !== '[')) return null;
+    try { return JSON.parse(s); } catch (e) { return null; }
+  }
+
+  function sanitizarObj(obj, depth) {
+    depth = depth || 0;
+    if (depth > 3) return '...';
+    if (obj === null || obj === undefined) return obj;
+    if (Array.isArray(obj)) {
+      if (!obj.length) return [];
+      var arr = [sanitizarObj(obj[0], depth + 1)];
+      if (obj.length > 1) arr.push('...(' + obj.length + ' itens)');
+      return arr;
+    }
+    if (typeof obj === 'object') {
+      var out = {};
+      var keys = Object.keys(obj);
+      for (var i = 0; i < Math.min(keys.length, 20); i++) {
+        var k = keys[i];
+        out[k] = SENSIVEIS_RE.test(k) ? '<redacted>' : sanitizarObj(obj[k], depth + 1);
+      }
+      if (keys.length > 20) out['...'] = '+' + (keys.length - 20) + ' chaves';
+      return out;
+    }
+    if (typeof obj === 'string' && obj.length > 120) return obj.slice(0, 120) + '...';
+    return obj;
+  }
+
+  function sanitizarHeaders(hdrs) {
+    if (!hdrs) return null;
+    var out = {};
+    var count = 0;
+    var pairs = [];
+    if (typeof Headers !== 'undefined' && hdrs instanceof Headers) {
+      hdrs.forEach(function (v, k) { pairs.push([k, v]); });
+    } else if (Array.isArray(hdrs)) {
+      pairs = hdrs;
+    } else if (typeof hdrs === 'object') {
+      Object.keys(hdrs).forEach(function (k) { pairs.push([k, hdrs[k]]); });
+    }
+    pairs.forEach(function (p) {
+      var k = String(p[0] || '');
+      var kl = k.toLowerCase();
+      if (kl === 'accept' || kl === 'user-agent') return;
+      if (SENSIVEIS_RE.test(kl)) {
+        var v = String(p[1] || '');
+        out[k] = (kl === 'authorization' && /^bearer /i.test(v)) ? 'Bearer <redacted>' : '<redacted>';
+        count++;
+      } else if (kl === 'content-type' || kl === 'cpf' || kl.indexOf('x-') === 0) {
+        out[k] = String(p[1] || '').slice(0, 80);
+        count++;
+      }
+    });
+    return count ? out : null;
   }
 
   function resumoResposta(body) {
     if (!body || typeof body !== 'object') return '';
-    if (Array.isArray(body)) return 'Array[' + body.length + ']' + (body[0] ? ' campos: ' + Object.keys(body[0]).join(', ') : '');
-    var arr = body.resultado || body.conteudo || body.content || body.dados || body.lista;
-    if (Array.isArray(arr)) return '{resultado:[' + arr.length + ']} campos: ' + (arr[0] ? Object.keys(arr[0]).join(', ') : '');
-    return '{' + Object.keys(body).join(', ') + '}';
+    if (Array.isArray(body)) {
+      return 'Array[' + body.length + ']' + (body[0] && typeof body[0] === 'object' ? '{' + Object.keys(body[0]).slice(0, 12).join(', ') + '}' : '');
+    }
+    var keys = Object.keys(body);
+    var parts = keys.slice(0, 12).map(function (k) {
+      var v = body[k];
+      if (Array.isArray(v)) {
+        var sub = (v[0] && typeof v[0] === 'object') ? '{' + Object.keys(v[0]).slice(0, 6).join(', ') + '}' : '';
+        return k + ':Array[' + v.length + ']' + sub;
+      }
+      return k;
+    });
+    return '{' + parts.join(', ') + (keys.length > 12 ? ', +' + (keys.length - 12) : '') + '}';
   }
 
-  function registrarEndpoint(method, url, status, resBody) {
+  function serializarPayload(rawBody) {
+    if (rawBody === null || rawBody === undefined || rawBody === '') return null;
+    if (typeof rawBody === 'string') {
+      var j = tryJson(rawBody);
+      if (j !== null) return JSON.stringify(sanitizarObj(j, 0)).slice(0, 500);
+      return rawBody.slice(0, 240);
+    }
+    if (typeof FormData !== 'undefined' && rawBody instanceof FormData) {
+      var fd = {};
+      rawBody.forEach(function (v, k) {
+        fd[k] = SENSIVEIS_RE.test(k) ? '<redacted>' : (typeof v === 'string' ? v.slice(0, 80) : '<File>');
+      });
+      return 'FormData:' + JSON.stringify(fd).slice(0, 400);
+    }
+    return null;
+  }
+
+  function registrarEndpoint(method, url, status, resBody, reqBody, reqHeaders) {
+    if (!url || STATIC_EXT_RE.test(String(url))) return;
+    var m = (method || 'GET').toUpperCase();
+    var svc = classificarServico(url);
     var tpl = urlTemplate(url);
-    var key = (method || 'GET').toUpperCase() + ' ' + tpl;
+    var key = m + ' ' + svc + ' ' + tpl;
     var e = state.endpoints[key];
     if (!e) {
-      e = state.endpoints[key] = { method: (method || 'GET').toUpperCase(), urlTemplate: tpl, count: 0, statuses: {}, exampleUrl: url, exampleRes: null };
+      e = state.endpoints[key] = {
+        method: m, servico: svc, urlTemplate: tpl, count: 0, statuses: {},
+        exampleUrl: String(url).slice(0, 220),
+        reqHeaders: null, reqPayload: null, exampleRes: null,
+        rota: location.pathname,
+      };
     }
     e.count++;
-    if (status !== null && status !== undefined) e.statuses[status] = (e.statuses[status] || 0) + 1;
+    if (status !== null && status !== undefined && status > 0) {
+      e.statuses[status] = (e.statuses[status] || 0) + 1;
+    }
+    if (reqHeaders && !e.reqHeaders) e.reqHeaders = reqHeaders;
+    if (reqBody && !e.reqPayload) e.reqPayload = reqBody;
     if (resBody && !e.exampleRes) e.exampleRes = resumoResposta(resBody);
     salvarEstado();
   }
@@ -358,27 +451,47 @@
     unsafeWindow.fetch = function (input, init) {
       var url = typeof input === 'string' ? input : (input && input.url) || String(input);
       var method = (init && init.method) || (input && input.method) || 'GET';
+      var reqBody = (init && init.body !== undefined) ? serializarPayload(init.body) : null;
+      var reqHeaders = sanitizarHeaders((init && init.headers) || (input && input.headers));
       var promise = state.origFetch.apply(this, arguments);
       promise.then(function (resp) {
+        var st = resp.status;
         resp.clone().text().then(function (text) {
-          registrarEndpoint(method, url, resp.status, tryJson(text));
-        }).catch(function () {});
-      }).catch(function () { registrarEndpoint(method, url, 0, null); });
+          registrarEndpoint(method, url, st, tryJson(text), reqBody, reqHeaders);
+        }).catch(function () {
+          registrarEndpoint(method, url, st, null, reqBody, reqHeaders);
+        });
+      }).catch(function () {
+        registrarEndpoint(method, url, 0, null, reqBody, reqHeaders);
+      });
       return promise;
     };
 
     state.origOpen = unsafeWindow.XMLHttpRequest.prototype.open;
+    state.origSetHeader = unsafeWindow.XMLHttpRequest.prototype.setRequestHeader;
     state.origSend = unsafeWindow.XMLHttpRequest.prototype.send;
+
     unsafeWindow.XMLHttpRequest.prototype.open = function (method, url) {
-      this.__probe = { method: method, url: url };
+      this.__probe = { method: method, url: url, headers: {} };
       return state.origOpen.apply(this, arguments);
     };
-    unsafeWindow.XMLHttpRequest.prototype.send = function () {
+    unsafeWindow.XMLHttpRequest.prototype.setRequestHeader = function (k, v) {
+      if (this.__probe && k) this.__probe.headers[k] = v;
+      return state.origSetHeader.apply(this, arguments);
+    };
+    unsafeWindow.XMLHttpRequest.prototype.send = function (body) {
       var xhr = this;
       var info = this.__probe;
       if (info) {
+        var reqBody = serializarPayload(body);
+        var reqHeaders = sanitizarHeaders(info.headers);
         this.addEventListener('loadend', function () {
-          registrarEndpoint(info.method, info.url, xhr.status, tryJson(xhr.responseText));
+          var resJson = null;
+          try {
+            if (!xhr.responseType || xhr.responseType === 'text') resJson = tryJson(xhr.responseText);
+            else if (xhr.responseType === 'json' && xhr.response) resJson = xhr.response;
+          } catch (e) {}
+          registrarEndpoint(info.method, info.url, xhr.status, resJson, reqBody, reqHeaders);
         });
       }
       return state.origSend.apply(this, arguments);
@@ -388,17 +501,35 @@
   function unpatchNetwork() {
     if (state.origFetch) unsafeWindow.fetch = state.origFetch;
     if (state.origOpen) unsafeWindow.XMLHttpRequest.prototype.open = state.origOpen;
+    if (state.origSetHeader) unsafeWindow.XMLHttpRequest.prototype.setRequestHeader = state.origSetHeader;
     if (state.origSend) unsafeWindow.XMLHttpRequest.prototype.send = state.origSend;
   }
 
   // ── Relatorio ────────────────────────────────────────────────────────
 
+  function formatarEndpoint(lines, e) {
+    var statusStr = Object.keys(e.statuses).map(function (s) { return s + 'x' + e.statuses[s]; }).join(', ');
+    lines.push(e.count + 'x  [' + e.servico + '] ' + e.method + ' ' + e.urlTemplate + (statusStr ? '  [' + statusStr + ']' : ''));
+    lines.push('    ex: ' + e.exampleUrl);
+    if (e.reqHeaders) lines.push('    hdr: ' + JSON.stringify(e.reqHeaders));
+    if (e.reqPayload) lines.push('    req: ' + e.reqPayload);
+    if (e.exampleRes) lines.push('    res: ' + e.exampleRes);
+  }
+
   function buildReport() {
     var dur = Math.round((Date.now() - state.startTime) / 1000);
+    var eps = [];
+    for (var k in state.endpoints) eps.push(state.endpoints[k]);
+    var mut = eps.filter(function (e) { return e.method !== 'GET' && e.method !== 'HEAD' && e.method !== 'OPTIONS'; });
+    var get = eps.filter(function (e) { return e.method === 'GET'; });
+    mut.sort(function (a, b) { return b.count - a.count; });
+    get.sort(function (a, b) { return b.count - a.count; });
+
     var lines = [
-      'PJe Probe — ' + document.title,
+      'PJe Probe v2.0 — ' + document.title,
       location.href,
-      'gravado: ' + dur + 's | seletores: ' + state.selectors.length + ' | endpoints: ' + Object.keys(state.endpoints).length,
+      'gravado: ' + dur + 's | seletores: ' + state.selectors.length +
+        ' | endpoints: ' + eps.length + ' (mutacao: ' + mut.length + ', leitura: ' + get.length + ')',
       '',
       '== SELETORES ==',
     ];
@@ -406,16 +537,13 @@
       lines.push('[' + s.stability + '] ' + s.selector + (s.count > 1 ? '  (' + s.count + 'x)' : '') + (s.text ? '   // ' + s.text : ''));
     });
 
-    lines.push('', '== ENDPOINTS ==');
-    var eps = [];
-    for (var k in state.endpoints) eps.push(state.endpoints[k]);
-    eps.sort(function (a, b) { return b.count - a.count; });
-    eps.forEach(function (e) {
-      var statusStr = Object.keys(e.statuses).map(function (s) { return s + 'x' + e.statuses[s]; }).join(', ');
-      lines.push(e.count + 'x  ' + e.method + ' ' + e.urlTemplate + (statusStr ? '  [' + statusStr + ']' : ''));
-      lines.push('    ex: ' + e.exampleUrl);
-      if (e.exampleRes) lines.push('    res: ' + e.exampleRes);
-    });
+    lines.push('', '== ENDPOINTS MUTACAO (POST/PUT/PATCH/DELETE) ==');
+    if (!mut.length) lines.push('(nenhum)');
+    else mut.forEach(function (e) { formatarEndpoint(lines, e); });
+
+    lines.push('', '== ENDPOINTS LEITURA (GET) ==');
+    if (!get.length) lines.push('(nenhum)');
+    else get.forEach(function (e) { formatarEndpoint(lines, e); });
 
     lines.push('', '== HOVERS maisPJe ==');
     var hovs = [];
@@ -425,7 +553,6 @@
     } else {
       hovs.sort(function (a, b) { return b.vezes - a.vezes; });
       hovs.forEach(function (h) {
-        // Uma linha por hover: o icone e, logo abaixo, o que foi clicado.
         lines.push('');
         lines.push('hover: ' + (h.id ? '#' + h.id : '(sem id)') +
           '   "' + h.rotulo + '"' + (h.vezes > 1 ? '   (' + h.vezes + 'x)' : ''));
@@ -458,7 +585,7 @@
     document.body.removeChild(ta);
   }
 
-  // ── Botao (paleta Catppuccin Mocha, igual Script/bookmarklet_spy.js) ──
+  // ── Botao flutuante ──────────────────────────────────────────────────
 
   var COLOR_IDLE = '#313244';
   var COLOR_REC = '#f38ba8';
@@ -467,7 +594,7 @@
 
   var btn = document.createElement('button');
   btn.setAttribute('data-pje-probe-ui', '1');
-  btn.textContent = '● PROBE';
+  btn.textContent = '● PROBE v2';
   btn.style.cssText = 'position:fixed;bottom:16px;right:16px;z-index:2147483647;' +
     'padding:10px 18px;border:none;border-radius:20px;font:600 13px monospace;' +
     'background:' + COLOR_IDLE + ';color:' + COLOR_TEXT + ';box-shadow:0 4px 16px rgba(0,0,0,.4);cursor:pointer;';
@@ -484,18 +611,15 @@
     state.hovers = (retomarDe && retomarDe.hovers) ? retomarDe.hovers : {};
     document.addEventListener('click', onInteraction, true);
     document.addEventListener('focusin', onInteraction, true);
-    // Hovers da barra maisPJe: mouseover e o unico evento que a extensao
-    // garante receber (ela usa onmouseenter no botao, que dispara junto).
     document.addEventListener('mouseover', onHoverMaisPje, true);
-    // Clique: so interessa para saber qual botao foi clicado depois do hover.
     document.addEventListener('click', onCliqueMaisPje, true);
     patchNetwork();
     btn.style.background = COLOR_REC;
     salvarEstado();
     liveTimer = setInterval(function () {
-      btn.textContent = '● GRAVANDO ' + state.selectors.length + '/' +
+      btn.textContent = '● GRAVANDO ' + state.selectors.length + ' sel/' +
         Object.keys(state.endpoints).length + ' ep/' +
-        Object.keys(state.hovers).length + ' hov (clique p/ parar)';
+        Object.keys(state.hovers).length + ' hov (parar)';
     }, 500);
   }
 
@@ -516,7 +640,7 @@
       Object.keys(state.hovers).length + ' hov)';
     btn.style.background = COLOR_DONE;
     setTimeout(function () {
-      btn.textContent = '● PROBE';
+      btn.textContent = '● PROBE v2';
       btn.style.background = COLOR_IDLE;
     }, 2500);
   }
@@ -526,13 +650,9 @@
     else pararGravacao();
   });
 
-  // ── Auto-retomada: sobrevive a navegacao E a troca de origem ──────────
-
   var salvo = carregarEstadoSalvo();
   if (salvo && salvo.recording) {
     iniciarGravacao(salvo);
-    console.log('[PJE_PROBE] gravacao retomada apos navegacao/troca de origem (' + salvo.selectors.length + ' sel / ' + Object.keys(salvo.endpoints).length + ' ep ate agora).');
+    console.log('[PJE_PROBE] gravacao retomada (' + salvo.selectors.length + ' sel / ' + Object.keys(salvo.endpoints).length + ' ep).');
   }
-
-  console.log('[PJE_PROBE] pronto — clique no botao PROBE (canto inferior direito) para gravar. Dica: clique PROBE ANTES de recarregar a pagina que voce quer mapear por completo, senao as chamadas automaticas de carregamento daquela pagina especifica ficam de fora (o probe so ve o que acontece depois de ligado).');
 })();

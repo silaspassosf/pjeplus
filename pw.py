@@ -99,6 +99,17 @@ def main():
         monitor_sel = MonitorSeletores(raiz_projeto=RAIZ, verbose=True)
         monitor_sel.ativar()
 
+    monitor_api = None
+    probe_base = os.path.join(MEDICOES, f"probe-api-{rotulo}")
+    probe_desligado = "--no-probe" in sys.argv or os.environ.get("PJEPLUS_PROBE") == "0"
+    if not probe_desligado:
+        import atexit
+        from pjeplay.probe_api import MonitorAPI
+        monitor_api = MonitorAPI(raiz_projeto=RAIZ, caminho_base=probe_base)
+        monitor_api.ativar()
+        atexit.register(lambda: monitor_api.salvar(probe_base))
+        print(f"[probe-api] ativo (padrao; use --no-probe para desligar) — gravando em {probe_base}.md")
+
     cancelado = False
     try:
         with medicao.sessao(rotulo, backend=backend) as m:
@@ -110,6 +121,12 @@ def main():
     finally:
         if monitor_sel:
             monitor_sel.desativar()
+        if monitor_api:
+            monitor_api.desativar()
+            monitor_api.imprimir_resumo()
+            md_probe, json_probe = monitor_api.salvar(probe_base)
+            print(f"probe api: {md_probe}")
+            print(f"probe api json: {json_probe}")
 
     if trace and driver_visto:
         medicao.finalizar_trace(driver_visto[0], os.path.join(MEDICOES, f"{rotulo}.zip"))

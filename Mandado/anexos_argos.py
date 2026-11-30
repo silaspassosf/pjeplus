@@ -279,6 +279,62 @@ def tratar_anexos_argos(driver: Any, documentos_sequenciais: List[Any], log: boo
             }
         )
 
+    # ── Via API-first em lote (POST /documentos/0/sigilo + POST /visibilidadesigilo) ──
+    try:
+        from atos.api_fluxos import (
+            api_fluxos_habilitada,
+            aplicar_sigilo_api,
+            atribuir_visibilidade_sigilo_api,
+            _extrair_id_processo,
+            _criar_client,
+        )
+        if api_fluxos_habilitada():
+            pid = _extrair_id_processo(driver)
+            if pid:
+                uids_esp = []
+                for anexo, tipo in anexos_especiais:
+                    txt_ax = (getattr(anexo, 'text', '') or '').strip()
+                    m_uid = re.findall(r'\b([a-f0-9]{7})\b', txt_ax, flags=re.IGNORECASE)
+                    if m_uid:
+                        uids_esp.append((m_uid[-1].lower(), tipo))
+                if len(uids_esp) == len(anexos_especiais):
+                    client_api, _ = _criar_client(driver)
+                    tl_items = client_api.timeline(pid, buscarDocumentos=True, buscarMovimentos=False) or []
+                    mapa_uid_id = {}
+                    for it in tl_items:
+                        if not isinstance(it, dict):
+                            continue
+                        for ax in (it.get('anexos') or []):
+                            if isinstance(ax, dict) and ax.get('idUnicoDocumento') and ax.get('id'):
+                                mapa_uid_id[str(ax['idUnicoDocumento']).strip().lower()] = int(ax['id'])
+                    ids_esp = [mapa_uid_id[u] for u, _ in uids_esp if u in mapa_uid_id]
+                    if len(ids_esp) == len(anexos_especiais):
+                        aplicar_sigilo_api(driver, ids_esp, id_processo=pid)
+                        atribuir_visibilidade_sigilo_api(driver, ids_esp, id_processo=pid, polo='ATIVO', visibilidade=True)
+                        for _, tipo in anexos_especiais:
+                            found_sigilo[tipo] = True
+                            sigilo_anexos[tipo] = 'sim'
+                        if log:
+                            logger.info(
+                                '[ARGOS][ANEXOS][API] ✅ Sigilo + visibilidade polo ativo aplicados em lote (%d anexo(s): %s)',
+                                len(ids_esp),
+                                ids_esp,
+                            )
+                        return ResultadoExecucao(
+                            sucesso=True,
+                            status='OK',
+                            detalhes={
+                                'found_sigilo': found_sigilo,
+                                'sigilo_anexos': sigilo_anexos,
+                                'sigiloso': True,
+                                'tem_anexos': tem_anexos,
+                                'via_api': True,
+                            },
+                        )
+    except Exception as e_api:
+        if log:
+            logger.warning('[ARGOS][ANEXOS][API] Fallback para DOM (%s: %s)', type(e_api).__name__, e_api)
+
     if log:
         logger.info('[ARGOS][ANEXOS] Ativando múltipla seleção...')
     try:

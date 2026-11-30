@@ -1,8 +1,25 @@
 """SISB Series - Helpers de fluxo"""
 
 import logging
+import re
 
 logger = logging.getLogger(__name__)
+
+
+def _id_ordem_da_url_ou_dict(driver, ordem):
+    """Obtém id numérico da ordem a partir do dict da ordem ou da URL /desdobrar/{id}."""
+    oid = (ordem or {}).get('id_ordem') or (ordem or {}).get('codOrdem')
+    if oid:
+        return str(oid)
+    try:
+        url = getattr(driver, 'current_url', '') or ''
+        m = re.search(r'/(?:desdobrar|ordem(?:/judicial)?)/(\d+)', url)
+        if m:
+            return m.group(1)
+    except Exception:
+        pass
+    return None
+
 
 def _tratar_ordem_respondida(driver, ordem, tipo_fluxo, log, resultado):
     if tipo_fluxo != 'POSITIVO':
@@ -12,10 +29,27 @@ def _tratar_ordem_respondida(driver, ordem, tipo_fluxo, log, resultado):
         logger.info('[SISBAJUD] Extraindo dados da ordem ja processada...')
 
     try:
+        from .relatorios_dados import _agrupar_dados_bloqueios
+
+        # Tenta extrair direto pela API (/v1/ordem/{id}/reus-com-resposta) sem abrir o DOM
+        oid = _id_ordem_da_url_ou_dict(None, ordem)
+        if oid:
+            from ..api_series import extrair_dados_bloqueios_api
+            dados_api = extrair_dados_bloqueios_api(
+                oid, protocolo_ordem=ordem.get('protocolo', 'N/A'), log=log
+            )
+            if dados_api and dados_api.get('executados'):
+                if '_relatorio' in ordem:
+                    ordem['_relatorio']['status'] = 'processado'
+                    ordem['_relatorio']['discriminacao'] = dados_api
+                _agrupar_dados_bloqueios(resultado['detalhes']['dados_bloqueios'], dados_api, log)
+                if log:
+                    logger.info('[SISBAJUD] Dados da ordem ja processada extraidos via API')
+                return
+
         from ..ordens_execucao import _processar_ordem
         sucesso = _processar_ordem(driver, ordem, tipo_fluxo, log, apenas_extrair=True)
 
-        from .relatorios_dados import _agrupar_dados_bloqueios
         if sucesso and '_relatorio' in ordem and ordem['_relatorio'].get('discriminacao'):
             _agrupar_dados_bloqueios(
                 resultado['detalhes']['dados_bloqueios'],
@@ -76,7 +110,15 @@ def _executar_transferencia(driver, ordem, tipo_fluxo, log, valor_parcial, resul
 
         try:
             from .relatorios_dados import extrair_dados_bloqueios_processados, _agrupar_dados_bloqueios
-            dados_ordem = extrair_dados_bloqueios_processados(driver, log, protocolo_ordem=protocolo_ordem)
+
+            dados_ordem = None
+            oid = _id_ordem_da_url_ou_dict(driver, ordem)
+            if oid:
+                from ..api_series import extrair_dados_bloqueios_api
+                dados_ordem = extrair_dados_bloqueios_api(oid, protocolo_ordem=protocolo_ordem, log=log)
+
+            if not dados_ordem or not dados_ordem.get('executados'):
+                dados_ordem = extrair_dados_bloqueios_processados(driver, log, protocolo_ordem=protocolo_ordem)
 
             if '_relatorio' in ordem:
                 ordem['_relatorio']['status'] = 'processado'
@@ -113,7 +155,7 @@ def _executar_desbloqueio(driver, ordem, log, resultado):
 
 
 def _navegar_pos_ordem(driver, idx_ordem, total_ordens_serie, ordens_bloqueadas, log):
-    from .navegacao import _voltar_para_lista_ordens_serie, _voltar_para_lista_principal
+    from .navegacao import _voltar_para_lista_ordens_serie
 
     if idx_ordem < total_ordens_serie:
         if log:
@@ -127,8 +169,7 @@ def _navegar_pos_ordem(driver, idx_ordem, total_ordens_serie, ordens_bloqueadas,
             logger.info('[SISBAJUD] Elementos invalidados apos retorno')
     else:
         if log:
-            logger.info('[SISBAJUD] Ultima ordem da serie, voltando para lista de series')
-        _voltar_para_lista_principal(driver, log)
+            logger.info('[SISBAJUD] Ultima ordem da serie concluida (proxima serie abrira por URL direta)')
 
 
 def _registrar_erro_processar(driver, idx_ordem, total_ordens_serie, ordens_bloqueadas, log):

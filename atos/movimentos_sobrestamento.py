@@ -22,6 +22,28 @@ def mov_sob(driver: Any, numero_processo: str, observacao: str, debug: bool = Fa
 
         prazo_meses = numero_match.group(1)
 
+        try:
+            from .api_fluxos import api_fluxos_habilitada, sobrestar_prazo_api
+            if api_fluxos_habilitada():
+                res_api = sobrestar_prazo_api(driver, prazo_meses=int(prazo_meses))
+                if res_api and res_api.get('ok'):
+                    logger.info(
+                        "[SOBRESTAMENTO][API-FIRST] #%s: concluído via API (meses=%s, expira=%s, extra=%s)",
+                        numero_processo,
+                        prazo_meses,
+                        res_api.get('prazo_expiracao', '-'),
+                        'ja_aguardando_prazo' if res_api.get('ja_aguardando_prazo')
+                        else ('fora_sobrestamento' if res_api.get('fora_sobrestamento') else 'ok'),
+                    )
+                    return True
+        except Exception as e_api:
+            logger.warning(
+                "[SOBRESTAMENTO][API-FIRST] #%s: fallback para DOM (%s: %s)",
+                numero_processo,
+                type(e_api).__name__,
+                e_api,
+            )
+
         url_atual = getattr(driver, 'current_url', '') or ''
         if '/aguardandofinal' not in url_atual:
             btn_abrir_tarefa = esperar_elemento(driver, BTN_TAREFA_PROCESSO, timeout=max(2, timeout // 3))

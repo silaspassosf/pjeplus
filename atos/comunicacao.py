@@ -212,6 +212,110 @@ def make_comunicacao_wrapper(
         terceiro_efetivo = overrides.get('terceiro', terceiro_default)
         log_fn = overrides.get('log', logger.info)
 
+        # Camada API-first (com fallback transparente para DOM)
+        _assinar_efetivo = bool(overrides.get('assinar', assinar))
+        _em_aquecimento = bool(getattr(driver, '_pec_modo_aquecimento', False))
+        _resolved_end_api = overrides.get('endereco_tipo', endereco_tipo)
+        if not _resolved_end_api and overrides.get('mudar_expediente', mudar_expediente):
+            _resolved_end_api = 'correios'
+        _pjdp_ativo_api = (
+            wrapper_name in _WRAPPERS_PJDP
+            and pjdp_efetivo is not None
+            and str(pjdp_efetivo).strip().lower() in ('true', 'on', '1', 'yes', 's', 'sim')
+        )
+        _dest_norm_api = str(destinatarios_param or '').strip().lower()
+        _polo_api = {
+            'polo_ativo': 'A',
+            'ativo': 'A',
+            'autor': 'A',
+            'exequente': 'A',
+            'polo_passivo': 'P',
+            'passivo': 'P',
+            'reu': 'P',
+            'primeiro': 'P',
+            'terceiros': 'T',
+            'terceiro': 'T',
+        }.get(_dest_norm_api)
+        if _polo_api is None and destinatarios_param is None and wrapper_name in _WRAPPERS_PJDP:
+            _polo_api = 'P'
+        _todos_polo_api = _dest_norm_api != 'primeiro'
+        _trocar_modelo_api = bool(overrides.get('trocar_modelo', trocar_modelo))
+        _modelo_troca_api = overrides.get('modelo_troca_correios', modelo_troca_correios)
+        _pode_pec_api = (
+            not _em_aquecimento
+            and not coleta_conteudo
+            and not inserir_conteudo
+            and not _pjdp_ativo_api
+            and (not _trocar_modelo_api or bool(_modelo_troca_api))
+            and destinatarios_override is None
+            and _polo_api is not None
+            and bool(modelo_nome)
+        )
+        if _pode_pec_api:
+            try:
+                from .api_fluxos import api_fluxos_habilitada, comunicacao_judicial_api
+                if api_fluxos_habilitada(overrides.get('via_api')):
+                    _sig_on = (
+                        sigilo.strip().lower() in ('sim', 'true', '1', 's')
+                        if isinstance(sigilo, str)
+                        else bool(sigilo)
+                    )
+                    res_api = comunicacao_judicial_api(
+                        driver,
+                        tipo_expediente=tipo_expediente,
+                        subtipo=subtipo or tipo_expediente,
+                        modelo_nome=modelo_nome,
+                        prazo=int(prazo),
+                        polo=_polo_api,
+                        sigilo=_sig_on,
+                        todos_polo=_todos_polo_api,
+                        endereco_tipo=_resolved_end_api,
+                        trocar_modelo=_trocar_modelo_api,
+                        modelo_troca_correios=_modelo_troca_api,
+                        remover_endereco_invalido=bool(remover_invalido),
+                        tipo_prazo=str(tipo_prazo_efetivo or 'dias uteis'),
+                    )
+                    if res_api and res_api.get('ok'):
+                        if _assinar_efetivo:
+                            log_fn(
+                                f"[COMUNICACAO][API-FIRST] Minuta criada via API ({res_api.get('quantidade', 1)} dest) "
+                                f"— abrindo /minutas apenas para assinatura"
+                            )
+                            if not abrir_minutas(driver, debug=debug):
+                                raise RuntimeError("Falha ao abrir /minutas para assinatura pós-API")
+                            aguardar_renderizacao_nativa(driver, 'tbody.cdk-drop-list tr.cdk-drag', 'aparecer', 15)
+                            salvou_ok = salvar_minuta_final(
+                                driver,
+                                sigilo,
+                                debug=debug,
+                                log=log_fn,
+                                executar_visibilidade=False,
+                                assinar=True,
+                                remover_endereco_invalido=False,
+                                pular_salvar_se_assinar_pronto=True,
+                            )
+                            _fechar_aba_se_extra(driver, aba_original)
+                            if not salvou_ok:
+                                raise RuntimeError("Assinatura pós-API falhou na tela de minutas")
+                        if _sig_on:
+                            try:
+                                executar_visibilidade_sigilosos_se_necessario(driver, True, debug=debug)
+                            except Exception as e_vis:
+                                log_fn(f"[COMUNICACAO][API-FIRST] Falha ao aplicar visibilidade extra: {e_vis}")
+                        log_fn(
+                            f"[COMUNICACAO][API-FIRST] ✅ Concluído via API"
+                            f"{' + assinatura' if _assinar_efetivo else ''} para {nome_comunicacao} "
+                            f"(dest={res_api.get('destinatario')}, meio={res_api.get('meio')}, modelo={res_api.get('modelo')})"
+                        )
+                        return True
+            except Exception as e_api:
+                _fechar_aba_se_extra(driver, aba_original)
+                logger.warning(
+                    "[COMUNICACAO][API-FIRST] Fallback para DOM (%s: %s)",
+                    type(e_api).__name__,
+                    e_api,
+                )
+
         try:
             # 0. Coleta de conteúdo na aba /detalhe antes de abrir minutas.
             if coleta_conteudo:

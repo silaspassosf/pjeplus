@@ -562,6 +562,8 @@ def _definir_regras_processamento() -> List[Tuple[list, tuple]]:
             ("criar_gigs[1//xs pec exeq -exec+sobrestar]", _registrar_credito_mock_p2b, ato_suspliq),
         ),
 
+        (['RECLAMANTE para apresentar cálculos de liquidação, através de planilha, preferencialmente'], (calc1,)),
+
         ([
             '05 dias para a apresentação',
             'suspensão da execução, com fluência',

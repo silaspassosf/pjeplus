@@ -524,6 +524,13 @@ def vincular_primeiro_endereco_valido(driver, linha=None, idx=1, debug=False, lo
 
 _XP_LINHA_DESTINATARIO = '(//tbody[contains(@class,"cdk-drop-list")]//tr[contains(@class,"cdk-drag")])[{idx}]'
 
+_SEL_CSS_MEIO_EXPEDICAO = (
+    'pje-pec-coluna-meio-expedicao .mat-select-value-text .mat-select-min-line, '
+    '.pec-item-coluna-meio-expedicao-tabela-destinatarios .mat-select-value-text .mat-select-min-line, '
+    'mat-select[placeholder="Meios de Expedição"] .mat-select-min-line, '
+    'mat-select[id*="MeioExpedicao"] .mat-select-min-line'
+)
+
 _XP_OPCAO_CORREIOS = (
     '//div[contains(@class,"cdk-overlay-pane")]//mat-option'
     '[translate(@name,"ABCDEFGHIJKLMNOPQRSTUVWXYZ","abcdefghijklmnopqrstuvwxyz")="correios"'
@@ -556,13 +563,28 @@ def _dropdown_meio_linha(driver, idx):
 
 
 def _meio_atual_linha(driver, idx):
-    """Texto do meio de expedição atualmente exibido na linha `idx`."""
-    sel = (
-        _XP_LINHA_DESTINATARIO.format(idx=idx)
-        + '//span[contains(@class,"mat-select-min-line")]'
-    )
-    el = espera.elemento(driver, sel, teto=2)
-    return ((getattr(el, 'text', '') or '').strip()) if el else ''
+    """Texto do meio de expedição atualmente exibido na coluna de Meios de Expedição da linha `idx`."""
+    xp_linha = _XP_LINHA_DESTINATARIO.format(idx=idx)
+    try:
+        texto = _executar_js(
+            driver,
+            "(function(){var r=__pjeEls(%r)[0];if(!r)return '';"
+            "var s=r.querySelector(%r);"
+            "return s ? (s.innerText || s.textContent || '').trim() : '';})()"
+            % (xp_linha, _SEL_CSS_MEIO_EXPEDICAO),
+        )
+        if texto:
+            return str(texto).strip()
+    except Exception:
+        pass
+    for sel in (
+        xp_linha + '//pje-pec-coluna-meio-expedicao//span[contains(@class,"mat-select-min-line")]',
+        xp_linha + '//mat-select[@placeholder="Meios de Expedição" or contains(@id,"MeioExpedicao")]//span[contains(@class,"mat-select-min-line")]',
+    ):
+        el = espera.elemento(driver, sel, teto=1)
+        if el:
+            return (getattr(el, 'text', '') or '').strip()
+    return ''
 
 
 def _fechar_overlays(driver):
@@ -783,9 +805,9 @@ def _alterar_meio_da_linha_para_correios(driver, idx, debug=False, log=None):
         if espera.ate_js(
             driver,
             "(function(){var r=__pjeEls(%r)[0];if(!r)return false;"
-            "var s=r.querySelector('span.mat-select-min-line');"
-            "return !!(s && (s.textContent||'').toLowerCase().indexOf('correio')!==-1);})()"
-            % _XP_LINHA_DESTINATARIO.format(idx=idx),
+            "var s=r.querySelector(%r);"
+            "return !!(s && (s.innerText||s.textContent||'').toLowerCase().indexOf('correio')!==-1);})()"
+            % (_XP_LINHA_DESTINATARIO.format(idx=idx), _SEL_CSS_MEIO_EXPEDICAO),
             teto=4,
         ):
             try:
@@ -915,31 +937,12 @@ def alterar_meio_expedicao(driver, debug=False, log=None, wrapper_name=None, vin
             try:
                 meio_atual = ''
                 if hasattr(linha, '_js'):
-                    meio_atual = linha._js("""el => {
-                        const s = el.querySelector(
-                            'pje-pec-coluna-meio-expedicao .mat-select-value-text .mat-select-min-line, ' +
-                            '.pec-item-coluna-meio-expedicao-tabela-destinatarios .mat-select-value-text .mat-select-min-line, ' +
-                            'mat-select[placeholder="Meios de Expedição"] .mat-select-min-line, ' +
-                            'mat-select[id*="MeioExpedicao"] .mat-select-min-line'
-                        );
-                        return s ? s.innerText.trim() : '';
-                    }""") or ''
+                    meio_atual = linha._js(
+                        "el => { const s = el.querySelector(%r); return s ? s.innerText.trim() : ''; }"
+                        % _SEL_CSS_MEIO_EXPEDICAO
+                    ) or ''
                 else:
-                    sel_span = (
-                        f'(//tbody[contains(@class,"cdk-drop-list")]//tr[contains(@class,"cdk-drag")])[{idx}]'
-                        f'//pje-pec-coluna-meio-expedicao//span[contains(@class,"mat-select-min-line")]'
-                    )
-                    sp = espera.elemento(driver, sel_span, teto=1)
-                    if not sp:
-                        sel_span_alt = (
-                            f'(//tbody[contains(@class,"cdk-drop-list")]//tr[contains(@class,"cdk-drag")])[{idx}]'
-                            f'//mat-select[@placeholder="Meios de Expedição" or contains(@id,"MeioExpedicao")]//span[contains(@class,"mat-select-min-line")]'
-                        )
-                        sp = espera.elemento(driver, sel_span_alt, teto=1)
-                    if not sp:
-                        sel_span_gen = f'(//tbody[contains(@class,"cdk-drop-list")]//tr[contains(@class,"cdk-drag")])[{idx}]//span[contains(@class,"mat-select-min-line")]'
-                        sp = espera.elemento(driver, sel_span_gen, teto=1)
-                    meio_atual = (getattr(sp, 'text', '') or '').strip()
+                    meio_atual = _meio_atual_linha(driver, idx)
 
                 if meio_atual and 'correio' in meio_atual.lower():
                     if deve_vincular_endereco:
@@ -1011,7 +1014,7 @@ def alterar_meio_expedicao(driver, debug=False, log=None, wrapper_name=None, vin
         raise NavegacaoError(f'alterar_meio_expedicao_para_correio: {e}')
 
 
-def salvar_minuta_final(driver, sigilo, gigs_extra=None, debug=False, log=None, executar_visibilidade=False, assinar=False, remover_endereco_invalido=True):
+def salvar_minuta_final(driver, sigilo, gigs_extra=None, debug=False, log=None, executar_visibilidade=False, assinar=False, remover_endereco_invalido=True, pular_salvar_se_assinar_pronto=False):
     if log is None:
         def log(_msg):
             return None
@@ -1024,73 +1027,81 @@ def salvar_minuta_final(driver, sigilo, gigs_extra=None, debug=False, log=None, 
         except Exception:
             pass
 
-    try:
-        fn_exec = getattr(driver, 'execute_script', None)
-        if fn_exec:
-            fn_exec("if (document.activeElement && document.activeElement !== document.body) document.activeElement.blur();")
-        espera.pausa(driver, 0.5, motivo='blur de campo ativo antes de salvar')
-    except Exception:
-        pass
-
-    _SEL_SALVAR = 'pje-pec-tabela-destinatarios button[aria-label="Salva os expedientes"], button[aria-label="Salva os expedientes"]'
-    aguardar_renderizacao_nativa(driver, _SEL_SALVAR, modo='habilitado', timeout=15)
-
-    clicado = False
-    try:
-        if hasattr(driver, 'page') and driver.page:
-            driver.page.locator(_SEL_SALVAR).first.click(timeout=4000)
-            clicado = True
-    except Exception:
-        pass
-    if not clicado:
-        clicado = click_headless_safe(driver, _SEL_SALVAR, timeout=5)
-
-    if not clicado:
-        log('[COMUNICACAO][ERRO] Botão Salvar não encontrado/habilitado!')
-        log_fim('COMUNICACAO_SALVAR_MINUTA', {'status': 'erro', 'motivo': 'btn_salvar_nao_encontrado'})
-        return False
-    log('[COMUNICACAO] Clique no botão Salvar realizado.')
-
-    espera.pausa(driver, 3.0, motivo='processamento do salvamento (LEGADO L2450-2454)')
-
-    texto_snack = ''
-    try:
-        el_snack = espera.elemento(driver, 'snack-bar-container, simple-snack-bar', teto=3)
-        if el_snack:
-            texto_snack = (getattr(el_snack, 'text', '') or '').strip()
-    except Exception:
-        texto_snack = ''
-
-    if texto_snack:
-        log(f'[COMUNICACAO] Snackbar pós-salvamento detectada: "{texto_snack}"')
-        texto_snack_lower = texto_snack.lower()
-        termos_erro = [
-            'campos n', 'campos obrigat', 'obrigat', 'não preenchid', 'nao preenchid',
-            'selecione o endere', 'erro ao salvar', 'falha ao salvar', 'inválid', 'invalid',
-            'informe o conte', 'conteúdo do documento', 'conteudo do documento',
-            'não foi poss', 'nao foi poss', 'selecione pelo menos',
-        ]
-        if any(t in texto_snack_lower for t in termos_erro):
-            log(f'[COMUNICACAO][ERRO] Salvamento rejeitado pelo PJe: "{texto_snack}" — abortando.')
-            log_fim('COMUNICACAO_SALVAR_MINUTA', {'status': 'erro', 'motivo': f'snackbar_erro: {texto_snack[:80]}'})
-            return False
-
-    try:
-        snack_btn = espera.elemento(driver, 'snack-bar-container button, simple-snack-bar button', teto=1)
-        if snack_btn:
-            safe_click_no_scroll(driver, snack_btn)
-    except Exception:
-        pass
-
     _SEL_ASSINAR = (
         'pje-pec-tabela-destinatarios button[aria-label="Assinar ato(s)"],'
         'pje-pec-tabela-destinatarios button[aria-label="Enviar para assinatura"]'
     )
     btn_finalizar = None
-    if aguardar_renderizacao_nativa(driver, _SEL_ASSINAR, modo='habilitado', timeout=15):
-        btn_finalizar = esperar_elemento(driver, _SEL_ASSINAR, timeout=5)
-    elif aguardar_renderizacao_nativa(driver, _SEL_ASSINAR, modo='habilitado', timeout=12):
-        btn_finalizar = esperar_elemento(driver, _SEL_ASSINAR, timeout=5)
+    _pulou_salvar = False
+    if pular_salvar_se_assinar_pronto and aguardar_renderizacao_nativa(driver, _SEL_ASSINAR, modo='habilitado', timeout=5):
+        btn_finalizar = esperar_elemento(driver, _SEL_ASSINAR, timeout=3)
+        if btn_finalizar:
+            _pulou_salvar = True
+            log('[COMUNICACAO] Minuta já salva via API e botão Assinar já habilitado — pulando clique em Salvar.')
+
+    if not _pulou_salvar:
+        try:
+            fn_exec = getattr(driver, 'execute_script', None)
+            if fn_exec:
+                fn_exec("if (document.activeElement && document.activeElement !== document.body) document.activeElement.blur();")
+            espera.pausa(driver, 0.5, motivo='blur de campo ativo antes de salvar')
+        except Exception:
+            pass
+
+        _SEL_SALVAR = 'pje-pec-tabela-destinatarios button[aria-label="Salva os expedientes"], button[aria-label="Salva os expedientes"]'
+        aguardar_renderizacao_nativa(driver, _SEL_SALVAR, modo='habilitado', timeout=15)
+
+        clicado = False
+        try:
+            if hasattr(driver, 'page') and driver.page:
+                driver.page.locator(_SEL_SALVAR).first.click(timeout=4000)
+                clicado = True
+        except Exception:
+            pass
+        if not clicado:
+            clicado = click_headless_safe(driver, _SEL_SALVAR, timeout=5)
+
+        if not clicado:
+            log('[COMUNICACAO][ERRO] Botão Salvar não encontrado/habilitado!')
+            log_fim('COMUNICACAO_SALVAR_MINUTA', {'status': 'erro', 'motivo': 'btn_salvar_nao_encontrado'})
+            return False
+        log('[COMUNICACAO] Clique no botão Salvar realizado.')
+
+        espera.pausa(driver, 3.0, motivo='processamento do salvamento (LEGADO L2450-2454)')
+
+        texto_snack = ''
+        try:
+            el_snack = espera.elemento(driver, 'snack-bar-container, simple-snack-bar', teto=3)
+            if el_snack:
+                texto_snack = (getattr(el_snack, 'text', '') or '').strip()
+        except Exception:
+            texto_snack = ''
+
+        if texto_snack:
+            log(f'[COMUNICACAO] Snackbar pós-salvamento detectada: "{texto_snack}"')
+            texto_snack_lower = texto_snack.lower()
+            termos_erro = [
+                'campos n', 'campos obrigat', 'obrigat', 'não preenchid', 'nao preenchid',
+                'selecione o endere', 'erro ao salvar', 'falha ao salvar', 'inválid', 'invalid',
+                'informe o conte', 'conteúdo do documento', 'conteudo do documento',
+                'não foi poss', 'nao foi poss', 'selecione pelo menos',
+            ]
+            if any(t in texto_snack_lower for t in termos_erro):
+                log(f'[COMUNICACAO][ERRO] Salvamento rejeitado pelo PJe: "{texto_snack}" — abortando.')
+                log_fim('COMUNICACAO_SALVAR_MINUTA', {'status': 'erro', 'motivo': f'snackbar_erro: {texto_snack[:80]}'})
+                return False
+
+        try:
+            snack_btn = espera.elemento(driver, 'snack-bar-container button, simple-snack-bar button', teto=1)
+            if snack_btn:
+                safe_click_no_scroll(driver, snack_btn)
+        except Exception:
+            pass
+
+        if aguardar_renderizacao_nativa(driver, _SEL_ASSINAR, modo='habilitado', timeout=15):
+            btn_finalizar = esperar_elemento(driver, _SEL_ASSINAR, timeout=5)
+        elif aguardar_renderizacao_nativa(driver, _SEL_ASSINAR, modo='habilitado', timeout=12):
+            btn_finalizar = esperar_elemento(driver, _SEL_ASSINAR, timeout=5)
 
     if not btn_finalizar:
         log('[COMUNICACAO][ERRO] Botão Assinar não habilitou em 27s.')
@@ -1135,21 +1146,34 @@ def salvar_minuta_final(driver, sigilo, gigs_extra=None, debug=False, log=None, 
         except Exception:
             pass
 
-        clicado_assinar = False
-        try:
-            if hasattr(driver, 'page') and driver.page:
-                driver.page.locator(_SEL_ASSINAR).first.click(timeout=5000)
-                clicado_assinar = True
-        except Exception:
-            pass
-        if not clicado_assinar:
+        _stop_pin_watcher = None
+        if getattr(driver, '_pec_modo_aquecimento', False):
             try:
-                clicado_assinar = click_headless_safe(driver, _SEL_ASSINAR, timeout=5)
-            except Exception as e:
-                log(f'[COMUNICACAO][ERRO] Falha ao clicar em Assinar ato(s): {e}')
-                log('Comunicação processual finalizada.')
-                raise NavegacaoError(f'assinar_atos: {e}')
-        log('[COMUNICACAO] Botão Assinar ato(s) clicado.')
+                from Fix.pjeoffice_pin import iniciar_watcher_pin_pjeoffice
+                _stop_pin_watcher = iniciar_watcher_pin_pjeoffice(timeout=180.0)
+            except Exception as _e_pin:
+                log(f'[COMUNICACAO][DEBUG] Watcher de PIN PJeOffice indisponível: {_e_pin}')
+
+        try:
+            clicado_assinar = False
+            try:
+                if hasattr(driver, 'page') and driver.page:
+                    driver.page.locator(_SEL_ASSINAR).first.click(timeout=5000)
+                    clicado_assinar = True
+            except Exception:
+                pass
+            if not clicado_assinar:
+                try:
+                    clicado_assinar = click_headless_safe(driver, _SEL_ASSINAR, timeout=5)
+                except Exception as e:
+                    log(f'[COMUNICACAO][ERRO] Falha ao clicar em Assinar ato(s): {e}')
+                    log('Comunicação processual finalizada.')
+                    raise NavegacaoError(f'assinar_atos: {e}')
+            log('[COMUNICACAO] Botão Assinar ato(s) clicado.')
+        except Exception:
+            if _stop_pin_watcher is not None:
+                _stop_pin_watcher.set()
+            raise
 
         _TIMEOUT_VALIDACAO_MOVEL = 180
         _dialog_apareceu = aguardar_renderizacao_nativa(driver, 'input.codigo-otp', 'aparecer', 3)
@@ -1299,6 +1323,9 @@ def salvar_minuta_final(driver, sigilo, gigs_extra=None, debug=False, log=None, 
 
             if not _assinou:
                 log('[COMUNICACAO][WARN] Confirmação de assinatura (snackbar/lista vazia) não detectada em 20s.')
+
+        if _stop_pin_watcher is not None:
+            _stop_pin_watcher.set()
 
     log_fim('COMUNICACAO_SALVAR_MINUTA', {'status': 'sucesso'})
     log('Comunicação processual finalizada.')

@@ -61,7 +61,7 @@ def _gerar_relatorio_ordem(tipo_fluxo, series_processadas, ordens_processadas, d
             else:
                 relatorio_html += f'<p {pStyle}><strong>Total bloqueado nas series:</strong> {total_bloq_fmt}</p>'
 
-        if tipo_fluxo == 'POSITIVO':
+        if tipo_fluxo in ('POSITIVO', 'DESBLOQUEIO'):
             dados_bloqueios = detalhes.get('dados_bloqueios', {}) if detalhes else {}
 
             if dados_bloqueios and dados_bloqueios.get('executados'):
@@ -72,12 +72,23 @@ def _gerar_relatorio_ordem(tipo_fluxo, series_processadas, ordens_processadas, d
                         for idx, erro in enumerate(erros_bloq):
                             logger.error(f'[SISBAJUD]      Erro {idx+1}: {erro}')
 
-                relatorio_html += f'<p {pStyle}><strong>DISCRIMINACAO DE BLOQUEIOS TRANSFERIDOS:</strong></p>'
+                titulo_disc = (
+                    'DISCRIMINACAO DE BLOQUEIOS DESBLOQUEADOS:'
+                    if tipo_fluxo == 'DESBLOQUEIO'
+                    else 'DISCRIMINACAO DE BLOQUEIOS TRANSFERIDOS:'
+                )
+                relatorio_html += f'<p {pStyle}><strong>{titulo_disc}</strong></p>'
 
-                relatorio_conciso = gerar_relatorio_bloqueios_conciso(dados_bloqueios, log)
+                if tipo_fluxo == 'POSITIVO' and estrategia and estrategia.get('tipo') == 'TRANSFERIR_PARCIAL':
+                    dados_bloqueios['total_geral'] = estrategia.get('valor_execucao', dados_bloqueios['total_geral'])
+
+                relatorio_conciso = gerar_relatorio_bloqueios_conciso(
+                    dados_bloqueios, log, series_validas=series_validas, tipo_fluxo=tipo_fluxo
+                )
 
                 try:
-                    base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+                    # Raiz do projeto (SISB/processamento/relatorios_ordem.py -> 3 níveis acima)
+                    base_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
                     pec_dir = os.path.join(base_dir, "PEC")
                     os.makedirs(pec_dir, exist_ok=True)
 
@@ -88,13 +99,12 @@ def _gerar_relatorio_ordem(tipo_fluxo, series_processadas, ordens_processadas, d
                     if log:
                         logger.error(f'[SISBAJUD]  Erro ao salvar relatorio conciso: {e_conciso}')
 
-                if estrategia and estrategia.get('tipo') == 'TRANSFERIR_PARCIAL':
-                    dados_bloqueios['total_geral'] = estrategia.get('valor_execucao', dados_bloqueios['total_geral'])
-
-                relatorio_detalhado = gerar_relatorio_bloqueios_processados(dados_bloqueios, log)
+                relatorio_detalhado = gerar_relatorio_bloqueios_processados(
+                    dados_bloqueios, log, tipo_fluxo=tipo_fluxo
+                )
                 relatorio_html += relatorio_detalhado
 
-                if estrategia and estrategia.get('tipo') == 'TRANSFERIR_PARCIAL':
+                if tipo_fluxo == 'POSITIVO' and estrategia and estrategia.get('tipo') == 'TRANSFERIR_PARCIAL':
                     ordens_desbloq = detalhes.get('ordens_desbloqueadas', [])
                     qtd_desbloq = len(ordens_desbloq)
 
@@ -102,14 +112,13 @@ def _gerar_relatorio_ordem(tipo_fluxo, series_processadas, ordens_processadas, d
                         protocolos = [od.get('protocolo', 'N/A') for od in ordens_desbloq]
                         protocolos_str = ', '.join(protocolos)
                         relatorio_html += f'<p {pStyle}>Os valores excedentes ({qtd_desbloq} ordem(ns) - protocolos {protocolos_str}) foram devidamente <strong>DESBLOQUEADOS</strong>.</p>'
+            elif tipo_fluxo == 'DESBLOQUEIO':
+                relatorio_html += f'<p {pStyle}>Considerando as regras sobre bloqueios irrisorios, as quantias localizadas foram <strong>DESBLOQUEADAS</strong>, acao que sera efetivada em ate 48h uteis.</p>'
             else:
                 relatorio_html += f'<p {pStyle}>Considerando os bloqueios realizados, as quantias localizadas foram <strong>TRANSFERIDAS</strong> a conta judicial do processo, acao que sera efetivada em ate 48h uteis.</p>'
 
         elif tipo_fluxo == 'NEGATIVO':
             relatorio_html += f'<p {pStyle}>Nao houve bloqueios realizados.</p>'
-
-        elif tipo_fluxo == 'DESBLOQUEIO':
-            relatorio_html += f'<p {pStyle}>Considerando as regras sobre bloqueios irrisorios, as quantias localizadas foram <strong>DESBLOQUEADAS</strong>, acao que sera efetivada em ate 48h uteis.</p>'
 
         else:
             relatorio_html += f'<p {pStyle}>Series processadas: {series_processadas}</p>'

@@ -37,6 +37,7 @@ CREDENCIAIS_SPEC = [
     ("pjeplus", "PJE_CPF", ("pjeplus", "pje"), ("PJE_USER", "CPF", "PJE_SILAS", "SILAS")),
     ("pjeplus", "PJE_SENHA", ("pjeplus", "pje"), ("PJE_PASSWORD", "SENHA", "PASSWORD")),
     ("pjeplus", "PJE_TOTP_SECRET", ("pjeplus", "pje"), ("TOTP_SECRET", "PJE_OTP_SECRET", "OTP_SECRET")),
+    ("pjeplus", "PJE_CERT_PIN", ("pjeplus", "pje"), ("PJEOFFICE_PIN", "CERT_PIN", "PIN_CERTIFICADO")),
     ("sisbajud", "SISB_CPF", ("sisbajud", "SISB", "pjeplus"), ("BP_SISB",)),
     ("sisbajud", "SISB_SENHA", ("sisbajud", "SISB", "pjeplus"), ("BP_PASS",)),
     ("sisbajud", "SISB_TOTP_SECRET", ("sisbajud", "SISB", "pjeplus"), ("SISB_OTP_SECRET", "BP_TOTP")),

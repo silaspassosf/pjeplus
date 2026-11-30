@@ -1350,7 +1350,9 @@ def minuta_bloqueio(driver, dados_processo=None, driver_pje=None, log=True, fech
         return resultado
 
 
-def processar_ordem_sisbajud(driver, dados_processo, driver_pje=None, log=True, fechar_driver=True):
+def processar_ordem_sisbajud(driver, dados_processo, driver_pje=None, log=True, fechar_driver=True,
+                             series_precarregadas=None, decisao_precarregada=None,
+                             pular_acoes_pje=False):
     """Processamento completo de ordens no SISBAJUD:"""
     resultado = {
         'status': 'pendente',
@@ -1379,119 +1381,132 @@ def processar_ordem_sisbajud(driver, dados_processo, driver_pje=None, log=True, 
             resultado['erros'].append('Falha ao carregar dados do processo')
             return resultado
 
-        if log:
-            logger.info(f'[SISBAJUD] Navegando para teimosinha com processo: {numero_processo}')
+        if series_precarregadas is not None:
+            series_validas = list(series_precarregadas)
+            if log:
+                logger.info('[SISBAJUD] Reaproveitando %d série(s) pré-carregada(s) via API (pulando busca DOM em /teimosinha)', len(series_validas))
+            if not series_validas:
+                resultado['status'] = 'concluido'
+                resultado['erros'].append('Não há séries válidas para processar')
+                return resultado
+        else:
+            if log:
+                logger.info(f'[SISBAJUD] Navegando para teimosinha com processo: {numero_processo}')
 
-        teimosinha_ok = False
-        ultimo_erro = None
-        for tentativa in range(2):
-            try:
-                # Resetar driver para estado limpo antes de navegar (evita conflito com SPA residual)
-                if tentativa > 0 or not fechar_driver:
-                    driver.get("about:blank")
-                    aguardar_renderizacao_nativa(driver, timeout=2)
+            teimosinha_ok = False
+            ultimo_erro = None
+            for tentativa in range(2):
+                try:
+                    # Resetar driver para estado limpo antes de navegar (evita conflito com SPA residual)
+                    if tentativa > 0 or not fechar_driver:
+                        driver.get("about:blank")
+                        aguardar_renderizacao_nativa(driver, timeout=2)
 
-                driver.get("https://sisbajud.cnj.jus.br/teimosinha")
-                aguardar_renderizacao_nativa(driver, timeout=10)
-                if log:
-                    logger.info('[SISBAJUD]  Navegação para teimosinha realizada')
-
-                campo_processo = espera.ate_aparecer(driver, 'input[placeholder="Número do Processo"]', teto=15)
-                if not campo_processo:
-                    # evita depender de refresh manual, quando o fluxo perde o fio por timeout.
-                    if log:
-                        logger.info('[SISBAJUD]  Campo de processo não apareceu — refresh automático da página...')
                     driver.get("https://sisbajud.cnj.jus.br/teimosinha")
                     aguardar_renderizacao_nativa(driver, timeout=10)
+                    if log:
+                        logger.info('[SISBAJUD]  Navegação para teimosinha realizada')
+
                     campo_processo = espera.ate_aparecer(driver, 'input[placeholder="Número do Processo"]', teto=15)
-                if campo_processo:
+                    if not campo_processo:
+                        # evita depender de refresh manual, quando o fluxo perde o fio por timeout.
+                        if log:
+                            logger.info('[SISBAJUD]  Campo de processo não apareceu — refresh automático da página...')
+                        driver.get("https://sisbajud.cnj.jus.br/teimosinha")
+                        aguardar_renderizacao_nativa(driver, timeout=10)
+                        campo_processo = espera.ate_aparecer(driver, 'input[placeholder="Número do Processo"]', teto=15)
+                    if campo_processo:
+                        try:
+                            preencher_campo(driver, 'input[placeholder="Número do Processo"]', numero_processo)
+                            if hasattr(driver, 'page') and driver.page:
+                                driver.page.keyboard.press('Enter')
+                            elif hasattr(campo_processo, 'press'):
+                                campo_processo.press('Enter')
+                        except Exception as e_proc:
+                            logger.debug(f'[SISBAJUD] Aviso ao preencher processo: {e_proc}')
+
+                    if log:
+                        logger.info('[SISBAJUD]  Processo inserido e ENTER pressionado')
+
+                    # Aguardar o carregamento da busca do processo (SPA Angular)
+                    espera.assentar(driver, 5)
+
+                    from Fix.utils import aguardar_pagina_carregar
+                    aguardar_pagina_carregar(driver, timeout=15)
+
+                    if log:
+                        logger.info('[SISBAJUD]  Processo inserido no SISBAJUD e série aberta')
+
                     try:
-                        preencher_campo(driver, 'input[placeholder="Número do Processo"]', numero_processo)
-                        if hasattr(driver, 'page') and driver.page:
-                            driver.page.keyboard.press('Enter')
-                        elif hasattr(campo_processo, 'press'):
-                            campo_processo.press('Enter')
-                    except Exception as e_proc:
-                        logger.debug(f'[SISBAJUD] Aviso ao preencher processo: {e_proc}')
+                        from SISB.processamento.series_navegar import dispensar_dialog_ordem_pendente
+                        dispensar_dialog_ordem_pendente(driver, log)
+                    except Exception:
+                        pass
 
+                    teimosinha_ok = True
+                    break
+
+                except Exception as e:
+                    ultimo_erro = e
+                    if log and tentativa == 0:
+                        logger.info(f'[SISBAJUD]  Tentativa {tentativa + 1} falhou, retentando... ({str(e)[:100]})')
+
+            if not teimosinha_ok:
+                erro = f'Erro ao navegar/inserir processo no SISBAJUD: {str(ultimo_erro)}'
                 if log:
-                    logger.info('[SISBAJUD]  Processo inserido e ENTER pressionado')
+                    logger.info(f'[SISBAJUD]  {erro}')
+                resultado['status'] = 'erro'
+                resultado['erros'].append(erro)
+                return resultado
 
-                # Aguardar o carregamento da busca do processo (SPA Angular)
-                import time
-                espera.assentar(driver, 5)
-
-                from Fix.utils import aguardar_pagina_carregar
-                aguardar_pagina_carregar(driver, timeout=15)
-
-                if log:
-                    logger.info('[SISBAJUD]  Processo inserido no SISBAJUD e série aberta')
-
-                try:
-                    from SISB.processamento.series_navegar import dispensar_dialog_ordem_pendente
-                    dispensar_dialog_ordem_pendente(driver, log)
-                except Exception:
-                    pass
-
-                teimosinha_ok = True
-                break
-
-            except Exception as e:
-                ultimo_erro = e
-                if log and tentativa == 0:
-                    logger.info(f'[SISBAJUD]  Tentativa {tentativa + 1} falhou, retentando... ({str(e)[:100]})')
-
-        if not teimosinha_ok:
-            erro = f'Erro ao navegar/inserir processo no SISBAJUD: {str(ultimo_erro)}'
+            data_limite = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=30)
             if log:
-                logger.info(f'[SISBAJUD]  {erro}')
-            resultado['status'] = 'erro'
-            resultado['erros'].append(erro)
-            return resultado
+                logger.info(f'[SISBAJUD] Data limite para filtro: {data_limite.strftime("%d/%m/%Y")} (30 dias)')
 
-        data_limite = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=30)
-        if log:
-            logger.info(f'[SISBAJUD] Data limite para filtro: {data_limite.strftime("%d/%m/%Y")} (30 dias)')
-
-        leitura = helpers._filtrar_series(driver, data_limite)
-        series_validas = leitura.get('series') or []
-        if not series_validas and (leitura.get('erro') or leitura.get('lidas', 0) == 0):
-            logger.warning('[SISBAJUD] Tabela de séries não lida (%s) — aguardando e relendo',
-                           leitura.get('erro') or '0 linha(s)')
-            espera.assentar(driver, 3.0, motivo='tabela de séries do SISBAJUD')
             leitura = helpers._filtrar_series(driver, data_limite)
             series_validas = leitura.get('series') or []
             if not series_validas and (leitura.get('erro') or leitura.get('lidas', 0) == 0):
-                resultado['status'] = 'erro'
-                resultado['erros'].append(
-                    'Tabela de séries do SISBAJUD não carregou (%s) — nada foi processado'
-                    % (leitura.get('erro') or '0 linha(s)'))
+                logger.warning('[SISBAJUD] Tabela de séries não lida (%s) — aguardando e relendo',
+                               leitura.get('erro') or '0 linha(s)')
+                espera.assentar(driver, 3.0, motivo='tabela de séries do SISBAJUD')
+                leitura = helpers._filtrar_series(driver, data_limite)
+                series_validas = leitura.get('series') or []
+                if not series_validas and (leitura.get('erro') or leitura.get('lidas', 0) == 0):
+                    resultado['status'] = 'erro'
+                    resultado['erros'].append(
+                        'Tabela de séries do SISBAJUD não carregou (%s) — nada foi processado'
+                        % (leitura.get('erro') or '0 linha(s)'))
+                    return resultado
+            if not series_validas:
+                resultado['status'] = 'concluido'
+                resultado['erros'].append('Não há séries válidas para processar')
                 return resultado
-        if not series_validas:
-            resultado['status'] = 'concluido'
-            resultado['erros'].append('Não há séries válidas para processar')
-            return resultado
 
-        total_bloqueado = sum(float(s.get('valor_bloqueado', 0)) for s in series_validas)
-        total_bloquear = sum(float(s.get('valor_bloquear', 0)) for s in series_validas)
-
-        if total_bloqueado == 0.0:
-            tipo_fluxo = 'NEGATIVO'
-        elif total_bloqueado < 100.0 and total_bloquear >= 1000.0:
-            tipo_fluxo = 'DESBLOQUEIO'
+        if isinstance(decisao_precarregada, dict) and decisao_precarregada.get('tipo_fluxo'):
+            tipo_fluxo = decisao_precarregada['tipo_fluxo']
+            estrategia = decisao_precarregada.get('estrategia')
         else:
-            tipo_fluxo = 'POSITIVO'
+            total_bloqueado = sum(float(s.get('valor_bloqueado', 0)) for s in series_validas)
+            total_bloquear = sum(float(s.get('valor_bloquear', 0)) for s in series_validas)
+
+            if total_bloqueado == 0.0:
+                tipo_fluxo = 'NEGATIVO'
+            elif total_bloqueado < 100.0 and total_bloquear >= 1000.0:
+                tipo_fluxo = 'DESBLOQUEIO'
+            else:
+                tipo_fluxo = 'POSITIVO'
+            estrategia = None
 
         resultado['tipo_fluxo'] = tipo_fluxo
         if log:
             logger.info(f'[SISBAJUD] Tipo de fluxo determinado: {tipo_fluxo}')
 
-        estrategia = None
         if tipo_fluxo == 'POSITIVO':
-            estrategia = helpers._calcular_estrategia_bloqueio(series_validas, dados_processo, log)
+            if estrategia is None:
+                estrategia = helpers._calcular_estrategia_bloqueio(series_validas, dados_processo, log)
             resultado['estrategia'] = estrategia
 
-            if estrategia.get('tipo') == 'TRANSFERIR_PARCIAL':
+            if estrategia and estrategia.get('tipo') == 'TRANSFERIR_PARCIAL':
                 series_validas_ordenadas = sorted(series_validas, key=lambda s: float(s.get('valor_bloqueado', 0)), reverse=True)
                 if log:
                     logger.info(f'[SISBAJUD]  Séries ordenadas por valor (maior primeiro) para otimizar transferências')
@@ -1513,17 +1528,22 @@ def processar_ordem_sisbajud(driver, dados_processo, driver_pje=None, log=True, 
             resultado['series_processadas'] = 0
             resultado['ordens_processadas'] = 0
 
-        relatorio_gerado = helpers._gerar_relatorio_ordem(
-            tipo_fluxo,
-            resultado['series_processadas'],
-            resultado['ordens_processadas'],
-            resultado['detalhes'],
-            series_validas,
-            driver if tipo_fluxo == 'POSITIVO' else None,
-            log,
-            numero_processo=numero_processo,
-            estrategia=estrategia
-        )
+        if pular_acoes_pje:
+            if log:
+                logger.info('[SISBAJUD] Relatório/juntada/ato PJe já executados previamente via API — pulando etapa PJe')
+            relatorio_gerado = False
+        else:
+            relatorio_gerado = helpers._gerar_relatorio_ordem(
+                tipo_fluxo,
+                resultado['series_processadas'],
+                resultado['ordens_processadas'],
+                resultado['detalhes'],
+                series_validas,
+                driver if tipo_fluxo == 'POSITIVO' else None,
+                log,
+                numero_processo=numero_processo,
+                estrategia=estrategia
+            )
 
         if relatorio_gerado and driver_pje:
             # pode não abrir aba nova e navegar a MESMA aba para /anexar. Sem isso, o
@@ -1573,10 +1593,17 @@ def processar_ordem_sisbajud(driver, dados_processo, driver_pje=None, log=True, 
                         if log:
                             logger.info('[SISBAJUD]  ato_bloq executado com sucesso')
 
+                        # Fecha aba do despacho e garante foco na aba /detalhe antes do GIGS
+                        try:
+                            from SISB.api_series import _voltar_para_detalhe
+                            _voltar_para_detalhe(driver_pje, aba_detalhe, url_detalhe, log)
+                        except Exception:
+                            pass
+
                         try:
                             if log:
-                                logger.info('[SISBAJUD] Criando GIGS "1/xs pec dec"...')
-                            criar_gigs(driver_pje, "1/xs pec dec", log=log)
+                                logger.info('[SISBAJUD] Criando GIGS "1/xs pec bloq"...')
+                            criar_gigs(driver_pje, "1/xs pec bloq", log=log)
                             if log:
                                 logger.info('[SISBAJUD]  GIGS criado com sucesso')
                         except Exception as e_gigs:
@@ -1588,6 +1615,11 @@ def processar_ordem_sisbajud(driver, dados_processo, driver_pje=None, log=True, 
                         ato_meios(driver_pje)
                         if log:
                             logger.info('[SISBAJUD]  ato_meios executado com sucesso')
+                        try:
+                            from SISB.api_series import _voltar_para_detalhe
+                            _voltar_para_detalhe(driver_pje, aba_detalhe, url_detalhe, log)
+                        except Exception:
+                            pass
 
                     resultado['ato_executado'] = True
                 except Exception as e_ato:

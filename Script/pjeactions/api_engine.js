@@ -709,17 +709,82 @@
         return { ok: true, destinatario: dest.nome, modelo: modelo.titulo };
     }
 
+    // ── Refresh Parcial do DOM (sem F5) ───────────────────────────
+    function _acharCompAngular(seletor, nomeMetodo) {
+        const el = document.querySelector(seletor);
+        if (!el || !el.__ngContext__) return null;
+        for (const item of el.__ngContext__) {
+            if (item && typeof item === 'object' && typeof item[nomeMetodo] === 'function') {
+                return item;
+            }
+        }
+        return null;
+    }
+
+    async function atualizarDomParcial(escopos, idProc) {
+        const set = new Set(Array.isArray(escopos) ? escopos : [escopos]);
+        const feitos = [];
+
+        if (set.has('gigsAtividades')) {
+            try {
+                const c = _acharCompAngular('pje-gigs-lista-atividades', 'carregarAtividades');
+                if (c) { c.carregarAtividades(); feitos.push('gigsAtividades'); }
+            } catch (_) {}
+        }
+
+        if (set.has('gigsComentarios')) {
+            try {
+                const c = _acharCompAngular('pje-gigs-comentarios-lista', 'carregarComentarios');
+                if (c) { c.carregarComentarios(); feitos.push('gigsComentarios'); }
+            } catch (_) {}
+        }
+
+        if (set.has('timeline')) {
+            try {
+                const btnTl =
+                    document.querySelector('button[aria-label*="Recarregar linha do tempo" i]') ||
+                    document.querySelector('button[mattooltip*="Recarregar linha do tempo" i]');
+                if (btnTl) { btnTl.click(); feitos.push('timeline'); }
+            } catch (_) {}
+        }
+
+        if (set.has('tarefa') || set.has('cabecalho')) {
+            try {
+                const cDet = _acharCompAngular('pje-timeline', 'atualizarDados');
+                if (cDet) { cDet.atualizarDados(); feitos.push('cabecalho'); }
+            } catch (_) {}
+            if (idProc) {
+                try {
+                    const t = await obterTarefaAtual(idProc);
+                    if (t && t.nomeTarefa) {
+                        const btnTarefa = document.querySelector('button[mattooltip="Abre a tarefa do processo"], button[aria-label^="Abre a tarefa" i]');
+                        if (btnTarefa) {
+                            const span = btnTarefa.querySelector('.mat-button-wrapper') || btnTarefa;
+                            if (span.textContent.trim() !== t.nomeTarefa) {
+                                span.textContent = t.nomeTarefa;
+                            }
+                            btnTarefa.setAttribute('aria-label', `Abre a tarefa ${t.nomeTarefa} do processo `);
+                            feitos.push(`tarefa:${t.nomeTarefa}`);
+                        }
+                    }
+                } catch (_) {}
+            }
+        }
+
+        return feitos;
+    }
+
     // ── 6. VARIADOS (API / Utilitários) ───────────────────────────
     async function executarVariados(nome, idProc) {
         const n = _norm(nome);
         if (n.includes('atualizar timeline')) {
-            const btn = document.querySelector('button[aria-label*="Atualizar" i], button[mattooltip*="Atualizar" i]');
-            if (btn) btn.click();
-            return { ok: true, acao: 'Atualizar Timeline' };
+            const feitos = await atualizarDomParcial(['timeline'], idProc);
+            return { ok: true, acao: 'Atualizar Timeline', feitos };
         }
         if (n.includes('atualizar pagina')) {
-            setTimeout(() => window.location.reload(), 300);
-            return { ok: true, acao: 'Atualizar Página' };
+            const feitos = await atualizarDomParcial(['timeline', 'gigsAtividades', 'gigsComentarios', 'tarefa'], idProc);
+            if (!feitos.length) setTimeout(() => window.location.reload(), 300);
+            return { ok: true, acao: 'Atualizar Parcial', feitos };
         }
         if (n.includes('fechar pagina')) {
             setTimeout(() => window.close(), 300);
@@ -808,6 +873,10 @@
         }
 
         const resultados = [];
+        const escoposRefresh = new Set();
+        let temFecharPagina = false;
+        let jaAtualizouTudo = false;
+
         for (let i = 0; i < fila.length; i++) {
             const passo = fila[i];
             const t0 = performance.now();
@@ -816,6 +885,30 @@
             const ms = Math.round(performance.now() - t0);
             resultados.push({ passo, res, ms });
             if (onStep) onStep({ fase: 'ok', idx: i + 1, total: fila.length, passo, res, ms });
+
+            // Marca apenas as regiões do DOM afetadas por cada ação
+            if (passo.categoria === 'anexar' || passo.categoria === 'comunicacao') {
+                escoposRefresh.add('timeline');
+            } else if (passo.categoria === 'despacho') {
+                escoposRefresh.add('timeline');
+                escoposRefresh.add('tarefa');
+            } else if (passo.categoria === 'movimento') {
+                escoposRefresh.add('tarefa');
+            } else if (passo.categoria === 'autogigs') {
+                const tGigs = _norm(passo.cfg && passo.cfg.tipo);
+                if (tGigs === 'comentario') escoposRefresh.add('gigsComentarios');
+                else if (tGigs !== 'lembrete') escoposRefresh.add('gigsAtividades');
+            } else if (passo.categoria === 'variados') {
+                const nVar = _norm(passo.cfg && (passo.cfg.id || passo.cfg.nm_botao));
+                if (nVar.includes('fechar pagina')) temFecharPagina = true;
+                else if (nVar.includes('atualizar pagina')) jaAtualizouTudo = true;
+                else if (nVar.includes('aplicar sigilo')) escoposRefresh.add('timeline');
+                else if (nVar.includes('incluir bndt')) escoposRefresh.add('cabecalho');
+            }
+        }
+
+        if (!temFecharPagina && !jaAtualizouTudo && escoposRefresh.size > 0) {
+            await atualizarDomParcial([...escoposRefresh], idProc);
         }
         return resultados;
     }
@@ -829,6 +922,7 @@
         aplicarSigilo,
         removerSigilo,
         atribuirVisibilidadePolo,
+        atualizarDomParcial,
         executarAcao,
         executarComVinculos,
         parseComandosEspeciais,

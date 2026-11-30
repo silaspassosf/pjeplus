@@ -358,8 +358,9 @@ def calc1(driver: Any) -> Optional[Any]:
         return None
 
     try:
-        from atos import ato_crda, ato_revel
-    except Exception:
+        from atos.wrappers_ato import ato_crda, ato_revel
+    except Exception as e:
+        logger.error('[CALC1] Falha ao importar ato_crda/ato_revel: %s', e)
         return None
 
     for reu in reus:

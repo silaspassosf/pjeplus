@@ -343,14 +343,17 @@
         })).data;
 
         const tmpl = await _obterTemplateMinuta(idProc, 'A', estrutura.id, metaRes.id);
-        const topicos = (tmpl.topicos || []).map(t => Object.assign({}, t));
+        const topicos = (tmpl.topicos || []).map(t => {
+            const c = Object.assign({}, t);
+            if (!c.somenteLeitura && c.conteudo === undefined) c.conteudo = '';
+            return c;
+        });
         if (!topicos.length) {
-            topicos.push({ tipo: 'TEXTO', titulo: 'Conteúdo principal', exibirTitulo: false, somenteLeitura: false, numerado: false });
+            topicos.push({ tipo: 'TEXTO', titulo: 'Conteúdo principal', exibirTitulo: false, somenteLeitura: false, numerado: false, conteudo: '' });
         }
 
         const alvoT = topicos.find(t => !t.somenteLeitura) || topicos[0];
-        alvoT.conteudo = html;
-        alvoT.dataModificacao = new Date().toISOString();
+        alvoT.conteudo = html || '<p></p>';
         const putBody = { topicos };
         const ver = tmpl.version !== undefined ? tmpl.version : metaRes.version;
         const md5 = tmpl.md5 || metaRes.md5;
@@ -413,14 +416,17 @@
         })).data;
 
         const tmpl = await _obterTemplateMinuta(idProc, 'M', estrutura.id, metaRes.id);
-        const topicos = (tmpl.topicos || []).map(t => Object.assign({}, t));
+        const topicos = (tmpl.topicos || []).map(t => {
+            const c = Object.assign({}, t);
+            if (!c.somenteLeitura && c.conteudo === undefined) c.conteudo = '';
+            return c;
+        });
         if (!topicos.length) {
-            topicos.push({ tipo: 'TEXTO', titulo: 'Fundamentação', exibirTitulo: false, somenteLeitura: false, numerado: false });
+            topicos.push({ tipo: 'TEXTO', titulo: 'Fundamentação', exibirTitulo: false, somenteLeitura: false, numerado: false, conteudo: '' });
         }
 
         const alvoT = topicos.find(t => !t.somenteLeitura) || topicos[0];
-        alvoT.conteudo = html;
-        alvoT.dataModificacao = new Date().toISOString();
+        alvoT.conteudo = html || '<p></p>';
         const putBody = { topicos };
         const ver = tmpl.version !== undefined ? tmpl.version : metaRes.version;
         const md5 = tmpl.md5 || metaRes.md5;

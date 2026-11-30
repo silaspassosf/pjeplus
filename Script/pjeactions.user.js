@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PJe Actions API
 // @namespace    http://tampermonkey.net/
-// @version      1.0.5
+// @version      1.0.6
 // @description  Ações automatizadas do PJe via API REST (substitui automação DOM do +PJe com velocidade 5-10x maior)
 // @author       Silas
 // @match        https://pje.trt2.jus.br/pjekz/*
@@ -9,7 +9,7 @@
 // @downloadURL  https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/pjeactions.user.js
 // @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/pjeactions/config_default.js?v=1.0.0
 // @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/pjeactions/api_engine.js?v=1.0.5
-// @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/pjeactions/ui_dock.js?v=1.0.0
+// @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/pjeactions/ui_dock.js?v=1.0.6
 // @run-at       document-idle
 // @grant        none
 // ==/UserScript==
@@ -21,7 +21,7 @@
     if (document.documentElement.getAttribute('data-pjeactions-boot')) return;
     document.documentElement.setAttribute('data-pjeactions-boot', '1');
 
-    console.log('[PJeActions] v1.0.5 iniciado');
+    console.log('[PJeActions] v1.0.6 iniciado');
 
     let lastPath = '';
 

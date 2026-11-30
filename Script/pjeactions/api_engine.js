@@ -194,6 +194,7 @@
 
         return {
             topicos,
+            conteudoCabecalho: (exData && exData.conteudoCabecalho) || (tmplData && tmplData.conteudoCabecalho) || undefined,
             version: (exData && exData.version !== undefined) ? exData.version : (tmplData ? tmplData.version : undefined),
             md5: (exData && exData.md5) ? exData.md5 : (tmplData ? tmplData.md5 : undefined),
         };
@@ -288,8 +289,20 @@
             await transitarParaDestino(idProc, 'Voltar para elaboração');
             tarefa = await obterTarefaAtual(idProc);
         } else if (!jaElaborar) {
-            if (Number(tarefa.idTarefa) !== 502) {
-                await transitarParaDestino(idProc, 'Conclusão ao magistrado');
+            for (let hop = 0; hop < 3 && Number(tarefa.idTarefa) !== 502; hop++) {
+                await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/tarefas/${tarefa.idTarefa}/`, {
+                    method: 'PUT',
+                    body: { idProcesso: Number(idProc) },
+                }).catch(() => {});
+                try {
+                    await transitarParaDestino(idProc, 'Conclusão ao magistrado');
+                } catch (eConc) {
+                    if (hop === 0 && Number(tarefa.idTarefa) !== 500) {
+                        await transitarParaDestino(idProc, 'Análise');
+                    } else {
+                        throw eConc;
+                    }
+                }
                 tarefa = await obterTarefaAtual(idProc);
             }
             const mags = (await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/tarefas/502/conclusao/magistrados`)).data || {};
@@ -596,16 +609,16 @@
             const [d, m, y] = s.split('/');
             return `${y}-${m}-${d}`;
         }
-        if (/^\d+$/.test(s)) {
+        if (/^[+-]?\d+$/.test(s)) {
             try {
                 const r = await pjeFetch(`/pje-gigs-api/api/atividade/retorna-prazo/${s}`, {
-                    params: { idOrgaoJulgador: idOJ, dataInicio: hoje },
+                    params: { idOj: idOJ, dataInicio: hoje },
                 });
                 if (typeof r.data === 'string' && r.data) return r.data.slice(0, 10);
-                if (r.data && r.data.dataPrazo) return String(r.data.dataPrazo).slice(0, 10);
+                if (r.data && (r.data.DATA || r.data.dataPrazo)) return String(r.data.DATA || r.data.dataPrazo).slice(0, 10);
             } catch (_) {}
             const dt = new Date();
-            dt.setDate(dt.getDate() + Number(s));
+            dt.setDate(dt.getDate() + Math.max(0, Number(s)));
             return dt.toISOString().slice(0, 10);
         }
         return null;
@@ -622,20 +635,29 @@
         const idOJ = await _resolverIdOJ(idProc);
 
         if (tipo === 'comentario') {
+            // Enum oficial do PJe-KZ (mod 61925): LOCAL = 0, RESTRITA = 1, GLOBAL = 2
             const visMap = {
-                local: 'LOCAL', l: 'LOCAL',
-                global: 'GLOBAL', g: 'GLOBAL',
-                restrita: 'RESTRITA', restrito: 'RESTRITA',
-                privado: 'RESTRITA', privada: 'RESTRITA', r: 'RESTRITA',
+                local: 0, l: 0, '0': 0, '': 0,
+                restrita: 1, restrito: 1, privado: 1, privada: 1, r: 1, '1': 1,
+                global: 2, g: 2, '2': 2,
             };
-            const tipoVis = visMap[_norm(cfg.prazo || 'local')] || 'LOCAL';
+            const visKey = _norm(cfg.prazo || 'local');
+            const tipoVis = Object.prototype.hasOwnProperty.call(visMap, visKey) ? visMap[visKey] : 0;
+            const bodyCom = {
+                idProcesso: Number(idProc),
+                descricao: cfg.observacao || '',
+                tipoVisibilidade: tipoVis,
+                idOrgaoJulgador: idOJ,
+            };
+            if (tipoVis === 1) {
+                try {
+                    const uTok = (await pjeFetch('/pje-seguranca/api/token/usuario')).data;
+                    if (uTok && (uTok.id || uTok.idUsuario)) bodyCom.usuarios = [Number(uTok.id || uTok.idUsuario)];
+                } catch (_) {}
+            }
             const rCom = await pjeFetch('/pje-gigs-api/api/comentario', {
                 method: 'POST',
-                body: {
-                    idProcesso: Number(idProc),
-                    descricao: cfg.observacao || '',
-                    tipoVisibilidade: tipoVis,
-                },
+                body: bodyCom,
             });
             return { ok: true, tipo: 'comentario', id: rCom.data && rCom.data.id, observacao: cfg.observacao };
         }
@@ -703,88 +725,215 @@
         return Object.assign({ ok: true }, res);
     }
 
-    // ── 5. COMUNICAÇÃO / PEC (API ou abrir minutas) ───────────────
+    // ── 5. COMUNICAÇÃO / PEC (API REST compatível com converterExpedienteMinutaEmProcessoExpediente) ──
     async function executarComunicacao(cfg, idProc) {
         const cmd = parseComandosEspeciais(cfg.comandosEspeciais);
-        const polo = _sim(cmd.ativo) && !_sim(cmd.passivo) ? 'A' : (_sim(cmd.terceiros) ? 'T' : 'P');
+        const nmNorm = _norm(cfg.nm_botao || '');
+        const modNorm = _norm(cfg.modelo || '');
+        const descNorm = _norm(cfg.descricao || '');
 
-        // Se configurado salvar='nao', abre a aba de minutas já pronta se preferir conferência,
-        // mas ainda assim podemos criar/atualizar via API quando houver modelo.
+        let polo = 'P';
+        if (_sim(cmd.ativo) && !_sim(cmd.passivo)) polo = 'A';
+        else if (_sim(cmd.terceiros)) polo = 'T';
+        else if (_sim(cmd.passivo)) polo = 'P';
+        else if (nmNorm === 'exeq' || modNorm === 'xsexeq' || descNorm.includes('exequente')) polo = 'A';
+
         const modelo = await buscarModelo(cfg.modelo);
         if (!modelo) throw new Error(`Modelo PEC "${cfg.modelo}" não encontrado`);
 
-        const [procRes, teRes, destRes] = await Promise.all([
-            pjeFetch(`/pje-comum-api/api/processos/id/${idProc}`),
+        const [uLogadoRes, teRes, destRes, minExistRes, paramPRes] = await Promise.all([
+            pjeFetch('/pje-seguranca/api/token/usuario').catch(() => ({ data: null })),
             pjeFetch('/pje-comum-api/api/tiposexpediente/', { params: { apenasUsuarioAssina: 'true', atoAgrupado: 'true' } }),
-            pjeFetch(`/pje-comum-api/api/comunicacoesprocessuais/${idProc}/destinatarios`, { params: { pagina: 1, tamanhoPagina: 20, polos: polo } }),
+            pjeFetch(`/pje-comum-api/api/comunicacoesprocessuais/${idProc}/destinatarios`, { params: { pagina: 1, tamanhoPagina: 50, polos: polo } }),
+            pjeFetch('/pje-comum-api/api/comunicacoesprocessuais/minutas/', { params: { idProcesso: idProc, temporario: 'true', origemExpedientes: 'PEC_MENU' } }).catch(() => ({ data: [] })),
+            pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/documentos/minuta/P/parametros`),
         ]);
 
         const teAlvo = _norm(cfg.tipo || 'Intimação');
-        const teObj = (teRes.data || []).find(t => _norm(t.descricao) === teAlvo || _norm(t.descricao).includes(teAlvo));
+        const teObj =
+            (teRes.data || []).find(t => _norm(t.descricao) === teAlvo) ||
+            (teRes.data || []).find(t => _norm(t.descricao).includes(teAlvo) || teAlvo.includes(_norm(t.descricao)));
         if (!teObj) throw new Error(`Tipo expediente "${cfg.tipo}" não encontrado`);
 
-        const docsTe = (await pjeFetch(`/pje-comum-api/api/expedientesdocumento/${teObj.codigo}`)).data || [];
+        const [docsTeRes, papeisRes] = await Promise.all([
+            pjeFetch(`/pje-comum-api/api/expedientesdocumento/${teObj.codigo}`),
+            pjeFetch(`/pje-comum-api/api/papelsignatarioexpediente/${teObj.codigo}/`, { params: { idTarefa: 0 } }).catch(() => ({ data: [] })),
+        ]);
+        const docsTe = docsTeRes.data || [];
         const subAlvo = _norm(cfg.subtipo || cfg.tipo);
-        const docEntry = docsTe.find(d => _norm((d.tipoDocumentoProcesso || d).nomeTipoProcessoDocumento).includes(subAlvo)) || docsTe[0];
+        const docEntry =
+            docsTe.find(d => _norm((d.tipoDocumentoProcesso || d.tipoDocumento || d).nomeTipoProcessoDocumento) === subAlvo) ||
+            docsTe.find(d => _norm((d.tipoDocumentoProcesso || d.tipoDocumento || d).nomeTipoProcessoDocumento).includes(subAlvo)) ||
+            docsTe[0];
         const tipoDocObj = (docEntry && (docEntry.tipoDocumentoProcesso || docEntry.tipoDocumento)) || docEntry;
+        if (!tipoDocObj || !tipoDocObj.id) throw new Error(`Subtipo "${cfg.subtipo || cfg.tipo}" inválido`);
+
+        const papelNome = (Array.isArray(papeisRes.data) && papeisRes.data[0] && (papeisRes.data[0].nome || papeisRes.data[0].identificador)) || 'USUARIO';
+        const uLogado = uLogadoRes.data;
+        const usuarioAssinatura = (uLogado && (uLogado.id || uLogado.idUsuario))
+            ? { id: Number(uLogado.id || uLogado.idUsuario), nome: uLogado.nome || uLogado.nomeUsuario || '', login: uLogado.login || uLogado.cpf || '' }
+            : undefined;
 
         const chavePolo = { A: 'ATIVO', P: 'PASSIVO', T: 'TERCEIROS' }[polo] || 'PASSIVO';
         const destLista = (destRes.data && destRes.data[chavePolo] && destRes.data[chavePolo].resultado) || [];
         if (!destLista.length) throw new Error(`Sem destinatário no polo ${chavePolo}`);
-        const dest = destLista[0];
 
-        const idTipoDest = (dest.tipoDestinatario && dest.tipoDestinatario.id) || (polo === 'P' ? 2 : 1);
-        const idPessoa = dest.idPessoa;
-        const meios = (await pjeFetch(`/pje-comum-api/api/expedientesmeioexpedicao/${idTipoDest}/${teObj.codigo}`, {
-            params: { idPessoaDestinatario: idPessoa, pessoaHabilitadaMeioExpedicao: String(Boolean(dest.domicilioEletronico)), idProcesso: idProc },
-        })).data || [];
-        if (!meios.length) throw new Error('Nenhum meio de expedição disponível');
-        const meioObj = meios[0];
-        const materias = (await pjeFetch(`/pje-comum-api/api/expedientesmateria/${meioObj.id}`, { params: { idTarefa: 0 } })).data || [];
-        const materiaObj = materias[0];
-
-        const html = await obterCorpoModelo(modelo.id, idProc);
-        const paramP = (await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/documentos/minuta/P/parametros`)).data || {};
+        const paramP = paramPRes.data || {};
         const estP = (paramP.estruturasDocumento || []).find(e => e.padraoFuncionalidade) || (paramP.estruturasDocumento || [])[0] || { id: 70 };
-        const tmplP = await _obterTemplateMinuta(idProc, 'P', estP.id, null);
-        const topicosP = (tmplP.topicos || []).map(t => Object.assign({}, t));
-        const alvoTp = topicosP.find(t => !t.somenteLeitura) || topicosP[0];
-        if (alvoTp) {
-            alvoTp.conteudo = html;
-            alvoTp.dataModificacao = new Date().toISOString();
-        }
+        const [html, tmplP] = await Promise.all([
+            obterCorpoModelo(modelo.id, idProc),
+            _obterTemplateMinuta(idProc, 'P', estP.id, null),
+        ]);
 
-        const resumo = dest.parteProcessualResumo || {};
-        const exp = {
-            processo: { id: Number(idProc), valorDaCausa: (procRes.data && procRes.data.valorDaCausa) || 0.01 },
-            enviadoParaCentralPje2: false,
-            tipoDocumento: tipoDocObj,
-            temporario: true,
-            origemExpediente: 'PEC_MENU',
-            expedienteMateria: materiaObj,
-            urgencia: false,
-            papelAssinatura: { identificador: 'USUARIO' },
-            impresso: false,
-            expedienteParteProcessual: {
-                idDestinatarioExpedienteDomicilioEletronico: 0,
-                idDestinatarioExpedienteCorreiosEcarta: 0,
-                codigoTipoPrazo: 'D',
+        const minutasExistentes = Array.isArray(minExistRes.data) ? minExistRes.data : [];
+        const tpNorm = _norm(cfg.tipo_prazo || 'Dias Úteis');
+        const codPrazoBase = (tpNorm.includes('sem') || String(teObj.codigo).toUpperCase() === 'M')
+            ? 'S'
+            : (tpNorm.includes('corrid') ? 'X' : (tpNorm.includes('certa') ? 'C' : 'D'));
+
+        const forcarCorreios =
+            nmNorm.includes('-ar') || modNorm.startsWith('ar-') || modNorm.startsWith('arv') ||
+            nmNorm === 'exeq' || modNorm === 'xsexeq' || descNorm.includes('correio') || descNorm.includes('pessoal');
+
+        const sigiloOn = _sim(cfg.sigilo);
+        const tituloDoc = (cfg.descricao || tipoDocObj.nomeTipoProcessoDocumento || cfg.subtipo || 'Expediente').trim();
+        const prazoCfg = Number(cfg.prazo !== undefined && cfg.prazo !== '' ? cfg.prazo : 5);
+
+        // Para polo passivo em citações/intimações gerais sem restrição individual, contempla destinatários elegíveis;
+        // em Mandado/Terceiros/Exequente mantém o 1º destinatário (comportamento padrão do atalho).
+        const todosDoPolo = _sim(cmd.todos) || (polo === 'P' && ['N', 'I'].includes(String(teObj.codigo).toUpperCase()) && destLista.length > 1 && nmNorm.includes('todos'));
+        const alvos = todosDoPolo ? destLista : [destLista[0]];
+        const expedientes = [];
+        const nomesDest = [];
+
+        for (const dest of alvos) {
+            const idTipoDest = (dest.tipoDestinatario && dest.tipoDestinatario.id) || (polo === 'P' ? 2 : 1);
+            const idPessoa = dest.idPessoa || 0;
+            const meios = (await pjeFetch(`/pje-comum-api/api/expedientesmeioexpedicao/${idTipoDest}/${teObj.codigo}`, {
+                params: {
+                    idPessoaDestinatario: idPessoa,
+                    pessoaHabilitadaMeioExpedicao: String(Boolean(dest.domicilioEletronico)),
+                    idProcesso: idProc,
+                },
+            })).data || [];
+            if (!meios.length) throw new Error(`Nenhum meio de expedição disponível para ${dest.nome || idPessoa}`);
+
+            const meioObj = forcarCorreios
+                ? (meios.find(m => (m.meioExpedicao && m.meioExpedicao.codigo === 'C') || _norm(m.meioExpedicao && m.meioExpedicao.descricao).includes('correio')) || meios[0])
+                : meios[0];
+
+            const materias = (await pjeFetch(`/pje-comum-api/api/expedientesmateria/${meioObj.id}`, { params: { idTarefa: 0 } })).data || [];
+            const materiaObj = materias[0];
+            if (!materiaObj) throw new Error(`Matéria de expediente indisponível para meio ${meioObj.id}`);
+
+            const meioInner = meioObj.meioExpedicao || {};
+            const codMeio = String(meioInner.codigo || '').toUpperCase();
+            const tipoExpCod = String((meioInner.tipoExpedicao && meioInner.tipoExpedicao.codigo) || '').toUpperCase();
+            const ehFisico = tipoExpCod === 'F' || codMeio === 'M' || codMeio === 'C';
+
+            if (ehFisico && !dest.endereco) {
+                throw new Error(`Destinatário "${dest.nome}" não possui endereço cadastrado para expedição física (${meioInner.descricao || codMeio})`);
+            }
+
+            const existente = minutasExistentes.find(m => {
+                const eppEx = m.expedienteParteProcessual || {};
+                const idPesEx = eppEx.pessoaParte && eppEx.pessoaParte.id;
+                return idPesEx === idPessoa && (m.tipoDocumento && m.tipoDocumento.id) === tipoDocObj.id;
+            }) || null;
+
+            const docMinBase = (existente && existente.documentoMinuta) || {};
+            const topicosP = ((docMinBase.topicos && docMinBase.topicos.length ? docMinBase.topicos : tmplP.topicos) || []).map(t => Object.assign({}, t));
+            if (!topicosP.length) {
+                topicosP.push({ tipo: 'TEXTO', titulo: 'Conteúdo principal', exibirTitulo: false, somenteLeitura: false, numerado: false, conteudo: '' });
+            }
+            const alvoTp = topicosP.find(t => !t.somenteLeitura) || topicosP[0];
+            alvoTp.conteudo = html || '<p></p>';
+            alvoTp.dataModificacao = new Date().toISOString();
+
+            const semPrazo = codPrazoBase === 'S' || (materiaObj.tipoPrazo === 'SEM_PRAZO' && Boolean(materiaObj.bloqueiaPrazo)) || prazoCfg <= 0;
+            const codigoTipoPrazo = semPrazo ? 'S' : codPrazoBase;
+            const multAuto = Number(dest.prazoExpedienteAutomatico || 1);
+            const prazoLegal = semPrazo ? 0 : prazoCfg * (multAuto > 0 ? multAuto : 1);
+
+            const resumo = dest.parteProcessualResumo || {};
+            const epp = {
+                codigoTipoPrazo,
                 fechado: false,
                 nomeParte: dest.nome || '',
-                prazoLegal: Number(cfg.prazo || 5),
-                prazoExpedienteAutomatico: Number(dest.prazoExpedienteAutomatico || 1),
+                prazoLegal,
+                prazoExpedienteAutomatico: multAuto,
                 pessoaParte: Object.assign({ id: idPessoa }, dest.documento ? { documentoIdentificacaoPrincipal: dest.documento } : {}),
-                idParteProcessual: resumo.idProcessoParte || dest.id,
-            },
-            documentoMinuta: Object.assign({ topicos: topicosP }, tmplP.conteudoCabecalho ? { conteudoCabecalho: tmplP.conteudoCabecalho } : {}),
-            anexosPdf: [],
-        };
+                idDestinatarioExpedienteDomicilioEletronico: codMeio === 'G' ? Number(dest.idDestinatarioExpedienteDomicilioEletronico || 0) : -1,
+                idDestinatarioExpedienteCorreiosEcarta: codMeio === 'C' ? -1 : 0,
+            };
+            if (codMeio === 'G' && meioObj.idConfiguracaoExpedicaoSistemaExterno !== undefined) {
+                epp.idConfiguracaoExpedicaoSistemaExterno = meioObj.idConfiguracaoExpedicaoSistemaExterno;
+            }
+            const idParteProc = resumo.idProcessoParte || dest.idParteProcesso || dest.id;
+            if (idParteProc !== undefined && idParteProc !== null) epp.idParteProcessual = idParteProc;
+            if (ehFisico && dest.endereco) epp.endereco = dest.endereco;
+            if (dest.email) epp.email = dest.email;
+            if (dest.nomeFantasia) epp.nomeFantasia = dest.nomeFantasia;
+            if (dest.procuradoria) epp.procuradoria = dest.procuradoria;
+
+            if (existente && existente.expedienteParteProcessual) {
+                const eppAnt = existente.expedienteParteProcessual;
+                if (eppAnt.idProcessoParteExpediente) epp.idProcessoParteExpediente = eppAnt.idProcessoParteExpediente;
+                if (ehFisico && eppAnt.idProcessoParteExpedienteEndereco) epp.idProcessoParteExpedienteEndereco = eppAnt.idProcessoParteExpedienteEndereco;
+            }
+
+            const docPdf = Object.assign({}, (existente && existente.documentoProcessualPDF) || {
+                idProcesso: Number(idProc),
+                tipoArquivo: 'HTML',
+                sigiloso: sigiloOn,
+                anexos: [],
+                responder: true,
+                numComentariosNaoLidos: 0,
+                estruturaDocumento: estP,
+            }, {
+                idTipoDocumento: Number(tipoDocObj.id),
+                idTipo: Number(tipoDocObj.id),
+                codigoTipoDocumento: tipoDocObj.codigoDocumento,
+                tipo: tipoDocObj.nomeTipoProcessoDocumento,
+                titulo: tituloDoc,
+                sigiloso: sigiloOn,
+            });
+
+            const docMinuta = Object.assign({}, docMinBase, { topicos: topicosP });
+            if (tmplP.conteudoCabecalho && !docMinuta.conteudoCabecalho) {
+                docMinuta.conteudoCabecalho = tmplP.conteudoCabecalho;
+            }
+
+            const exp = {
+                processo: { id: Number(idProc) },
+                enviadoParaCentralPje2: false,
+                tipoDocumento: tipoDocObj,
+                temporario: true,
+                origemExpediente: 'PEC_MENU',
+                expedienteMateria: materiaObj,
+                urgencia: false,
+                papelAssinatura: { identificador: papelNome },
+                impresso: false,
+                expedienteParteProcessual: epp,
+                documentoProcessualPDF: docPdf,
+                documentoMinuta: docMinuta,
+                anexosPdf: (existente && existente.anexosPdf) || [],
+            };
+            if (existente && existente.id !== undefined && existente.id !== null) exp.id = existente.id;
+            if (usuarioAssinatura) exp.usuarioAssinatura = usuarioAssinatura;
+
+            expedientes.push(exp);
+            nomesDest.push(dest.nome || '');
+        }
 
         await pjeFetch('/pje-comum-api/api/comunicacoesprocessuais', {
             method: 'POST',
-            body: { expedientes: [exp] },
+            body: { expedientes },
         });
-        return { ok: true, destinatario: dest.nome, modelo: modelo.titulo };
+
+        // Quando salvar='nao', abre a tela de minutas para conferência visual imediata se o usuário desejar?
+        // Não abre aba forçada para manter 100% silencioso na /detalhe, apenas informa na resposta.
+        return { ok: true, destinatario: nomesDest.filter(Boolean).join(', '), modelo: modelo.titulo, quantidade: expedientes.length };
     }
 
     // ── Refresh Parcial do DOM (sem F5) ───────────────────────────

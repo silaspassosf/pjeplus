@@ -36,7 +36,7 @@ function _pjeTlClassApi(item) {
         low.includes('ordem de pesquisa') ||
         low.includes('pesquisa patrimonial') ||
         low.includes('certidao de devolucao') ||
-        low.includes('argos') ||
+        /\bargos\b/.test(low) ||
         (low.includes('pesquisa') && (titulo.includes('certidao') || desc.includes('certidao') || low.includes('devolucao')))) {
         if (!/(expedicao|expedido)/.test(low)) {
             return 'Certidão devolução pesquisa';
@@ -49,6 +49,10 @@ function _pjeTlClassApi(item) {
     if (titulo.includes('mandado de pagamento') || _norm(item.tipo || '').includes('mandado de pagamento')) return 'MandadoPagamento';
     if (low.includes('alvara')) {
         const tipoDoc = _norm(item.tipo || '');
+        const tipoPolo = _norm(item.tipoPolo || '');
+        const papelDoc = _norm(item.papelUsuarioDocumento || '');
+        // Petição/manifestação juntada por parte ou advogado nunca é alvará expedido pelo juízo
+        if (tipoPolo === 'ativo' || tipoPolo === 'passivo' || papelDoc === 'advogado') return null;
         // "Expedição"/"expedido" na descrição nunca é alvará a liberar
         if (/(expedicao|expedido)/.test(low)) return null;
         // Anti-falso-positivo pontual: "Manifestação (pedido de alvará)"
@@ -951,7 +955,7 @@ function _textoEhCertidaoPesquisa(texto) {
         low.includes('ordem de pesquisa') ||
         low.includes('pesquisa patrimonial') ||
         low.includes('certidao de devolucao') ||
-        low.includes('argos') ||
+        /\bargos\b/.test(low) ||
         (low.includes('pesquisa') && (low.includes('certidao') || low.includes('devolucao')))
     );
 }

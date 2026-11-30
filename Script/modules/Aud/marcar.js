@@ -786,6 +786,188 @@
         document.body.appendChild(overlayBg);
     }
 
+    // ── Motor API-first (AUD NOVA sem abrir abas / sem F5) ────────────────────
+
+    function _xsrfToken() {
+        const m = document.cookie.match(/(?:^|;\s*)Xsrf-Token=([^;]+)/i);
+        return m ? decodeURIComponent(m[1]) : '';
+    }
+
+    async function _apiFetch(path, opts = {}) {
+        const method = (opts.method || 'GET').toUpperCase();
+        const headers = Object.assign({
+            'Accept': 'application/json, text/plain, */*',
+            'X-Grau-Instancia': '1',
+        }, opts.headers || {});
+        const xsrf = _xsrfToken();
+        if (xsrf && !headers['X-XSRF-TOKEN']) headers['X-XSRF-TOKEN'] = xsrf;
+        if (['POST', 'PUT', 'PATCH'].includes(method) && !headers['Content-Type']) {
+            headers['Content-Type'] = 'application/json';
+        }
+        const url = path.startsWith('http') ? path : (window.location.origin + path);
+        const fetchOpts = { method, credentials: 'include', headers };
+        if (opts.body !== undefined) {
+            fetchOpts.body = typeof opts.body === 'string' ? opts.body : JSON.stringify(opts.body);
+        }
+        const resp = await fetch(url, fetchOpts);
+        const text = await resp.text();
+        let data = null;
+        if (text) {
+            try { data = JSON.parse(text); } catch (_) { data = text; }
+        }
+        if (!resp.ok) {
+            const msg = (data && (data.mensagem || data.message)) || text.slice(0, 240) || `HTTP ${resp.status}`;
+            throw new Error(`${method} ${path} -> HTTP ${resp.status}: ${msg}`);
+        }
+        return { status: resp.status, data };
+    }
+
+    async function alterarJuizoDigitalApi(processoId, valor, lancaMovimento = false) {
+        const proc = (await _apiFetch(`/pje-comum-api/api/processos/id/${processoId}`)).data;
+        if (!proc || !proc.id) throw new Error('Processo não encontrado na API');
+        if (Boolean(proc.juizoDigital) === Boolean(valor)) {
+            return { alterado: false, juizoDigital: Boolean(proc.juizoDigital), proc };
+        }
+        const payload = Object.assign({}, proc, { juizoDigital: Boolean(valor) });
+        if (payload.processoJT) payload.processoJT = Object.assign({}, payload.processoJT, { idProcesso: payload.id });
+        const qs = lancaMovimento
+            ? '?alteracaoParcial=true&lancaMovimentoJuizoDigital=true'
+            : '?alteracaoParcial=true';
+        await _apiFetch(`/pje-comum-api/api/processos/${proc.id}${qs}`, {
+            method: 'PUT',
+            body: payload,
+        });
+        return { alterado: true, juizoDigital: Boolean(valor), proc: payload };
+    }
+
+    async function cancelarAudienciaApi(ids) {
+        const lista = (Array.isArray(ids) ? ids : [ids]).map(Number).filter(Boolean);
+        if (!lista.length) throw new Error('Nenhum id de audiência informado para cancelamento');
+        const r = await _apiFetch('/pje-comum-api/api/pautasaudiencias/audiencias/cancelamento', {
+            method: 'PATCH',
+            body: lista,
+        });
+        return r.data;
+    }
+
+    function _atualizarCabecalhoParcial() {
+        try {
+            const el = document.querySelector('pje-timeline');
+            if (el && el.__ngContext__) {
+                for (const item of el.__ngContext__) {
+                    if (item && typeof item === 'object' && typeof item.atualizarDados === 'function') {
+                        item.atualizarDados();
+                        break;
+                    }
+                }
+            }
+            if (window.PjeAudDetalhe && typeof window.PjeAudDetalhe.atualizar === 'function') {
+                setTimeout(() => window.PjeAudDetalhe.atualizar('aud_nova_api'), 800);
+            }
+        } catch (_) {}
+    }
+
+    async function marcarAudienciaApi(processoId, opts = {}) {
+        const t0 = performance.now();
+        overlay('AUD NOVA (API): consultando processo…', '#1565c0');
+        const proc = (await _apiFetch(`/pje-comum-api/api/processos/id/${processoId}`)).data;
+        if (!proc || !proc.id) throw new Error('Processo não encontrado na API');
+
+        const is100 = Boolean(proc.juizoDigital);
+        const sigla = String(proc.classeJudicial && proc.classeJudicial.sigla || '').toUpperCase();
+        const isAtsum = sigla === 'ATSUM';
+        const idOJ = (proc.orgaoJulgador && proc.orgaoJulgador.id) || 187;
+
+        let resultadoDesignacao = null;
+        let slotEscolhido = null;
+
+        overlay('AUD NOVA (API): buscando 1º horário vago…', '#1565c0');
+        const salas = (await _apiFetch(`/pje-comum-api/api/salasaudiencias?idOrgaoJulgador=${idOJ}`)).data || [];
+        if (!salas.length) throw new Error('Nenhuma sala de audiência encontrada para o OJ ' + idOJ);
+        const idSala = Number(salas[0].id);
+
+        const vagos = (await _apiFetch(`/pje-comum-api/api/pautasaudiencias/horariosvagos?idSalaFisica=${idSala}`)).data || [];
+        const norm = s => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+        slotEscolhido = isAtsum
+            ? vagos.find(v => norm(v.descricaoTipoAudiencia).includes('una') && norm(v.descricaoTipoAudiencia).includes('sumar'))
+            : vagos.find(v => norm(v.descricaoTipoAudiencia) === 'una');
+        if (!slotEscolhido) {
+            throw new Error(`Sem horário vago de Una (${isAtsum ? 'ATSum' : 'ATOrd'}) na sala ${idSala}`);
+        }
+
+        const diaIso = String(slotEscolhido.diaUtil || slotEscolhido.horarioInicial || '').slice(0, 10);
+        const horaIni = String(slotEscolhido.horarioInicial || '').slice(11, 16);
+        const horaFim = String(slotEscolhido.horarioFinal || '').slice(11, 16);
+
+        overlay(`AUD NOVA (API): designando ${diaIso.split('-').reverse().join('/')} às ${horaIni}…`, '#1565c0');
+        const payload = {
+            idProcesso: Number(processoId),
+            idSalaFisica: idSala,
+            idTipoAudiencia: Number(slotEscolhido.idTipoAudiencia),
+            data: `${diaIso}T00:00:00`,
+            horarioInicial: horaIni,
+            horarioFinal: horaFim,
+            buscarProximoHorarioVago: false,
+            validarHorario: true,
+        };
+        const rDes = await _apiFetch('/pje-comum-api/api/pautasaudiencias/audiencias', {
+            method: 'POST',
+            body: payload,
+        });
+        resultadoDesignacao = rDes.data || {};
+
+        const ms = Math.round(performance.now() - t0);
+        if (resultadoDesignacao && (resultadoDesignacao.designada || resultadoDesignacao.emAndamento)) {
+            const motivo = resultadoDesignacao.emAndamento ? 'Audiência já em andamento' : 'Já existe audiência designada';
+            overlay(`⚠️ ${motivo} para este processo (${resultadoDesignacao.dataInicio || ''}). Nenhuma alteração feita.`, '#e65100', 6000);
+            return { ok: false, motivo, resultadoDesignacao, ms };
+        }
+
+        if (!opts.silencioso) {
+            _atualizarCabecalhoParcial();
+            const diaBr = diaIso.split('-').reverse().join('/');
+            const dia = diaDaSemana(diaBr);
+            overlay(
+                `✅ Audiência marcada via API (${ms}ms):\n` +
+                `Dia ${diaBr} às ${horaIni} - ${slotEscolhido.descricaoTipoAudiencia}` +
+                (dia ? `\n📅 ${dia.nome}` : ''),
+                '#2e7d32',
+                0
+            );
+        }
+        return {
+            ok: true,
+            ms,
+            idAudiencia: resultadoDesignacao && (resultadoDesignacao.id || (resultadoDesignacao.pautaAudienciaHorario && resultadoDesignacao.pautaAudienciaHorario.id)),
+            is100Original: is100,
+            slot: slotEscolhido,
+            designacao: resultadoDesignacao,
+        };
+    }
+
+    async function _alterarJuizoDigitalViaRetificarComp(valor) {
+        const step4 = await waitEl('mat-step-header[aria-posinset="4"]', 12000);
+        if (step4) {
+            step4.click();
+            await sleep(700);
+        }
+        const el = await waitEl('pje-autuacao-caracteristicas', 10000);
+        if (!el || !el.__ngContext__) throw new Error('Componente pje-autuacao-caracteristicas indisponível');
+        let comp = null;
+        for (const v of el.__ngContext__) {
+            if (v && typeof v === 'object' && v.processo && v.processoService) {
+                comp = v;
+                break;
+            }
+        }
+        if (!comp) throw new Error('processoService não localizado em /retificar');
+        comp.processo.juizoDigital = Boolean(valor);
+        await new Promise((resolve, reject) => {
+            comp.processoService.alteracaoParcialJuizoDigital(comp.processo, false).subscribe(resolve, reject);
+        });
+        return true;
+    }
+
     // ── Disparos ──────────────────────────────────────────────────────────────
 
     async function dispararProcesso(dadosAta = null) {
@@ -805,11 +987,24 @@
                                      ?.match(/\d{7}-\d{2}\.\d{4}\.\d\.\d{2}\.\d{4}/)?.[0];
             if (!cnj) throw new Error('Número CNJ não encontrado no cabeçalho');
 
+            // AUD NOVA sem 100% digital: 100% via API na própria aba /detalhe (sem abrir abas)
+            if (!dadosAta && !is100) {
+                try {
+                    await marcarAudienciaApi(processoId);
+                    return;
+                } catch (errApi) {
+                    console.warn('[MarcarAud][API] Fallback para fluxo DOM:', errApi.message);
+                    overlay('⚠️ API indisponível, abrindo fluxo DOM…', '#e65100', 2500);
+                }
+            }
+
             let precisaDesmarcar100 = is100;
             // Se for Ata de Julgamento, não desmarca o 100%
             if (dadosAta && dadosAta.tipo === 'Julgamento') {
                 precisaDesmarcar100 = false;
             }
+
+            const usarRetificarApi = !dadosAta && precisaDesmarcar100;
 
             const t = { 
                 numero: cnj, 
@@ -817,20 +1012,26 @@
                 rito, 
                 is100, 
                 precisaDesmarcar100,
-                step: precisaDesmarcar100 ? 'retificar' : 'pauta',
+                step: usarRetificarApi ? 'retificar_api' : (precisaDesmarcar100 ? 'retificar' : 'pauta'),
                 ata_data: dadosAta ? dadosAta.data : null,
                 ata_hora: dadosAta ? dadosAta.hora : null,
                 ata_tipo: dadosAta ? dadosAta.tipo : null
             };
             setTask(t);
 
-            // Listener: espera sinal DONE para recarregar
+            // Listener: espera sinal DONE para atualizar
             const bc = new BroadcastChannel(BC);
             bc.onmessage = async (e) => {
                 if (e.data.type === 'DONE') {
                     bc.close();
-                    setTask({ ...t, step: 'confirmar' });
-                    location.reload();
+                    if (e.data.apiResumo) {
+                        clearTask();
+                        _atualizarCabecalhoParcial();
+                        overlay(e.data.apiResumo, '#2e7d32', 0);
+                    } else {
+                        setTask({ ...t, step: 'confirmar' });
+                        location.reload();
+                    }
                 }
             };
 
@@ -849,8 +1050,55 @@
     async function initRetificar() {
         const url = window.location.href;
         const task = getTask();
-        if (!task || task.step !== 'retificar') return;
+        if (!task || (task.step !== 'retificar' && task.step !== 'retificar_api')) return;
         if (!url.includes(`/processo/${task.processoId}/retificar`)) return;
+
+        // Fluxo AUD NOVA 100% digital via API (sem abrir /pauta-audiencias)
+        if (task.step === 'retificar_api') {
+            const bc = new BroadcastChannel(BC);
+            const t0 = performance.now();
+            let desmarcou = false;
+            try {
+                overlay('AUD NOVA (API): desmarcando 100% digital…', '#1565c0');
+                await _alterarJuizoDigitalViaRetificarComp(false);
+                desmarcou = true;
+
+                const r = await marcarAudienciaApi(task.processoId, { silencioso: true });
+
+                overlay('AUD NOVA (API): remarcando 100% digital…', '#1565c0');
+                await _alterarJuizoDigitalViaRetificarComp(true);
+                desmarcou = false;
+
+                const ms = Math.round(performance.now() - t0);
+                let apiResumo = '';
+                if (r && r.ok && r.slot) {
+                    const diaBr = String(r.slot.diaUtil || '').split('-').reverse().join('/');
+                    const horaIni = String(r.slot.horarioInicial || '').slice(11, 16);
+                    const dia = diaDaSemana(diaBr);
+                    apiResumo =
+                        `✅ Audiência marcada via API (${ms}ms):\n` +
+                        `Dia ${diaBr} às ${horaIni} - ${r.slot.descricaoTipoAudiencia}` +
+                        (dia ? `\n📅 ${dia.nome}` : '') +
+                        '\n(100% digital restaurado)';
+                } else {
+                    apiResumo = `⚠️ ${(r && r.motivo) || 'Nenhuma audiência marcada'} (100% digital restaurado)`;
+                }
+                bc.postMessage({ type: 'DONE', apiResumo });
+                bc.close();
+                clearTask();
+                await sleep(300);
+                window.close();
+                return;
+            } catch (errApi) {
+                console.warn('[MarcarAud][API] Falha em retificar_api, caindo para fluxo DOM:', errApi.message);
+                if (desmarcou) {
+                    try { await _alterarJuizoDigitalViaRetificarComp(true); } catch (_) {}
+                }
+                bc.close();
+                setTask({ ...task, step: 'retificar' });
+                // Continua abaixo no fluxo DOM legado
+            }
+        }
 
         overlay('Desmarcando 100% digital…', '#555');
         const bc = new BroadcastChannel(BC);
@@ -973,7 +1221,10 @@
 
         initRetificar: initRetificar,
         initPauta: initPauta,
-        checarConfirmacao: checarConfirmacao
+        checarConfirmacao: checarConfirmacao,
+        marcarAudienciaApi: marcarAudienciaApi,
+        alterarJuizoDigitalApi: alterarJuizoDigitalApi,
+        cancelarAudienciaApi: cancelarAudienciaApi
     };
 
 })();

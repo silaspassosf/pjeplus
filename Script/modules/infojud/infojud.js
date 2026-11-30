@@ -25,6 +25,127 @@
     const URL_ATUAL = window.location.href;
     const URL_BASE_CNPJ = 'https://cav.receita.fazenda.gov.br/Servicos/ATSDR/Decjuiz/detalheNICNPJ.asp?NI=';
     const URL_BASE_CPF = 'https://cav.receita.fazenda.gov.br/Servicos/ATSDR/Decjuiz/detalheNICPF.asp?NI=';
+    const URL_DECJUIZ_APP = 'https://cav.receita.fazenda.gov.br/ecac/Aplicacao.aspx?id=5032&origem=pesquisa';
+
+    _win.abrirDecjuizEcac = function () {
+        _gmOpenTab(URL_DECJUIZ_APP, { active: true, insert: true });
+        return URL_DECJUIZ_APP;
+    };
+
+    function _decodificarHtmlHttp(resp) {
+        try {
+            const hdrs = String(resp.responseHeaders || '');
+            const m = hdrs.match(/content-type:[^\r\n]*charset=([^\s;]+)/i);
+            const charset = (m ? m[1].trim().toLowerCase() : 'utf-8');
+            if (resp.response instanceof ArrayBuffer) {
+                const enc = (charset.includes('8859') || charset.includes('1252') || charset.includes('latin'))
+                    ? 'iso-8859-1'
+                    : 'utf-8';
+                return new TextDecoder(enc).decode(resp.response);
+            }
+        } catch (e) {}
+        return String(resp.responseText || '');
+    }
+
+    function _ehPaginaLoginEcac(finalUrl, html) {
+        const u = String(finalUrl || '').toLowerCase();
+        if (u.includes('/autenticacao/') || u.includes('acesso.gov.br')) return true;
+        const h = String(html || '');
+        return /autenticacao\/login/i.test(h) || /Formul[aá]rio de login\./i.test(h);
+    }
+
+    function _gmGetHtmlDecjuiz(url) {
+        if (typeof GM_xmlhttpRequest !== 'function') {
+            return Promise.resolve({ ok: false, motivo: 'sem_gm_xhr' });
+        }
+        return new Promise((resolve) => {
+            try {
+                GM_xmlhttpRequest({
+                    method: 'GET',
+                    url: url,
+                    responseType: 'arraybuffer',
+                    timeout: 20000,
+                    onload: (resp) => {
+                        const status = resp.status || 0;
+                        const finalUrl = resp.finalUrl || url;
+                        const html = _decodificarHtmlHttp(resp);
+                        if (status === 401 || status === 403 || _ehPaginaLoginEcac(finalUrl, html)) {
+                            resolve({ ok: false, motivo: 'nao_autenticado', status, finalUrl });
+                            return;
+                        }
+                        if (status < 200 || status >= 300) {
+                            resolve({ ok: false, motivo: 'http_erro', status, finalUrl });
+                            return;
+                        }
+                        resolve({ ok: true, status, finalUrl, html });
+                    },
+                    onerror: () => resolve({ ok: false, motivo: 'erro_rede' }),
+                    ontimeout: () => resolve({ ok: false, motivo: 'timeout' })
+                });
+            } catch (e) {
+                resolve({ ok: false, motivo: 'excecao', erro: String(e && e.message || e) });
+            }
+        });
+    }
+
+    async function _consultarInfojudViaHttp(docNumerico) {
+        const doc = apenasNumeros(docNumerico);
+        if (doc.length !== 11 && doc.length !== 14) {
+            return { ok: false, motivo: 'doc_invalido' };
+        }
+        const parser = new DOMParser();
+
+        if (doc.length === 11) {
+            const rCpf = await _gmGetHtmlDecjuiz(URL_BASE_CPF + encodeURIComponent(doc));
+            if (!rCpf.ok) return rCpf;
+            const docHtml = parser.parseFromString(rCpf.html, 'text/html');
+            const texto = (docHtml.body && docHtml.body.textContent) || '';
+            if (texto.includes('Nenhum registro') || texto.includes('Erro')) {
+                return { ok: false, motivo: 'nenhum_registro' };
+            }
+            const cpfDados = extrairDadosCPFPage(docHtml);
+            if (cpfDados.cep || cpfDados.rua || cpfDados.endRaw) {
+                cpfDados.tipoOrigem = 'CPF_DIRETO';
+                return { ok: true, via: 'http', dados: cpfDados };
+            }
+            return { ok: false, motivo: 'dados_incompletos' };
+        }
+
+        // CNPJ (14 dígitos) + busca automática do sócio responsável via HTTP
+        const rCnpj = await _gmGetHtmlDecjuiz(URL_BASE_CNPJ + encodeURIComponent(doc));
+        if (!rCnpj.ok) return rCnpj;
+        const docCnpj = parser.parseFromString(rCnpj.html, 'text/html');
+        const textoCnpj = (docCnpj.body && docCnpj.body.textContent) || '';
+        if (textoCnpj.includes('Nenhum registro') || textoCnpj.includes('Erro')) {
+            return { ok: false, motivo: 'nenhum_registro' };
+        }
+        const cnpjDados = extrairDadosCNPJPage(docCnpj);
+        const cpfResp = cnpjDados.cpfResponsavel || '';
+
+        if (cpfResp && cpfResp.length === 11) {
+            await wait(250);
+            const rSocio = await _gmGetHtmlDecjuiz(URL_BASE_CPF + encodeURIComponent(cpfResp));
+            if (rSocio.ok) {
+                const docSocio = parser.parseFromString(rSocio.html, 'text/html');
+                const textoSocio = (docSocio.body && docSocio.body.textContent) || '';
+                if (!textoSocio.includes('Nenhum registro') && !textoSocio.includes('Erro')) {
+                    const cpfDados = extrairDadosCPFPage(docSocio);
+                    if (cpfDados.cep || cpfDados.rua || cpfDados.endRaw) {
+                        const merged = Object.assign({}, cnpjDados, cpfDados, { tipoOrigem: 'CNPJ_NORMAL' });
+                        return { ok: true, via: 'http', dados: merged };
+                    }
+                }
+            }
+        }
+
+        if (cnpjDados.empresaNome && (cnpjDados.empresaEnderecoRaw || cnpjDados.empresaCep)) {
+            cnpjDados.tipoOrigem = 'CNPJ_NORMAL';
+            return { ok: true, via: 'http', dados: cnpjDados };
+        }
+        return { ok: false, motivo: 'dados_incompletos' };
+    }
+
+    _win.consultarInfojudHttp = _consultarInfojudViaHttp;
 
     // API pública para outros módulos abrirem uma consulta Infojud.
     _win.consultarInfojud = function (numero) {
@@ -51,16 +172,32 @@
         return texto + '.';
     }
 
-    _win.consultarInfojudComRetorno = function (numero) {        const documento = apenasNumeros(numero);
+    _win.consultarInfojudComRetorno = async function (numero) {
+        const documento = apenasNumeros(numero);
         if (documento.length !== 11 && documento.length !== 14) {
             return Promise.reject(new Error('Informe um CPF com 11 números ou CNPJ com 14 números.'));
         }
         const chave = 'GOD_AUD_' + Date.now();
+
+        // Tentativa 1: HTTP direto pós-login (sem abrir aba)
+        const httpRes = await _consultarInfojudViaHttp(documento);
+        if (httpRes.ok && httpRes.dados) {
+            console.log('[Infojud AUD] Dados obtidos via HTTP direto (sem aba):', httpRes.dados);
+            return { texto: textoMinutaAud(httpRes.dados), dados: httpRes.dados, chave: chave, via: 'http' };
+        }
+        if (httpRes.motivo === 'nenhum_registro') {
+            return Promise.reject(new Error('A Receita não retornou dados para o documento.'));
+        }
+        if (httpRes.motivo === 'nao_autenticado') {
+            console.warn('[Infojud AUD] Sessão e-CAC inativa no HTTP direto — usando fallback por aba');
+        }
+
+        // Fallback por aba (fluxo legado)
         _gmSet('GOD_STATUS', 'STANDBY');
         _gmSet('GOD_DADOS_CAPTURA', '{}');
         _gmSet('GOD_TIPO_ORIGEM', documento.length === 11 ? 'CPF_DIRETO' : 'CNPJ_NORMAL');
         const url = (documento.length === 11 ? URL_BASE_CPF : URL_BASE_CNPJ) + encodeURIComponent(documento);
-        console.log('[Infojud AUD] Abrindo consulta em segundo plano:', url);
+        console.log('[Infojud AUD] Abrindo consulta em segundo plano (fallback):', url);
         const aba = _gmOpenTab(url, { active: false, insert: true });
         return new Promise((resolve, reject) => {
             const inicio = Date.now();
@@ -245,9 +382,10 @@
         return linhas.join('\n');
     }
 
-    function extrairDadosCNPJPage() {
+    function extrairDadosCNPJPage(rootDoc) {
+        const docRef = rootDoc || document;
         const d = { empresaNome: '', empresaCep: '', empresaEnderecoRaw: '', empresaEndereco: null, cpfResponsavel: '', cnpj: '', logradouro: '', complemento: '', bairro: '', municipio: '', uf: '' };
-        document.querySelectorAll('td.azulEsquerdaNeg').forEach(td => {
+        docRef.querySelectorAll('td.azulEsquerdaNeg').forEach(td => {
             const rawLabel = (td.textContent || '').replace(/:/g, '').trim();
             const label = rawLabel.toUpperCase();
             const valor = (td.nextElementSibling?.textContent || '').replace(/\s+/g, ' ').trim();
@@ -280,9 +418,10 @@
         return d;
     }
 
-    function extrairDadosCPFPage() {
+    function extrairDadosCPFPage(rootDoc) {
+        const docRef = rootDoc || document;
         const d = { nome: '', cpf: '', cepRaw: '', endRaw: '', cep: '', rua: '', numero: '', complemento: '', bairro: '', municipio: '', uf: '' };
-        document.querySelectorAll('td.azulEsquerdaNeg').forEach(td => {
+        docRef.querySelectorAll('td.azulEsquerdaNeg').forEach(td => {
             const rawLabel = (td.textContent || '').replace(/:/g, '').trim();
             const label = rawLabel.toUpperCase();
             const valor = (td.nextElementSibling?.textContent || '').replace(/\s+/g, ' ').trim();
@@ -398,9 +537,26 @@
             }
 
             if (MODO_EXECUCAO === 'DADOS') {
-                // Jitter para evitar requests sequenciais rápidos (mitiga bloqueio da Receita)
-                const jitter = 800 + Math.floor(Math.random() * 1200); // 800ms - 2000ms
+                // Jitter moderado para evitar rajadas na Receita
+                const jitter = 400 + Math.floor(Math.random() * 500);
                 await wait(jitter);
+
+                const httpRes = await _consultarInfojudViaHttp(doc);
+                if (httpRes.ok && httpRes.dados) {
+                    console.log('[Infojud Minutas] Dados via HTTP direto (sem aba):', doc);
+                    _gmSet('GOD_DADOS_CAPTURA', JSON.stringify(httpRes.dados));
+                    _gmSet('GOD_STATUS', 'DADOS_PRONTOS_' + Date.now());
+                    return;
+                }
+                if (httpRes.motivo === 'nenhum_registro') {
+                    console.log('[Infojud Minutas] Nenhum registro via HTTP:', doc);
+                    _gmSet('GOD_STATUS', 'PULAR_' + Date.now());
+                    return;
+                }
+
+                if (httpRes.motivo === 'nao_autenticado') {
+                    mostrarNotificacao('e-CAC não logado no HTTP direto — tentando via aba...', '#f57c00');
+                }
                 if (doc.length === 11) {
                     _gmSet('GOD_TIPO_ORIGEM', 'CPF_DIRETO');
                     _gmOpenTab(URL_BASE_CPF + doc, { active: false, insert: true });
@@ -1652,14 +1808,28 @@
         };
     }
 
-    function consultarDocInfojud(doc, nome) {
-        return new Promise((resolve) => {
-            const docNumerico = apenasNumeros(doc);
-            if (docNumerico.length !== 11 && docNumerico.length !== 14) {
-                resolve({ sucesso: false, erro: 'Documento inválido' });
-                return;
-            }
+    async function consultarDocInfojud(doc, nome) {
+        const docNumerico = apenasNumeros(doc);
+        if (docNumerico.length !== 11 && docNumerico.length !== 14) {
+            return { sucesso: false, erro: 'Documento inválido' };
+        }
 
+        // Tentativa 1: HTTP direto pós-login (sem abrir aba)
+        const httpRes = await _consultarInfojudViaHttp(docNumerico);
+        if (httpRes.ok && httpRes.dados) {
+            console.log('[Infojud Detalhe] Dados obtidos via HTTP direto (sem aba):', docNumerico);
+            try { _gmSet('GOD_DADOS_' + docNumerico, JSON.stringify(httpRes.dados)); } catch (e) {}
+            return { sucesso: true, dados: httpRes.dados, via: 'http' };
+        }
+        if (httpRes.motivo === 'nenhum_registro') {
+            return { sucesso: false, erro: 'Nenhum registro localizado na Receita Federal' };
+        }
+        if (httpRes.motivo === 'nao_autenticado') {
+            mostrarNotificacao('Sessão e-CAC inativa — tentando abrir aba de consulta...', '#f57c00');
+        }
+
+        // Fallback por aba (fluxo legado)
+        return new Promise((resolve) => {
             const tipoOrigem = docNumerico.length === 11 ? 'CPF_DIRETO' : 'CNPJ_NORMAL';
             const url = (docNumerico.length === 11 ? URL_BASE_CPF : URL_BASE_CNPJ) + encodeURIComponent(docNumerico);
 
@@ -1668,7 +1838,7 @@
             _gmSet('GOD_DADOS_CAPTURA', '{}');
             _gmSet('GOD_TIPO_ORIGEM', tipoOrigem);
 
-            console.log('[Infojud Detalhe] Abrindo consulta em segundo plano:', url, 'para:', nome || docNumerico);
+            console.log('[Infojud Detalhe] Abrindo consulta em segundo plano (fallback):', url, 'para:', nome || docNumerico);
             const tabAba = _gmOpenTab(url, { active: false, insert: true });
 
             const fecharAba = () => {

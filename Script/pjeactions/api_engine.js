@@ -45,8 +45,10 @@
         }
 
         const fetchOpts = { method, credentials: 'include', headers };
-        if (opts.body !== undefined) {
+        if (method === 'POST' || method === 'PUT' || method === 'PATCH') {
             if (!headers['Content-Type']) headers['Content-Type'] = 'application/json';
+        }
+        if (opts.body !== undefined) {
             fetchOpts.body = typeof opts.body === 'string' ? opts.body : JSON.stringify(opts.body);
         }
 
@@ -214,21 +216,27 @@
     async function transitarParaDestino(idProc, destinoTexto) {
         const tarefa = await obterTarefaAtual(idProc);
         if (!tarefa) throw new Error('Tarefa atual não encontrada');
-        const idTask = tarefa.idTaskInstance;
-        const rTrans = await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/tarefas/${idTask}/transicoes`);
-        const trans = Array.isArray(rTrans.data) ? rTrans.data : [];
+        const idTarefa = Number(tarefa.idTarefa);
+        const rTrans = await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/tarefas/${idTarefa}/transicoes`);
+        const trans = (Array.isArray(rTrans.data) ? rTrans.data : []).filter(t => t && t.transicaoDisponivel !== false);
+        const nomeDe = t => (typeof t === 'string' ? t : (t.nomeTransicaoDestino || t.nome || ''));
         const alvo = _norm(destinoTexto.replace(/\[.*?\]/g, ''));
         const match =
-            trans.find(t => _norm(t.nome || t) === alvo) ||
-            trans.find(t => _norm(t.nome || t).includes(alvo)) ||
-            trans.find(t => alvo.includes(_norm(t.nome || t)));
+            trans.find(t => _norm(nomeDe(t)) === alvo) ||
+            trans.find(t => _norm(nomeDe(t)).startsWith(alvo)) ||
+            trans.find(t => _norm(nomeDe(t)).includes(alvo)) ||
+            trans.find(t => alvo.includes(_norm(nomeDe(t))));
         if (!match) {
             throw new Error(`Transição "${destinoTexto}" não disponível a partir de "${tarefa.nomeTarefa}"`);
         }
-        const nomeTrans = typeof match === 'string' ? match : match.nome;
-        await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/tarefas/${idTask}/transitar`, {
+        const nomeTrans = nomeDe(match);
+        await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/tarefas/${idTarefa}/transicoes`, {
             method: 'POST',
-            body: { nomeTransicao: nomeTrans },
+            body: {
+                idProcesso: Number(idProc),
+                idTarefaOrigem: idTarefa,
+                nomeTransicaoDestino: nomeTrans,
+            },
         });
         return { de: tarefa.nomeTarefa, para: nomeTrans };
     }
@@ -238,33 +246,42 @@
         if (!tarefa) throw new Error('Tarefa atual não encontrada');
         const nomeAtual = _norm(tarefa.nomeTarefa);
         const jaElaborar = nomeAtual.includes('elaborar despacho') || nomeAtual.includes('elaborar decisao') || nomeAtual.includes('elaborar sentenca');
+        const estaAssinar = nomeAtual.includes('assinar despacho') || nomeAtual.includes('assinar decisao') || nomeAtual.includes('assinar sentenca');
 
-        if (!jaElaborar) {
+        if (estaAssinar) {
+            await transitarParaDestino(idProc, 'Voltar para elaboração');
+            tarefa = await obterTarefaAtual(idProc);
+        } else if (!jaElaborar) {
             if (Number(tarefa.idTarefa) !== 502) {
                 await transitarParaDestino(idProc, 'Conclusão ao magistrado');
                 tarefa = await obterTarefaAtual(idProc);
             }
-            const rTipos = await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/tiposconclusao`);
-            const tipos = Array.isArray(rTipos.data) ? rTipos.data : [];
+            const mags = (await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/tarefas/502/conclusao/magistrados`)).data || {};
+            let tipos = Array.isArray(mags.tipos) ? mags.tipos : [];
+            if (!tipos.length) {
+                const rt = await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/tarefas/502/conclusao/tipos`);
+                if (Array.isArray(rt.data)) tipos = rt.data;
+            }
             const alvo = _norm(conclusaoTipo || 'Despacho');
+            const nomeTipo = t => (t && (t.nomeBotao || t.titulo || t.descricao || t.nome)) || '';
             const tipoObj =
-                tipos.find(t => _norm(t.descricao || t.nome) === alvo) ||
-                tipos.find(t => _norm(t.descricao || t.nome).includes(alvo)) ||
-                tipos.find(t => alvo.includes(_norm(t.descricao || t.nome))) ||
-                tipos.find(t => _norm(t.descricao || t.nome) === 'despacho');
+                tipos.find(t => _norm(nomeTipo(t)) === alvo) ||
+                tipos.find(t => _norm(nomeTipo(t)).startsWith(alvo)) ||
+                tipos.find(t => _norm(nomeTipo(t)).includes(alvo)) ||
+                tipos.find(t => alvo && alvo.includes(_norm(nomeTipo(t)))) ||
+                tipos.find(t => _norm(nomeTipo(t)) === 'despacho') ||
+                tipos[0];
             if (!tipoObj) throw new Error(`Tipo de conclusão "${conclusaoTipo}" não encontrado`);
 
-            await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/tarefas/${tarefa.idTaskInstance}/variaveis`, {
+            const idMag = mags.idMagistradoSugerido || (mags.magistrados && mags.magistrados[0] && mags.magistrados[0].id) || '';
+            const form = new URLSearchParams({
+                tituloConclusao: nomeTipo(tipoObj),
+                idMagistrado: String(idMag),
+            }).toString();
+            await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/tarefas/502/conclusao`, {
                 method: 'POST',
-                body: { nome: 'pje:fluxo:conclusao:tipo', valor: tipoObj.id },
-            });
-            const rTrans = await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/tarefas/${tarefa.idTaskInstance}/transicoes`);
-            const trans = Array.isArray(rTrans.data) ? rTrans.data : [];
-            const dest = trans.find(t => _norm(t.nome || t).includes('elaborar')) || trans[0];
-            if (!dest) throw new Error('Sem transição de saída da conclusão 502');
-            await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/tarefas/${tarefa.idTaskInstance}/transitar`, {
-                method: 'POST',
-                body: { nomeTransicao: typeof dest === 'string' ? dest : dest.nome },
+                headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
+                body: form,
             });
             tarefa = await obterTarefaAtual(idProc);
         }
@@ -299,12 +316,6 @@
             if (rEx.data && rEx.data.id) existing = rEx.data;
         } catch (_) {}
 
-        const tmpl = await _obterTemplateMinuta(idProc, 'A', estrutura.id, existing ? existing.id : null);
-        const topicos = (tmpl.topicos || []).map(t => Object.assign({}, t));
-        if (!topicos.length) {
-            topicos.push({ tipo: 'TEXTO', titulo: 'Conteúdo principal', exibirTitulo: false, somenteLeitura: false, numerado: false });
-        }
-
         const modelo = await buscarModelo(cfg.modelo);
         if (!modelo) throw new Error(`Modelo "${cfg.modelo}" não encontrado`);
         const html = await obterCorpoModelo(modelo.id, idProc);
@@ -331,12 +342,20 @@
             body: metaPayload,
         })).data;
 
+        const tmpl = await _obterTemplateMinuta(idProc, 'A', estrutura.id, metaRes.id);
+        const topicos = (tmpl.topicos || []).map(t => Object.assign({}, t));
+        if (!topicos.length) {
+            topicos.push({ tipo: 'TEXTO', titulo: 'Conteúdo principal', exibirTitulo: false, somenteLeitura: false, numerado: false });
+        }
+
         const alvoT = topicos.find(t => !t.somenteLeitura) || topicos[0];
         alvoT.conteudo = html;
         alvoT.dataModificacao = new Date().toISOString();
         const putBody = { topicos };
-        if (metaRes.version !== undefined) putBody.version = metaRes.version;
-        if (metaRes.md5) putBody.md5 = metaRes.md5;
+        const ver = tmpl.version !== undefined ? tmpl.version : metaRes.version;
+        const md5 = tmpl.md5 || metaRes.md5;
+        if (ver !== undefined) putBody.version = ver;
+        if (md5) putBody.md5 = md5;
 
         await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/documentos/minuta/${metaRes.id}`, {
             method: 'PUT',
@@ -367,12 +386,6 @@
             if (rEx.data && rEx.data.id) existing = rEx.data;
         } catch (_) {}
 
-        const tmpl = await _obterTemplateMinuta(idProc, 'M', estrutura.id, existing ? existing.id : null);
-        const topicos = (tmpl.topicos || []).map(t => Object.assign({}, t));
-        if (!topicos.length) {
-            topicos.push({ tipo: 'TEXTO', titulo: 'Fundamentação', exibirTitulo: false, somenteLeitura: false, numerado: false });
-        }
-
         const modelo = await buscarModelo(cfg.modelo);
         if (!modelo) throw new Error(`Modelo "${cfg.modelo}" não encontrado`);
         const html = await obterCorpoModelo(modelo.id, idProc);
@@ -399,12 +412,20 @@
             body: metaPayload,
         })).data;
 
+        const tmpl = await _obterTemplateMinuta(idProc, 'M', estrutura.id, metaRes.id);
+        const topicos = (tmpl.topicos || []).map(t => Object.assign({}, t));
+        if (!topicos.length) {
+            topicos.push({ tipo: 'TEXTO', titulo: 'Fundamentação', exibirTitulo: false, somenteLeitura: false, numerado: false });
+        }
+
         const alvoT = topicos.find(t => !t.somenteLeitura) || topicos[0];
         alvoT.conteudo = html;
         alvoT.dataModificacao = new Date().toISOString();
         const putBody = { topicos };
-        if (metaRes.version !== undefined) putBody.version = metaRes.version;
-        if (metaRes.md5) putBody.md5 = metaRes.md5;
+        const ver = tmpl.version !== undefined ? tmpl.version : metaRes.version;
+        const md5 = tmpl.md5 || metaRes.md5;
+        if (ver !== undefined) putBody.version = ver;
+        if (md5) putBody.md5 = md5;
         await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/documentos/minuta/${metaRes.id}`, {
             method: 'PUT',
             body: putBody,
@@ -523,15 +544,19 @@
         const idOJ = await _resolverIdOJ(idProc);
 
         if (tipo === 'comentario') {
-            const visMap = { local: 'L', global: 'G', restrita: 'R', restrito: 'R', privado: 'R', privada: 'R' };
-            const tipoVis = visMap[_norm(cfg.prazo || 'local')] || 'L';
+            const visMap = {
+                local: 'LOCAL', l: 'LOCAL',
+                global: 'GLOBAL', g: 'GLOBAL',
+                restrita: 'RESTRITA', restrito: 'RESTRITA',
+                privado: 'RESTRITA', privada: 'RESTRITA', r: 'RESTRITA',
+            };
+            const tipoVis = visMap[_norm(cfg.prazo || 'local')] || 'LOCAL';
             const rCom = await pjeFetch('/pje-gigs-api/api/comentario', {
                 method: 'POST',
                 body: {
                     idProcesso: Number(idProc),
                     descricao: cfg.observacao || '',
                     tipoVisibilidade: tipoVis,
-                    idOrgaoJulgador: idOJ,
                 },
             });
             return { ok: true, tipo: 'comentario', id: rCom.data && rCom.data.id, observacao: cfg.observacao };

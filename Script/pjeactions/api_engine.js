@@ -1,0 +1,773 @@
+'use strict';
+// Script/pjeactions/api_engine.js — Motor 100% API REST para ações automatizadas do PJe (substitui DOM do +PJe)
+
+(function () {
+    const _cacheModelos = { lista: null, carregando: null };
+    const _cacheUsuariosGigs = { lista: null };
+
+    function _norm(s) {
+        return String(s || '')
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .replace(/\s+/g, ' ')
+            .trim()
+            .toLowerCase();
+    }
+
+    function _xsrf() {
+        const c = document.cookie.split(';').map(s => s.trim())
+            .find(s => s.toLowerCase().startsWith('xsrf-token='));
+        return c ? decodeURIComponent(c.split('=').slice(1).join('=')) : '';
+    }
+
+    function getIdProcesso() {
+        const m = window.location.pathname.match(/\/processo\/(\d+)/);
+        return m ? m[1] : null;
+    }
+
+    async function pjeFetch(path, opts = {}) {
+        const method = (opts.method || 'GET').toUpperCase();
+        const headers = Object.assign({
+            'Accept': 'application/json, text/plain, */*',
+            'X-Grau-Instancia': '1',
+        }, opts.headers || {});
+        const token = _xsrf();
+        if (token && !headers['X-XSRF-TOKEN']) headers['X-XSRF-TOKEN'] = token;
+
+        let url = path.startsWith('http') ? path : (window.location.origin + path);
+        if (opts.params) {
+            const qs = new URLSearchParams();
+            for (const [k, v] of Object.entries(opts.params)) {
+                if (v !== undefined && v !== null) qs.append(k, String(v));
+            }
+            const qstr = qs.toString();
+            if (qstr) url += (url.includes('?') ? '&' : '?') + qstr;
+        }
+
+        const fetchOpts = { method, credentials: 'include', headers };
+        if (opts.body !== undefined) {
+            if (!headers['Content-Type']) headers['Content-Type'] = 'application/json';
+            fetchOpts.body = typeof opts.body === 'string' ? opts.body : JSON.stringify(opts.body);
+        }
+
+        const resp = await fetch(url, fetchOpts);
+        const text = await resp.text();
+        let data = null;
+        if (text) {
+            try { data = JSON.parse(text); } catch (_) { data = text; }
+        }
+        if (!resp.ok) {
+            const msg = (data && (data.mensagem || data.message)) || text.slice(0, 240) || `HTTP ${resp.status}`;
+            throw new Error(`${method} ${path} -> HTTP ${resp.status}: ${msg}`);
+        }
+        return { status: resp.status, data };
+    }
+
+    function _sim(v) {
+        const n = _norm(v);
+        return n === 'sim' || n === 'true' || n === '1' || n === 's' || n.startsWith('sim[');
+    }
+
+    function parseComandosEspeciais(str) {
+        const out = {};
+        if (!str) return out;
+        const inner = String(str).replace(/^\[|\]$/g, '');
+        for (const part of inner.split(';')) {
+            const idx = part.indexOf(':');
+            if (idx === -1) continue;
+            const k = _norm(part.slice(0, idx));
+            const v = part.slice(idx + 1).trim();
+            if (k) out[k] = v;
+        }
+        return out;
+    }
+
+    // ── Fase do processo (conhecimento / liquidacao / execucao) ──
+    async function getFaseProcesso(idProc) {
+        try {
+            const r = await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}`);
+            const d = r.data || {};
+            const raw = _norm(d.faseProcessual || d.fase || d.labelFaseProcessual || '');
+            if (raw.includes('exec')) return 'execucao';
+            if (raw.includes('liq')) return 'liquidacao';
+            if (raw.includes('conh')) return 'conhecimento';
+            // fallback: texto da página
+            const cab = document.querySelector('pje-cabecalho-processo, pje-cabecalho');
+            const txt = _norm(cab ? cab.textContent : '');
+            if (txt.includes('execucao')) return 'execucao';
+            if (txt.includes('liquidacao')) return 'liquidacao';
+            if (txt.includes('conhecimento')) return 'conhecimento';
+        } catch (_) {}
+        return 'todas';
+    }
+
+    // ── Árvore de modelos (cache por sessão) ──────────────────────
+    function _achatarModelos(nodo, saida) {
+        if (Array.isArray(nodo)) {
+            nodo.forEach(i => _achatarModelos(i, saida));
+            return;
+        }
+        if (!nodo || typeof nodo !== 'object') return;
+        if (!nodo.nodoPasta && nodo.id && nodo.titulo) {
+            saida.push({ id: nodo.id, titulo: String(nodo.titulo), norm: _norm(nodo.titulo) });
+        }
+        (nodo.nodosFilhos || []).forEach(f => _achatarModelos(f, saida));
+    }
+
+    async function buscarModelo(nome) {
+        if (!_cacheModelos.lista) {
+            if (!_cacheModelos.carregando) {
+                _cacheModelos.carregando = pjeFetch('/pje-comum-api/api/modelosdocumentos/pastas/raiz').then(r => {
+                    const lista = [];
+                    _achatarModelos(r.data, lista);
+                    _cacheModelos.lista = lista;
+                    return lista;
+                });
+            }
+            await _cacheModelos.carregando;
+        }
+        const alvo = _norm(nome);
+        const lista = _cacheModelos.lista || [];
+        return (
+            lista.find(m => m.norm === alvo) ||
+            lista.find(m => m.norm.startsWith(alvo)) ||
+            lista.find(m => m.norm.includes(alvo)) ||
+            null
+        );
+    }
+
+    async function obterCorpoModelo(idModelo, idProc) {
+        const r = await pjeFetch(`/pje-comum-api/api/modelosdocumentos/modelos/${idModelo}/corpo`, {
+            method: 'POST',
+            params: { substituirVariaveis: 'true', idProcesso: idProc },
+            body: [],
+        });
+        return (r.data && r.data.conteudo) ? String(r.data.conteudo) : '';
+    }
+
+    async function _obterTemplateMinuta(idProc, codTipo, idEstrutura, idDocExistente) {
+        if (idDocExistente) {
+            try {
+                const ex = await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/documentos/minuta/${idDocExistente}`);
+                if (ex.data && Array.isArray(ex.data.topicos) && ex.data.topicos.length) {
+                    return ex.data;
+                }
+            } catch (_) {}
+        }
+        const r = await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/documentos/minuta/${codTipo}/template`, {
+            method: 'POST',
+            params: { idEstruturaDocumento: idEstrutura },
+        });
+        return r.data || {};
+    }
+
+    // ── Sigilo e Visibilidade em lote ─────────────────────────────
+    async function aplicarSigilo(idProc, idsDocs) {
+        const ids = idsDocs.map(Number).filter(Boolean);
+        if (!ids.length) return;
+        await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/documentos/0/sigilo`, {
+            method: 'POST',
+            body: ids,
+        });
+    }
+
+    async function removerSigilo(idProc, idsDocs) {
+        const ids = idsDocs.map(Number).filter(Boolean);
+        if (!ids.length) return;
+        await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/documentos/0/sigilo`, {
+            method: 'PATCH',
+            body: ids,
+        });
+    }
+
+    async function atribuirVisibilidadePolo(idProc, idsDocs, polo = 'ATIVO') {
+        const partes = (await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/partes`)).data || {};
+        const lista = partes[String(polo).toUpperCase()] || [];
+        const pessoas = new Set();
+        for (const p of lista) {
+            if (p.idPessoa || p.id) pessoas.add(Number(p.idPessoa || p.id));
+            for (const rep of (p.representantes || [])) {
+                if (rep.idPessoa || rep.id) pessoas.add(Number(rep.idPessoa || rep.id));
+            }
+        }
+        if (!pessoas.size) return;
+        const payload = [];
+        for (const idDoc of idsDocs.map(Number).filter(Boolean)) {
+            for (const idPessoa of pessoas) {
+                payload.push({ terceiro: false, visibilidade: true, idPessoa, idDocumento: idDoc });
+            }
+        }
+        await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/documentos/0/sigilo/0/visibilidadesigilo`, {
+            method: 'POST',
+            params: { apenasPessoaComParteENaoParte: 'true', armazenarHistorico: 'true' },
+            body: payload,
+        });
+    }
+
+    // ── Transição de Tarefa / CLS-API ─────────────────────────────
+    async function obterTarefaAtual(idProc) {
+        const r = await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/tarefas`, { params: { maisRecente: 'true' } });
+        const arr = Array.isArray(r.data) ? r.data : [];
+        return arr[0] || null;
+    }
+
+    async function transitarParaDestino(idProc, destinoTexto) {
+        const tarefa = await obterTarefaAtual(idProc);
+        if (!tarefa) throw new Error('Tarefa atual não encontrada');
+        const idTask = tarefa.idTaskInstance;
+        const rTrans = await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/tarefas/${idTask}/transicoes`);
+        const trans = Array.isArray(rTrans.data) ? rTrans.data : [];
+        const alvo = _norm(destinoTexto.replace(/\[.*?\]/g, ''));
+        const match =
+            trans.find(t => _norm(t.nome || t) === alvo) ||
+            trans.find(t => _norm(t.nome || t).includes(alvo)) ||
+            trans.find(t => alvo.includes(_norm(t.nome || t)));
+        if (!match) {
+            throw new Error(`Transição "${destinoTexto}" não disponível a partir de "${tarefa.nomeTarefa}"`);
+        }
+        const nomeTrans = typeof match === 'string' ? match : match.nome;
+        await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/tarefas/${idTask}/transitar`, {
+            method: 'POST',
+            body: { nomeTransicao: nomeTrans },
+        });
+        return { de: tarefa.nomeTarefa, para: nomeTrans };
+    }
+
+    async function _clsParaMinutar(idProc, conclusaoTipo) {
+        let tarefa = await obterTarefaAtual(idProc);
+        if (!tarefa) throw new Error('Tarefa atual não encontrada');
+        const nomeAtual = _norm(tarefa.nomeTarefa);
+        const jaElaborar = nomeAtual.includes('elaborar despacho') || nomeAtual.includes('elaborar decisao') || nomeAtual.includes('elaborar sentenca');
+
+        if (!jaElaborar) {
+            if (Number(tarefa.idTarefa) !== 502) {
+                await transitarParaDestino(idProc, 'Conclusão ao magistrado');
+                tarefa = await obterTarefaAtual(idProc);
+            }
+            const rTipos = await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/tiposconclusao`);
+            const tipos = Array.isArray(rTipos.data) ? rTipos.data : [];
+            const alvo = _norm(conclusaoTipo || 'Despacho');
+            const tipoObj =
+                tipos.find(t => _norm(t.descricao || t.nome) === alvo) ||
+                tipos.find(t => _norm(t.descricao || t.nome).includes(alvo)) ||
+                tipos.find(t => alvo.includes(_norm(t.descricao || t.nome))) ||
+                tipos.find(t => _norm(t.descricao || t.nome) === 'despacho');
+            if (!tipoObj) throw new Error(`Tipo de conclusão "${conclusaoTipo}" não encontrado`);
+
+            await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/tarefas/${tarefa.idTaskInstance}/variaveis`, {
+                method: 'POST',
+                body: { nome: 'pje:fluxo:conclusao:tipo', valor: tipoObj.id },
+            });
+            const rTrans = await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/tarefas/${tarefa.idTaskInstance}/transicoes`);
+            const trans = Array.isArray(rTrans.data) ? rTrans.data : [];
+            const dest = trans.find(t => _norm(t.nome || t).includes('elaborar')) || trans[0];
+            if (!dest) throw new Error('Sem transição de saída da conclusão 502');
+            await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/tarefas/${tarefa.idTaskInstance}/transitar`, {
+                method: 'POST',
+                body: { nomeTransicao: typeof dest === 'string' ? dest : dest.nome },
+            });
+            tarefa = await obterTarefaAtual(idProc);
+        }
+
+        await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/tarefas/${tarefa.idTarefa}/`, {
+            method: 'PUT',
+            body: { idProcesso: Number(idProc) },
+        });
+        return tarefa;
+    }
+
+    // ── 1. ANEXAR (API) ───────────────────────────────────────────
+    async function executarAnexar(cfg, idProc) {
+        if (_norm(cfg.modelo) === 'pdf') {
+            window.open(`/pjekz/processo/${idProc}/detalhe`, '_blank');
+            return { ok: true, aviso: 'Modelo PDF: abra Anexar para selecionar o arquivo PDF local.' };
+        }
+        const params = (await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/documentos/minuta/A/parametros`)).data;
+        const estruturas = params.estruturasDocumento || [];
+        const estrutura = estruturas.find(e => e.padraoFuncionalidade) || estruturas[0];
+        const tiposRec = params.tiposDocumentoProcessoRecurso || [];
+        const tipoAlvo = _norm(cfg.tipo || 'Certidão');
+        const tipoEntry =
+            tiposRec.find(x => _norm(x.tipo && x.tipo.nomeTipoProcessoDocumento) === tipoAlvo) ||
+            tiposRec.find(x => _norm(x.tipo && x.tipo.nomeTipoProcessoDocumento).includes(tipoAlvo)) ||
+            tiposRec[0];
+        const tipoObj = tipoEntry.tipo;
+
+        let existing = null;
+        try {
+            const rEx = await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/documentos/minuta/A/metadados`);
+            if (rEx.data && rEx.data.id) existing = rEx.data;
+        } catch (_) {}
+
+        const tmpl = await _obterTemplateMinuta(idProc, 'A', estrutura.id, existing ? existing.id : null);
+        const topicos = (tmpl.topicos || []).map(t => Object.assign({}, t));
+        if (!topicos.length) {
+            topicos.push({ tipo: 'TEXTO', titulo: 'Conteúdo principal', exibirTitulo: false, somenteLeitura: false, numerado: false });
+        }
+
+        const modelo = await buscarModelo(cfg.modelo);
+        if (!modelo) throw new Error(`Modelo "${cfg.modelo}" não encontrado`);
+        const html = await obterCorpoModelo(modelo.id, idProc);
+
+        const sigiloOn = _sim(cfg.sigilo);
+        const metaPayload = {
+            responder: true,
+            estruturaDocumento: estrutura,
+            numComentariosNaoLidos: 0,
+            tipoArquivo: 'HTML',
+            tipo: tipoObj.nomeTipoProcessoDocumento,
+            anexos: [],
+            titulo: (cfg.descricao || tipoObj.nomeTipoProcessoDocumento || 'Certidão').trim(),
+            idTipo: Number(tipoObj.id),
+            sigiloso: sigiloOn,
+        };
+        if (existing) {
+            for (const k of ['id', 'version', 'idBin', 'md5', 'idProcesso']) {
+                if (existing[k] !== undefined && existing[k] !== null) metaPayload[k] = existing[k];
+            }
+        }
+        const metaRes = (await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/documentos/minuta/A/metadados`, {
+            method: 'POST',
+            body: metaPayload,
+        })).data;
+
+        const alvoT = topicos.find(t => !t.somenteLeitura) || topicos[0];
+        alvoT.conteudo = html;
+        alvoT.dataModificacao = new Date().toISOString();
+        const putBody = { topicos };
+        if (metaRes.version !== undefined) putBody.version = metaRes.version;
+        if (metaRes.md5) putBody.md5 = metaRes.md5;
+
+        await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/documentos/minuta/${metaRes.id}`, {
+            method: 'PUT',
+            body: putBody,
+        });
+
+        if (sigiloOn && _norm(cfg.sigilo).includes('polo ativo')) {
+            await aplicarSigilo(idProc, [metaRes.id]);
+            await atribuirVisibilidadePolo(idProc, [metaRes.id], 'ATIVO');
+        }
+
+        return { ok: true, idDoc: metaRes.id, modelo: modelo.titulo, assinarPendente: _sim(cfg.assinar) };
+    }
+
+    // ── 2. DESPACHO / DECISÃO (API) ───────────────────────────────
+    async function executarDespacho(cfg, idProc) {
+        const cmd = parseComandosEspeciais(cfg.comandosEspeciais);
+        const tarefa = await _clsParaMinutar(idProc, cfg.tipo || 'Despacho');
+
+        const params = (await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/documentos/minuta/M/parametros`)).data;
+        const estruturas = params.estruturasDocumento || [];
+        const estrutura = estruturas.find(e => e.padraoFuncionalidade) || estruturas[0];
+        const tipoObj = (params.tiposDocumentoProcessoRecurso && params.tiposDocumentoProcessoRecurso[0] && params.tiposDocumentoProcessoRecurso[0].tipo) || { id: 63, nomeTipoProcessoDocumento: 'Despacho' };
+
+        let existing = null;
+        try {
+            const rEx = await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/documentos/minuta/M/metadados`);
+            if (rEx.data && rEx.data.id) existing = rEx.data;
+        } catch (_) {}
+
+        const tmpl = await _obterTemplateMinuta(idProc, 'M', estrutura.id, existing ? existing.id : null);
+        const topicos = (tmpl.topicos || []).map(t => Object.assign({}, t));
+        if (!topicos.length) {
+            topicos.push({ tipo: 'TEXTO', titulo: 'Fundamentação', exibirTitulo: false, somenteLeitura: false, numerado: false });
+        }
+
+        const modelo = await buscarModelo(cfg.modelo);
+        if (!modelo) throw new Error(`Modelo "${cfg.modelo}" não encontrado`);
+        const html = await obterCorpoModelo(modelo.id, idProc);
+
+        const sigiloOn = _sim(cfg.sigilo);
+        const metaPayload = {
+            responder: true,
+            estruturaDocumento: estrutura,
+            numComentariosNaoLidos: 0,
+            tipoArquivo: 'HTML',
+            tipo: tipoObj.nomeTipoProcessoDocumento,
+            anexos: [],
+            idTipo: Number(tipoObj.id),
+            titulo: (cfg.descricao || tipoObj.nomeTipoProcessoDocumento || 'Despacho').trim(),
+            sigiloso: sigiloOn,
+        };
+        if (existing) {
+            for (const k of ['id', 'version', 'idBin', 'md5', 'idProcesso']) {
+                if (existing[k] !== undefined && existing[k] !== null) metaPayload[k] = existing[k];
+            }
+        }
+        const metaRes = (await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/documentos/minuta/M/metadados`, {
+            method: 'POST',
+            body: metaPayload,
+        })).data;
+
+        const alvoT = topicos.find(t => !t.somenteLeitura) || topicos[0];
+        alvoT.conteudo = html;
+        alvoT.dataModificacao = new Date().toISOString();
+        const putBody = { topicos };
+        if (metaRes.version !== undefined) putBody.version = metaRes.version;
+        if (metaRes.md5) putBody.md5 = metaRes.md5;
+        await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/documentos/minuta/${metaRes.id}`, {
+            method: 'PUT',
+            body: putBody,
+        });
+
+        // Intimações / Prazos / PEC
+        try {
+            const intData = (await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/documentos/${metaRes.id}/intimacoes/`)).data;
+            if (intData && Array.isArray(intData.intimacoes)) {
+                intData.enviarPEC = _sim(cmd.enviarpec);
+                const intimarOn = cmd.intimar === undefined ? true : _sim(cmd.intimar);
+                const prazoNum = cmd.prazo && /^\d+$/.test(cmd.prazo.trim()) ? Number(cmd.prazo.trim()) : null;
+                const destNorm = _norm(cmd.destinatario || '');
+
+                for (const item of intData.intimacoes) {
+                    if (!intimarOn) {
+                        item.marcado = false;
+                    } else if (destNorm) {
+                        if (destNorm === 'todos') {
+                            item.marcado = Boolean(item.parte);
+                        } else {
+                            const querAtivo = destNorm.includes('ativo');
+                            const querPassivo = destNorm.includes('passivo');
+                            const querPerito = destNorm.includes('perito');
+                            item.marcado =
+                                (querAtivo && item.idTipoDestinatario === 1) ||
+                                (querPassivo && item.idTipoDestinatario === 2) ||
+                                (querPerito && item.idTipoDestinatario === 7);
+                        }
+                    }
+                    if (prazoNum !== null && item.marcado) item.prazo = prazoNum;
+                }
+                await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/documentos/${metaRes.id}/intimacoes/`, {
+                    method: 'POST',
+                    body: intData,
+                });
+            }
+        } catch (e) {
+            console.warn('[PjeActions][Despacho] Falha ao gravar intimações:', e.message);
+        }
+
+        // Movimentos (ex.: "272", "(196),(595)", "(219),(7637),POLO ATIVO")
+        let movsLancados = [];
+        if (cmd.movimento && _norm(cmd.movimento) !== 'nenhum') {
+            const cods = (cmd.movimento.match(/\d+/g) || []).map(Number).filter(Boolean);
+            if (cods.length) {
+                const defs = (await pjeFetch('/pje-comum-api/api/definicaomovimentos', {
+                    method: 'POST',
+                    params: { agrupamento: 'false' },
+                    body: cods,
+                })).data || [];
+                const movs = cods.map(c => {
+                    const found = defs.find(d => String(d.codigo) === String(c) || Number(d.id) === c);
+                    return { id: found ? Number(found.id) : c };
+                });
+                const rMov = await pjeFetch(`/pje-comum-api/api/lancadormovimentos/${idProc}`, {
+                    method: 'POST',
+                    body: { idProcessoDocumento: Number(metaRes.id), assinar: true, movimentos: movs },
+                });
+                movsLancados = Array.isArray(rMov.data) ? rMov.data.map(m => m.codEvento) : cods;
+            }
+        }
+
+        return {
+            ok: true,
+            idDoc: metaRes.id,
+            tarefa: tarefa.nomeTarefa,
+            modelo: modelo.titulo,
+            movimentos: movsLancados,
+            assinarPendente: _sim(cfg.assinar),
+        };
+    }
+
+    // ── 3. AUTOGIGS (PRAZO / COMENTÁRIO / LEMBRETE) ───────────────
+    async function _calcularDataPrazoGigs(prazoStr) {
+        const s = String(prazoStr || '').trim();
+        if (!s || s === '-1') return null;
+        if (/^\d{2}\/\d{2}\/\d{4}$/.test(s)) {
+            const [d, m, y] = s.split('/');
+            return `${y}-${m}-${d}`;
+        }
+        if (/^\d+$/.test(s)) {
+            try {
+                const r = await pjeFetch(`/pje-gigs-api/api/atividade/retorna-prazo/${s}`);
+                if (typeof r.data === 'string' && r.data) return r.data.slice(0, 10);
+                if (r.data && r.data.dataPrazo) return String(r.data.dataPrazo).slice(0, 10);
+            } catch (_) {}
+            const dt = new Date();
+            dt.setDate(dt.getDate() + Number(s));
+            return dt.toISOString().slice(0, 10);
+        }
+        return null;
+    }
+
+    async function executarGigs(cfg, idProc) {
+        const tipo = _norm(cfg.tipo);
+        if (tipo === 'comentario') {
+            await pjeFetch('/pje-gigs-api/api/comentario', {
+                method: 'POST',
+                body: {
+                    idProcesso: Number(idProc),
+                    descricao: cfg.observacao || '',
+                },
+            });
+            return { ok: true, tipo: 'comentario', observacao: cfg.observacao };
+        }
+        if (tipo === 'lembrete') {
+            // Lembretes ainda usam dialog do PJe se não houver endpoint; tenta API e fallback UI
+            const btnPostit = document.querySelector('pje-icone-post-it button, button[aria-label*="Lembrete" i]');
+            if (btnPostit) btnPostit.click();
+            return { ok: true, tipo: 'lembrete', aviso: 'Dialog de lembrete aberto (título: ' + (cfg.tipo_atividade || cfg.nm_botao) + ')' };
+        }
+
+        // Atividade GIGS (prazo / preparo)
+        const dataPrazo = await _calcularDataPrazoGigs(cfg.prazo);
+        const tiposAtiv = (await pjeFetch('/pje-gigs-api/api/tipoatividade')).data || [];
+        const alvoTipo = _norm(cfg.tipo_atividade || 'Prazo');
+        const tipoAtivObj =
+            tiposAtiv.find(t => _norm(t.descricao || t.nome) === alvoTipo) ||
+            tiposAtiv.find(t => _norm(t.descricao || t.nome).includes(alvoTipo)) ||
+            tiposAtiv[0];
+
+        let idResponsavel = null;
+        if (cfg.responsavel && cfg.responsavel.trim()) {
+            try {
+                if (!_cacheUsuariosGigs.lista) {
+                    const ru = await pjeFetch('/pje-gigs-api/api/usuario');
+                    _cacheUsuariosGigs.lista = Array.isArray(ru.data) ? ru.data : [];
+                }
+                const respAlvo = _norm(cfg.responsavel);
+                const u = _cacheUsuariosGigs.lista.find(x => _norm(x.nome || x.nomeUsuario || '').includes(respAlvo));
+                if (u) idResponsavel = u.id || u.idUsuario;
+            } catch (_) {}
+        }
+
+        const payload = {
+            idProcesso: Number(idProc),
+            idTipoAtividade: tipoAtivObj ? Number(tipoAtivObj.id) : 1,
+            descricao: cfg.observacao || '',
+            dataPrazo: dataPrazo,
+            statusAtividade: 'P',
+        };
+        if (idResponsavel) payload.idUsuarioResponsavel = Number(idResponsavel);
+
+        await pjeFetch('/pje-gigs-api/api/atividade', {
+            method: 'POST',
+            body: payload,
+        });
+        return { ok: true, tipo: 'atividade', prazo: dataPrazo, observacao: cfg.observacao };
+    }
+
+    // ── 4. MOVIMENTO (API) ────────────────────────────────────────
+    async function executarMovimento(cfg, idProc) {
+        const res = await transitarParaDestino(idProc, cfg.destino || cfg.nm_botao);
+        return Object.assign({ ok: true }, res);
+    }
+
+    // ── 5. COMUNICAÇÃO / PEC (API ou abrir minutas) ───────────────
+    async function executarComunicacao(cfg, idProc) {
+        const cmd = parseComandosEspeciais(cfg.comandosEspeciais);
+        const polo = _sim(cmd.ativo) && !_sim(cmd.passivo) ? 'A' : (_sim(cmd.terceiros) ? 'T' : 'P');
+
+        // Se configurado salvar='nao', abre a aba de minutas já pronta se preferir conferência,
+        // mas ainda assim podemos criar/atualizar via API quando houver modelo.
+        const modelo = await buscarModelo(cfg.modelo);
+        if (!modelo) throw new Error(`Modelo PEC "${cfg.modelo}" não encontrado`);
+
+        const [procRes, teRes, destRes] = await Promise.all([
+            pjeFetch(`/pje-comum-api/api/processos/id/${idProc}`),
+            pjeFetch('/pje-comum-api/api/tiposexpediente/', { params: { apenasUsuarioAssina: 'true', atoAgrupado: 'true' } }),
+            pjeFetch(`/pje-comum-api/api/comunicacoesprocessuais/${idProc}/destinatarios`, { params: { pagina: 1, tamanhoPagina: 20, polos: polo } }),
+        ]);
+
+        const teAlvo = _norm(cfg.tipo || 'Intimação');
+        const teObj = (teRes.data || []).find(t => _norm(t.descricao) === teAlvo || _norm(t.descricao).includes(teAlvo));
+        if (!teObj) throw new Error(`Tipo expediente "${cfg.tipo}" não encontrado`);
+
+        const docsTe = (await pjeFetch(`/pje-comum-api/api/expedientesdocumento/${teObj.codigo}`)).data || [];
+        const subAlvo = _norm(cfg.subtipo || cfg.tipo);
+        const docEntry = docsTe.find(d => _norm((d.tipoDocumentoProcesso || d).nomeTipoProcessoDocumento).includes(subAlvo)) || docsTe[0];
+        const tipoDocObj = (docEntry && (docEntry.tipoDocumentoProcesso || docEntry.tipoDocumento)) || docEntry;
+
+        const chavePolo = { A: 'ATIVO', P: 'PASSIVO', T: 'TERCEIROS' }[polo] || 'PASSIVO';
+        const destLista = (destRes.data && destRes.data[chavePolo] && destRes.data[chavePolo].resultado) || [];
+        if (!destLista.length) throw new Error(`Sem destinatário no polo ${chavePolo}`);
+        const dest = destLista[0];
+
+        const idTipoDest = (dest.tipoDestinatario && dest.tipoDestinatario.id) || (polo === 'P' ? 2 : 1);
+        const idPessoa = dest.idPessoa;
+        const meios = (await pjeFetch(`/pje-comum-api/api/expedientesmeioexpedicao/${idTipoDest}/${teObj.codigo}`, {
+            params: { idPessoaDestinatario: idPessoa, pessoaHabilitadaMeioExpedicao: String(Boolean(dest.domicilioEletronico)), idProcesso: idProc },
+        })).data || [];
+        if (!meios.length) throw new Error('Nenhum meio de expedição disponível');
+        const meioObj = meios[0];
+        const materias = (await pjeFetch(`/pje-comum-api/api/expedientesmateria/${meioObj.id}`, { params: { idTarefa: 0 } })).data || [];
+        const materiaObj = materias[0];
+
+        const html = await obterCorpoModelo(modelo.id, idProc);
+        const paramP = (await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/documentos/minuta/P/parametros`)).data || {};
+        const estP = (paramP.estruturasDocumento || []).find(e => e.padraoFuncionalidade) || (paramP.estruturasDocumento || [])[0] || { id: 70 };
+        const tmplP = await _obterTemplateMinuta(idProc, 'P', estP.id, null);
+        const topicosP = (tmplP.topicos || []).map(t => Object.assign({}, t));
+        const alvoTp = topicosP.find(t => !t.somenteLeitura) || topicosP[0];
+        if (alvoTp) {
+            alvoTp.conteudo = html;
+            alvoTp.dataModificacao = new Date().toISOString();
+        }
+
+        const resumo = dest.parteProcessualResumo || {};
+        const exp = {
+            processo: { id: Number(idProc), valorDaCausa: (procRes.data && procRes.data.valorDaCausa) || 0.01 },
+            enviadoParaCentralPje2: false,
+            tipoDocumento: tipoDocObj,
+            temporario: true,
+            origemExpediente: 'PEC_MENU',
+            expedienteMateria: materiaObj,
+            urgencia: false,
+            papelAssinatura: { identificador: 'USUARIO' },
+            impresso: false,
+            expedienteParteProcessual: {
+                idDestinatarioExpedienteDomicilioEletronico: 0,
+                idDestinatarioExpedienteCorreiosEcarta: 0,
+                codigoTipoPrazo: 'D',
+                fechado: false,
+                nomeParte: dest.nome || '',
+                prazoLegal: Number(cfg.prazo || 5),
+                prazoExpedienteAutomatico: Number(dest.prazoExpedienteAutomatico || 1),
+                pessoaParte: Object.assign({ id: idPessoa }, dest.documento ? { documentoIdentificacaoPrincipal: dest.documento } : {}),
+                idParteProcessual: resumo.idProcessoParte || dest.id,
+            },
+            documentoMinuta: Object.assign({ topicos: topicosP }, tmplP.conteudoCabecalho ? { conteudoCabecalho: tmplP.conteudoCabecalho } : {}),
+            anexosPdf: [],
+        };
+
+        await pjeFetch('/pje-comum-api/api/comunicacoesprocessuais', {
+            method: 'POST',
+            body: { expedientes: [exp] },
+        });
+        return { ok: true, destinatario: dest.nome, modelo: modelo.titulo };
+    }
+
+    // ── 6. VARIADOS (API / Utilitários) ───────────────────────────
+    async function executarVariados(nome, idProc) {
+        const n = _norm(nome);
+        if (n.includes('atualizar timeline')) {
+            const btn = document.querySelector('button[aria-label*="Atualizar" i], button[mattooltip*="Atualizar" i]');
+            if (btn) btn.click();
+            return { ok: true, acao: 'Atualizar Timeline' };
+        }
+        if (n.includes('atualizar pagina')) {
+            setTimeout(() => window.location.reload(), 300);
+            return { ok: true, acao: 'Atualizar Página' };
+        }
+        if (n.includes('fechar pagina')) {
+            setTimeout(() => window.close(), 300);
+            return { ok: true, acao: 'Fechar Página' };
+        }
+        if (n.includes('incluir bndt')) {
+            const adimp = (await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/debitostrabalhistas/adimplentes`, { params: { polo: 'PASSIVO' } })).data || [];
+            if (!adimp.length) return { ok: true, aviso: 'Nenhuma parte adimplente no polo passivo.' };
+            for (const p of adimp) {
+                const idP = p.id || p.idParte;
+                if (idP) {
+                    await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/partes/${idP}/debitostrabalhistas`, {
+                        method: 'POST',
+                        body: { idSituacao: 1 },
+                    });
+                }
+            }
+            return { ok: true, incluidas: adimp.length };
+        }
+        if (n.includes('aplicar sigilo')) {
+            const tl = (await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/timeline`, { params: { buscarDocumentos: 'true', buscarMovimentos: 'false' } })).data || [];
+            const doc = tl[0];
+            if (!doc || !doc.id) throw new Error('Nenhum documento na timeline');
+            await aplicarSigilo(idProc, [doc.id]);
+            await atribuirVisibilidadePolo(idProc, [doc.id], 'ATIVO');
+            return { ok: true, idDoc: doc.id };
+        }
+        return { ok: true, aviso: `Variado "${nome}" ainda não migrado.` };
+    }
+
+    // ── Orquestrador de Vínculos (Pipeline automático) ────────────
+    function _acharAcaoNoCatalogo(fullCfg, tipoVinculo, nomeBotao) {
+        const t = _norm(tipoVinculo);
+        const alvo = _norm(nomeBotao);
+        const mapa = {
+            anexar: ['anexar', fullCfg.aaAnexar],
+            autogigs: ['autogigs', fullCfg.aaAutogigs],
+            despacho: ['despacho', fullCfg.aaDespacho],
+            comunicacao: ['comunicacao', fullCfg.aaComunicacao],
+            movimento: ['movimento', fullCfg.aaMovimento],
+        };
+        if (t.includes('variado') || t.includes('atualizar pagina') || t.includes('fechar pagina')) {
+            return { categoria: 'variados', cfg: { nm_botao: nomeBotao } };
+        }
+        const entry = mapa[t];
+        if (!entry) return null;
+        const [cat, lista] = entry;
+        const found = (lista || []).find(item => _norm(item.nm_botao) === alvo);
+        return found ? { categoria: cat, cfg: found } : null;
+    }
+
+    async function executarAcao(categoria, cfg, idProc) {
+        if (categoria === 'anexar') return executarAnexar(cfg, idProc);
+        if (categoria === 'despacho') return executarDespacho(cfg, idProc);
+        if (categoria === 'autogigs') return executarGigs(cfg, idProc);
+        if (categoria === 'comunicacao') return executarComunicacao(cfg, idProc);
+        if (categoria === 'movimento') return executarMovimento(cfg, idProc);
+        if (categoria === 'variados') return executarVariados(cfg.id || cfg.nm_botao, idProc);
+        throw new Error(`Categoria desconhecida: ${categoria}`);
+    }
+
+    async function executarComVinculos(categoria, cfg, fullCfg, onStep) {
+        const idProc = getIdProcesso();
+        if (!idProc) throw new Error('Abra um processo (/detalhe) para executar ações.');
+
+        // Monta fila: ação principal + vínculos (sem loops)
+        const fila = [{ categoria, cfg }];
+        const visitados = new Set([`${categoria}|${_norm(cfg.nm_botao)}`]);
+        let cursor = 0;
+        while (cursor < fila.length && fila.length < 10) {
+            const atual = fila[cursor++];
+            const vincStr = atual.cfg && atual.cfg.vinculo;
+            if (!vincStr || _norm(vincStr) === 'nenhum') continue;
+            for (const parte of String(vincStr).split(',')) {
+                const p = parte.trim();
+                if (!p || _norm(p) === 'nenhum') continue;
+                const [tipoV, nomeV] = p.split('|').map(x => (x || '').trim());
+                if (!tipoV || !nomeV) continue;
+                const found = _acharAcaoNoCatalogo(fullCfg, tipoV, nomeV);
+                if (!found) continue;
+                const key = `${found.categoria}|${_norm(found.cfg.nm_botao)}`;
+                if (visitados.has(key)) continue;
+                visitados.add(key);
+                fila.push(found);
+            }
+        }
+
+        const resultados = [];
+        for (let i = 0; i < fila.length; i++) {
+            const passo = fila[i];
+            const t0 = performance.now();
+            if (onStep) onStep({ fase: 'inicio', idx: i + 1, total: fila.length, passo });
+            const res = await executarAcao(passo.categoria, passo.cfg, idProc);
+            const ms = Math.round(performance.now() - t0);
+            resultados.push({ passo, res, ms });
+            if (onStep) onStep({ fase: 'ok', idx: i + 1, total: fila.length, passo, res, ms });
+        }
+        return resultados;
+    }
+
+    window.PjeActionsApi = {
+        getIdProcesso,
+        getFaseProcesso,
+        pjeFetch,
+        buscarModelo,
+        obterCorpoModelo,
+        aplicarSigilo,
+        removerSigilo,
+        atribuirVisibilidadePolo,
+        executarAcao,
+        executarComVinculos,
+        parseComandosEspeciais,
+    };
+})();

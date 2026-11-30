@@ -475,7 +475,7 @@
             body: putBody,
         });
 
-        // Intimações / Prazos / PEC
+        // Intimações / Prazos / PEC / Perito / Domicílio Eletrônico
         try {
             const intData = (await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/documentos/${metaRes.id}/intimacoes/`)).data;
             if (intData && Array.isArray(intData.intimacoes)) {
@@ -483,23 +483,57 @@
                 const intimarOn = cmd.intimar === undefined ? true : _sim(cmd.intimar);
                 const prazoNum = cmd.prazo && /^\d+$/.test(cmd.prazo.trim()) ? Number(cmd.prazo.trim()) : null;
                 const destNorm = _norm(cmd.destinatario || '');
+                const querPeritoFlag = _sim(cmd.perito) || destNorm.includes('perito');
+                const querDomicilioFlag = _sim(cmd.domicilio);
+
+                const _ehPerito = it => {
+                    if (!it || typeof it !== 'object') return false;
+                    if (Number(it.idTipoDestinatario) === 7) return true;
+                    const td = _norm(it.tipoDestinatario || it.descricaoTipoDestinatario || '');
+                    if (td.includes('perito')) return true;
+                    return it.parte === false && !Number(it.idTipoDestinatario);
+                };
+                const _ehDomicilio = it => {
+                    if (!it || typeof it !== 'object') return false;
+                    if (it.domicilioEletronico === true || it.ehDomicilioEletronico === true) return true;
+                    const meio = _norm(
+                        (typeof it.meioExpedicao === 'object' && it.meioExpedicao
+                            ? (it.meioExpedicao.descricao || it.meioExpedicao.sigla)
+                            : it.meioExpedicao)
+                        || it.descricaoMeioExpedicao
+                        || it.tipoExpedicao
+                        || ''
+                    );
+                    if (meio === 't' || meio === 'domicilio' || meio.includes('domicilio') || meio.includes('domic.')) return true;
+                    const td = _norm(it.tipoDestinatario || it.descricaoTipoDestinatario || '');
+                    return td.includes('domicilio');
+                };
 
                 for (const item of intData.intimacoes) {
+                    const ehPerito = _ehPerito(item);
+                    const ehDomicilio = _ehDomicilio(item);
+
                     if (!intimarOn) {
                         item.marcado = false;
+                    } else if (ehPerito) {
+                        item.marcado = querPeritoFlag;
                     } else if (destNorm) {
                         if (destNorm === 'todos') {
                             item.marcado = Boolean(item.parte);
                         } else {
                             const querAtivo = destNorm.includes('ativo');
                             const querPassivo = destNorm.includes('passivo');
-                            const querPerito = destNorm.includes('perito');
                             item.marcado =
-                                (querAtivo && item.idTipoDestinatario === 1) ||
-                                (querPassivo && item.idTipoDestinatario === 2) ||
-                                (querPerito && item.idTipoDestinatario === 7);
+                                (querAtivo && Number(item.idTipoDestinatario) === 1) ||
+                                (querPassivo && Number(item.idTipoDestinatario) === 2);
                         }
                     }
+
+                    // Domicílio Eletrônico: desmarca por padrão (domicilio:não), mantém/permite se domicilio:sim
+                    if (intimarOn && ehDomicilio && !querDomicilioFlag) {
+                        item.marcado = false;
+                    }
+
                     if (prazoNum !== null && item.marcado) item.prazo = prazoNum;
                 }
                 await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/documentos/${metaRes.id}/intimacoes/`, {

@@ -107,7 +107,7 @@
                     cor: '#0080ff',
                     vinculo: 'Nenhum',
                     visibilidade: 'sim',
-                    comandosEspeciais: '[intimar:sim;prazo:5;destinatario:Todos;enviarpec:não;movimento:nenhum;]',
+                    comandosEspeciais: '[intimar:sim;prazo:5;destinatario:Todos;perito:não;domicilio:não;enviarpec:não;movimento:nenhum;]',
                 };
             case 'aaAutogigs':
                 return {
@@ -590,6 +590,8 @@
                     { value: 'Polo Passivo', label: 'Polo Passivo' },
                     { value: 'Polo Ativo + Polo Passivo', label: 'Polo Ativo + Polo Passivo' },
                 ]);
+                const cPerito = _mkSelect(cmdMap.perito || 'não', [{ value: 'não', label: 'Não (padrão)' }, { value: 'sim', label: 'Sim' }]);
+                const cDomicilio = _mkSelect(cmdMap.domicilio || 'não', [{ value: 'não', label: 'Não (padrão)' }, { value: 'sim', label: 'Sim' }]);
                 const cPec = _mkSelect(cmdMap.enviarpec || 'não', [{ value: 'não', label: 'Não' }, { value: 'sim', label: 'Sim' }]);
                 const cMov = _mkInput(cmdMap.movimento || 'nenhum', {
                     placeholder: 'Ex.: nenhum, 272, 276, 466, (219),(7637),POLO ATIVO',
@@ -599,18 +601,20 @@
                 const cRaw = _mkInput(item.comandosEspeciais || '');
 
                 function syncDespCmd() {
-                    cRaw.value = `[intimar:${cIntimar.value};prazo:${cPrazo.value.trim()};destinatario:${cDest.value};enviarpec:${cPec.value};movimento:${cMov.value.trim() || 'nenhum'};]`;
+                    cRaw.value = `[intimar:${cIntimar.value};prazo:${cPrazo.value.trim()};destinatario:${cDest.value};perito:${cPerito.value};domicilio:${cDomicilio.value};enviarpec:${cPec.value};movimento:${cMov.value.trim() || 'nenhum'};]`;
                 }
-                [cIntimar, cPrazo, cDest, cPec, cMov].forEach(el => el.addEventListener('input', syncDespCmd));
-                [cIntimar, cDest, cPec].forEach(el => el.addEventListener('change', syncDespCmd));
+                [cIntimar, cPrazo, cDest, cPerito, cDomicilio, cPec, cMov].forEach(el => el.addEventListener('input', syncDespCmd));
+                [cIntimar, cDest, cPerito, cDomicilio, cPec].forEach(el => el.addEventListener('change', syncDespCmd));
 
                 boxCmd.append(
                     hCmd,
                     _mkField('Intimar?', cIntimar),
                     _mkField('Prazo (dias)', cPrazo),
                     _mkField('Destinatário', cDest),
+                    _mkField('Selecionar Perito?', cPerito),
+                    _mkField('Selecionar Domicílio Eletrônico?', cDomicilio),
                     _mkField('Enviar para PEC?', cPec),
-                    _mkField('Movimento(s)', cMov),
+                    _mkField('Movimento(s)', cMov, true),
                     _mkField('String comandosEspeciais (editável)', cRaw, true)
                 );
                 grid.appendChild(boxCmd);

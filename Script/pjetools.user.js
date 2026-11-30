@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PJe Tools Pro
 // @namespace    http://tampermonkey.net/
-// @version      2.6.101
+// @version      2.6.102
 // @description  Suite de ferramentas para PJe
 // @author       Silas
 // @updateURL    https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/pjetools.user.js
@@ -27,6 +27,7 @@
 //    modules/atalhos/atalhos.js
 //    modules/sisbajud/abrir_minutas.js
 //    modules/gigs/atividades.js
+//    modules/infojud/infojud.js
 //
 //  Commitar apenas o módulo não publica nada — o cache do Tampermonkey
 //  continua servindo a versão antiga. Sempre os dois, sempre com push.
@@ -76,6 +77,7 @@
 // @connect      siscondj.trt2.jus.br
 // @connect      pje.trt2.jus.br
 // @connect      sisbajud.pdpj.jus.br
+// @connect      cav.receita.fazenda.gov.br
 // @connect      127.0.0.1
 // @connect      localhost
 // @run-at       document-idle
@@ -95,7 +97,7 @@
 // @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/modules/atalhos/trt.js?v=1.0.0
 // @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/modules/atalhos/otp.js?v=1.1.0
 // @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/ui/painel.js?v=2.3.109
-// @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/modules/infojud/infojud.js?v=2.1.85
+// @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/1b19b00473ea/Script/modules/infojud/infojud.js?v=2.2.0
 // @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/modules/sisbajud/core.js?v=2.6.2
 // @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/modules/sisbajud/relatorios.js?v=2.6.2
 // @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/modules/sisbajud/ordens.js?v=2.6.4
@@ -128,7 +130,7 @@
 // ==/UserScript==
 (async function () {
     'use strict';
-    console.log('[Loader] PJe Tools Pro v2.6.101 loaded');
+    console.log('[Loader] PJe Tools Pro v2.6.102 loaded');
 
     const url = window.location.href;
 

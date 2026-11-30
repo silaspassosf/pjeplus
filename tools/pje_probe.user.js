@@ -1,9 +1,11 @@
 // ==UserScript==
 // @name         PJe Probe
 // @namespace    pjeplus.probe
-// @version      2.0
-// @description  Botao PROBE v2: grava seletores estaveis (formcontrolname, data-*, timeline, mat-label, sem lixo mat-form-field-label-N), endpoints API completos (payload + headers sanitizados + shape de resposta, separados em MUTACAO vs LEITURA) e hovers maisPJe. Sobrevive a navegacao/origens diferentes via GM_setValue.
+// @version      2.1
+// @description  Botao PROBE v2.1: grava seletores estaveis, endpoints API completos (fetch/XHR/form-submit, payload + headers sanitizados + shape JSON ou content-type, incluindo iframes same-origin) e hovers maisPJe. Compativel com *.jus.br e cav.receita.fazenda.gov.br. Sobrevive a navegacao/origens diferentes via GM_setValue.
 // @match        *://*.jus.br/*
+// @match        https://cav.receita.fazenda.gov.br/*
+// @match        *://*.receita.fazenda.gov.br/*
 // @run-at       document-end
 // @noframes
 // @grant        GM_setValue
@@ -28,10 +30,8 @@
     selectorIndex: {},
     endpoints: {},
     hovers: {},
-    origFetch: null,
-    origOpen: null,
-    origSetHeader: null,
-    origSend: null,
+    patchedWindows: [],
+    iframeTimer: null,
   };
   unsafeWindow.__pjeProbe = state;
 
@@ -308,6 +308,8 @@
     if (low.indexOf('/pje-seguranca/') >= 0) return 'pje-seguranca';
     if (low.indexOf('/pje-consulta-api/') >= 0) return 'pje-consulta-api';
     if (low.indexOf('ecarta') >= 0) return 'ecarta';
+    if (low.indexOf('/decjuiz/') >= 0) return 'ecac-decjuiz';
+    if (low.indexOf('receita.fazenda.gov.br') >= 0 || location.host.toLowerCase().indexOf('receita.fazenda.gov.br') >= 0) return 'ecac';
     if (low.indexOf('sso.cloud') >= 0 || low.indexOf('/realms/') >= 0) return 'sso';
     return location.host || 'web';
   }
@@ -404,24 +406,93 @@
     return '{' + parts.join(', ') + (keys.length > 12 ? ', +' + (keys.length - 12) : '') + '}';
   }
 
+  function sanitizarCampoForm(k, v) {
+    if (SENSIVEIS_RE.test(k)) return '<redacted>';
+    var s = typeof v === 'string' ? v : String(v === null || v === undefined ? '' : v);
+    if (/^__(VIEWSTATE|EVENTVALIDATION|PREVIOUSPAGE)/i.test(k) && s.length > 24) {
+      return '<' + k + ':' + s.length + ' chars>';
+    }
+    return s.length > 80 ? s.slice(0, 80) + '...' : s;
+  }
+
   function serializarPayload(rawBody) {
     if (rawBody === null || rawBody === undefined || rawBody === '') return null;
     if (typeof rawBody === 'string') {
       var j = tryJson(rawBody);
       if (j !== null) return JSON.stringify(sanitizarObj(j, 0)).slice(0, 500);
+      if (rawBody.indexOf('=') > 0 && rawBody.indexOf('<') !== 0) {
+        try {
+          var usp = new URLSearchParams(rawBody);
+          var obj = {};
+          var n = 0;
+          usp.forEach(function (v, k) {
+            if (n < 25) obj[k] = sanitizarCampoForm(k, v);
+            n++;
+          });
+          if (n > 25) obj['...'] = '+' + (n - 25) + ' campos';
+          if (n > 0) return 'Form:' + JSON.stringify(obj).slice(0, 480);
+        } catch (e) {}
+      }
       return rawBody.slice(0, 240);
+    }
+    if (typeof URLSearchParams !== 'undefined' && rawBody instanceof URLSearchParams) {
+      var uo = {};
+      var uc = 0;
+      rawBody.forEach(function (v, k) {
+        if (uc < 25) uo[k] = sanitizarCampoForm(k, v);
+        uc++;
+      });
+      if (uc > 25) uo['...'] = '+' + (uc - 25) + ' campos';
+      return 'URLSearchParams:' + JSON.stringify(uo).slice(0, 460);
     }
     if (typeof FormData !== 'undefined' && rawBody instanceof FormData) {
       var fd = {};
       rawBody.forEach(function (v, k) {
-        fd[k] = SENSIVEIS_RE.test(k) ? '<redacted>' : (typeof v === 'string' ? v.slice(0, 80) : '<File>');
+        fd[k] = typeof v === 'string' ? sanitizarCampoForm(k, v) : '<File>';
       });
-      return 'FormData:' + JSON.stringify(fd).slice(0, 400);
+      return 'FormData:' + JSON.stringify(fd).slice(0, 460);
     }
     return null;
   }
 
-  function registrarEndpoint(method, url, status, resBody, reqBody, reqHeaders) {
+  function resumoRespostaRaw(contentType, text) {
+    var ct = String(contentType || '').split(';')[0].trim().toLowerCase();
+    var len = typeof text === 'string' ? text.length : 0;
+    if (!ct && !len) return '';
+    return (ct || 'text') + ' (' + len + ' chars)';
+  }
+
+  function serializarForm(formEl) {
+    if (!formEl) return null;
+    try {
+      var fd = new FormData(formEl);
+      var out = {};
+      var n = 0;
+      fd.forEach(function (v, k) {
+        if (n < 25) out[k] = typeof v === 'string' ? sanitizarCampoForm(k, v) : '<File>';
+        n++;
+      });
+      if (n > 25) out['...'] = '+' + (n - 25) + ' campos';
+      return n ? 'FormSubmit:' + JSON.stringify(out).slice(0, 460) : null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function registrarFormSubmit(formEl) {
+    try {
+      if (!state.recording || !formEl) return;
+      var action = formEl.getAttribute('action') || (formEl.ownerDocument && formEl.ownerDocument.location ? formEl.ownerDocument.location.href : location.href);
+      var method = 'FORM-' + String(formEl.getAttribute('method') || 'GET').toUpperCase();
+      registrarEndpoint(method, action, 0, null, serializarForm(formEl), null, 'form-submit');
+    } catch (e) {}
+  }
+
+  function onFormSubmit(ev) {
+    registrarFormSubmit(ev && ev.target);
+  }
+
+  function registrarEndpoint(method, url, status, resBody, reqBody, reqHeaders, resSummaryFallback) {
     if (!url || STATIC_EXT_RE.test(String(url))) return;
     var m = (method || 'GET').toUpperCase();
     var svc = classificarServico(url);
@@ -443,66 +514,149 @@
     if (reqHeaders && !e.reqHeaders) e.reqHeaders = reqHeaders;
     if (reqBody && !e.reqPayload) e.reqPayload = reqBody;
     if (resBody && !e.exampleRes) e.exampleRes = resumoResposta(resBody);
+    else if (resSummaryFallback && !e.exampleRes) e.exampleRes = resSummaryFallback;
     salvarEstado();
   }
 
-  function patchNetwork() {
-    state.origFetch = unsafeWindow.fetch;
-    unsafeWindow.fetch = function (input, init) {
-      var url = typeof input === 'string' ? input : (input && input.url) || String(input);
-      var method = (init && init.method) || (input && input.method) || 'GET';
-      var reqBody = (init && init.body !== undefined) ? serializarPayload(init.body) : null;
-      var reqHeaders = sanitizarHeaders((init && init.headers) || (input && input.headers));
-      var promise = state.origFetch.apply(this, arguments);
-      promise.then(function (resp) {
-        var st = resp.status;
-        resp.clone().text().then(function (text) {
-          registrarEndpoint(method, url, st, tryJson(text), reqBody, reqHeaders);
-        }).catch(function () {
-          registrarEndpoint(method, url, st, null, reqBody, reqHeaders);
-        });
-      }).catch(function () {
-        registrarEndpoint(method, url, 0, null, reqBody, reqHeaders);
-      });
-      return promise;
-    };
+  function patchWindow(win, isTop) {
+    if (!win) return;
+    for (var i = 0; i < state.patchedWindows.length; i++) {
+      if (state.patchedWindows[i].win === win) return;
+    }
+    try {
+      var doc = win.document;
+      if (!doc) return;
+      var rec = {
+        win: win,
+        isTop: !!isTop,
+        origFetch: win.fetch || null,
+        origOpen: win.XMLHttpRequest ? win.XMLHttpRequest.prototype.open : null,
+        origSetHeader: win.XMLHttpRequest ? win.XMLHttpRequest.prototype.setRequestHeader : null,
+        origSend: win.XMLHttpRequest ? win.XMLHttpRequest.prototype.send : null,
+        origFormSubmit: win.HTMLFormElement ? win.HTMLFormElement.prototype.submit : null,
+      };
 
-    state.origOpen = unsafeWindow.XMLHttpRequest.prototype.open;
-    state.origSetHeader = unsafeWindow.XMLHttpRequest.prototype.setRequestHeader;
-    state.origSend = unsafeWindow.XMLHttpRequest.prototype.send;
-
-    unsafeWindow.XMLHttpRequest.prototype.open = function (method, url) {
-      this.__probe = { method: method, url: url, headers: {} };
-      return state.origOpen.apply(this, arguments);
-    };
-    unsafeWindow.XMLHttpRequest.prototype.setRequestHeader = function (k, v) {
-      if (this.__probe && k) this.__probe.headers[k] = v;
-      return state.origSetHeader.apply(this, arguments);
-    };
-    unsafeWindow.XMLHttpRequest.prototype.send = function (body) {
-      var xhr = this;
-      var info = this.__probe;
-      if (info) {
-        var reqBody = serializarPayload(body);
-        var reqHeaders = sanitizarHeaders(info.headers);
-        this.addEventListener('loadend', function () {
-          var resJson = null;
-          try {
-            if (!xhr.responseType || xhr.responseType === 'text') resJson = tryJson(xhr.responseText);
-            else if (xhr.responseType === 'json' && xhr.response) resJson = xhr.response;
-          } catch (e) {}
-          registrarEndpoint(info.method, info.url, xhr.status, resJson, reqBody, reqHeaders);
-        });
+      if (rec.origFetch) {
+        win.fetch = function (input, init) {
+          var url = typeof input === 'string' ? input : (input && input.url) || String(input);
+          var method = (init && init.method) || (input && input.method) || 'GET';
+          var reqBody = (init && init.body !== undefined) ? serializarPayload(init.body) : null;
+          var reqHeaders = sanitizarHeaders((init && init.headers) || (input && input.headers));
+          var promise = rec.origFetch.apply(this, arguments);
+          promise.then(function (resp) {
+            var st = resp.status;
+            var ct = '';
+            try { ct = resp.headers ? (resp.headers.get('content-type') || '') : ''; } catch (e) {}
+            resp.clone().text().then(function (text) {
+              var parsed = tryJson(text);
+              registrarEndpoint(method, url, st, parsed, reqBody, reqHeaders, parsed ? null : resumoRespostaRaw(ct, text));
+            }).catch(function () {
+              registrarEndpoint(method, url, st, null, reqBody, reqHeaders, resumoRespostaRaw(ct, ''));
+            });
+          }).catch(function () {
+            registrarEndpoint(method, url, 0, null, reqBody, reqHeaders, null);
+          });
+          return promise;
+        };
       }
-      return state.origSend.apply(this, arguments);
-    };
+
+      if (rec.origOpen && rec.origSetHeader && rec.origSend) {
+        win.XMLHttpRequest.prototype.open = function (method, url) {
+          this.__probe = { method: method, url: url, headers: {} };
+          return rec.origOpen.apply(this, arguments);
+        };
+        win.XMLHttpRequest.prototype.setRequestHeader = function (k, v) {
+          if (this.__probe && k) this.__probe.headers[k] = v;
+          return rec.origSetHeader.apply(this, arguments);
+        };
+        win.XMLHttpRequest.prototype.send = function (body) {
+          var xhr = this;
+          var info = this.__probe;
+          if (info) {
+            var reqBody = serializarPayload(body);
+            var reqHeaders = sanitizarHeaders(info.headers);
+            this.addEventListener('loadend', function () {
+              var resJson = null;
+              var ct = '';
+              var rawText = '';
+              try { ct = xhr.getResponseHeader('content-type') || ''; } catch (e) {}
+              try {
+                if (!xhr.responseType || xhr.responseType === 'text') {
+                  rawText = xhr.responseText || '';
+                  resJson = tryJson(rawText);
+                } else if (xhr.responseType === 'json' && xhr.response) {
+                  resJson = xhr.response;
+                }
+              } catch (e) {}
+              registrarEndpoint(
+                info.method, info.url, xhr.status, resJson, reqBody, reqHeaders,
+                resJson ? null : resumoRespostaRaw(ct, rawText)
+              );
+            });
+          }
+          return rec.origSend.apply(this, arguments);
+        };
+      }
+
+      if (rec.origFormSubmit) {
+        win.HTMLFormElement.prototype.submit = function () {
+          registrarFormSubmit(this);
+          return rec.origFormSubmit.apply(this, arguments);
+        };
+      }
+
+      doc.addEventListener('submit', onFormSubmit, true);
+      if (!isTop) {
+        doc.addEventListener('click', onInteraction, true);
+        doc.addEventListener('focusin', onInteraction, true);
+      }
+      state.patchedWindows.push(rec);
+    } catch (e) {}
+  }
+
+  function patchIframesSameOrigin() {
+    if (!state.recording) return;
+    try {
+      var frames = document.querySelectorAll('iframe, frame');
+      for (var i = 0; i < frames.length; i++) {
+        try {
+          if (frames[i].contentWindow && frames[i].contentWindow.document) {
+            patchWindow(frames[i].contentWindow, false);
+          }
+        } catch (e) {}
+      }
+    } catch (e) {}
+  }
+
+  function patchNetwork() {
+    patchWindow(unsafeWindow, true);
+    patchIframesSameOrigin();
+    state.iframeTimer = setInterval(patchIframesSameOrigin, 1200);
   }
 
   function unpatchNetwork() {
-    if (state.origFetch) unsafeWindow.fetch = state.origFetch;
-    if (state.origOpen) unsafeWindow.XMLHttpRequest.prototype.open = state.origOpen;
-    if (state.origSetHeader) unsafeWindow.XMLHttpRequest.prototype.setRequestHeader = state.origSetHeader;
-    if (state.origSend) unsafeWindow.XMLHttpRequest.prototype.send = state.origSend;
+    if (state.iframeTimer) {
+      clearInterval(state.iframeTimer);
+      state.iframeTimer = null;
+    }
+    for (var i = 0; i < state.patchedWindows.length; i++) {
+      var rec = state.patchedWindows[i];
+      try {
+        if (rec.origFetch) rec.win.fetch = rec.origFetch;
+        if (rec.origOpen) rec.win.XMLHttpRequest.prototype.open = rec.origOpen;
+        if (rec.origSetHeader) rec.win.XMLHttpRequest.prototype.setRequestHeader = rec.origSetHeader;
+        if (rec.origSend) rec.win.XMLHttpRequest.prototype.send = rec.origSend;
+        if (rec.origFormSubmit) rec.win.HTMLFormElement.prototype.submit = rec.origFormSubmit;
+        if (rec.win.document) {
+          rec.win.document.removeEventListener('submit', onFormSubmit, true);
+          if (!rec.isTop) {
+            rec.win.document.removeEventListener('click', onInteraction, true);
+            rec.win.document.removeEventListener('focusin', onInteraction, true);
+          }
+        }
+      } catch (e) {}
+    }
+    state.patchedWindows = [];
   }
 
   // ── Relatorio ────────────────────────────────────────────────────────
@@ -526,7 +680,7 @@
     get.sort(function (a, b) { return b.count - a.count; });
 
     var lines = [
-      'PJe Probe v2.0 — ' + document.title,
+      'PJe Probe v2.1 — ' + document.title,
       location.href,
       'gravado: ' + dur + 's | seletores: ' + state.selectors.length +
         ' | endpoints: ' + eps.length + ' (mutacao: ' + mut.length + ', leitura: ' + get.length + ')',
@@ -594,7 +748,7 @@
 
   var btn = document.createElement('button');
   btn.setAttribute('data-pje-probe-ui', '1');
-  btn.textContent = '● PROBE v2';
+  btn.textContent = '● PROBE v2.1';
   btn.style.cssText = 'position:fixed;bottom:16px;right:16px;z-index:2147483647;' +
     'padding:10px 18px;border:none;border-radius:20px;font:600 13px monospace;' +
     'background:' + COLOR_IDLE + ';color:' + COLOR_TEXT + ';box-shadow:0 4px 16px rgba(0,0,0,.4);cursor:pointer;';
@@ -640,7 +794,7 @@
       Object.keys(state.hovers).length + ' hov)';
     btn.style.background = COLOR_DONE;
     setTimeout(function () {
-      btn.textContent = '● PROBE v2';
+      btn.textContent = '● PROBE v2.1';
       btn.style.background = COLOR_IDLE;
     }, 2500);
   }

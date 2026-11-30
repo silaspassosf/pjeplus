@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PJe Tools Pro
 // @namespace    http://tampermonkey.net/
-// @version      2.6.99
+// @version      2.6.100
 // @description  Suite de ferramentas para PJe
 // @author       Silas
 // @updateURL    https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/pjetools.user.js
@@ -84,7 +84,7 @@
 // @require      https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.16.105/pdf.min.js
 // @require      https://unpkg.com/pdf-lib@1.17.1/dist/pdf-lib.min.js
 // @require      https://unpkg.com/tesseract.js@5.1.1/dist/tesseract.min.js
-// @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/core/utils.js?v=2.1.70
+// @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/core/utils.js?v=2.1.71
 // @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/core/state.js?v=2.1.70
 // @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/core/extrair.js?v=2.3.24
 // @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/modules/lista/lista.check.js?v=2.6.22
@@ -128,7 +128,7 @@
 // ==/UserScript==
 (async function () {
     'use strict';
-    console.log('[Loader] PJe Tools Pro v2.6.99 loaded');
+    console.log('[Loader] PJe Tools Pro v2.6.100 loaded');
 
     const url = window.location.href;
 
@@ -352,6 +352,11 @@
                 if (window.PjeMarcarAud && window.PjeMarcarAud.checarConfirmacao) {
                     window.PjeMarcarAud.checarConfirmacao();
                 }
+                const pathAtual = window.location.pathname;
+                if (window.PJeState && window.PJeState._iniciado && window.__pjeToolsLastDetalhePath === pathAtual) {
+                    return;
+                }
+                window.__pjeToolsLastDetalhePath = pathAtual;
                 window.PJeState && window.PJeState.dispose && window.PJeState.dispose();
                 bootDetalhe();
                 return;

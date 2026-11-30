@@ -1,11 +1,14 @@
 // ==UserScript==
 // @name         PJe Probe
 // @namespace    pjeplus.probe
-// @version      2.1
-// @description  Botao PROBE v2.1: grava seletores estaveis, endpoints API completos (fetch/XHR/form-submit, payload + headers sanitizados + shape JSON ou content-type, incluindo iframes same-origin) e hovers maisPJe. Compativel com *.jus.br e cav.receita.fazenda.gov.br. Sobrevive a navegacao/origens diferentes via GM_setValue.
+// @version      2.2
+// @description  Botao PROBE v2.2: grava seletores estaveis, endpoints API completos (fetch/XHR/form-submit, payload + headers sanitizados + shape JSON ou content-type, incluindo iframes same-origin) e hovers maisPJe. Compativel com *.jus.br, cav.receita.fazenda.gov.br e *.acesso.gov.br. Sobrevive a navegacao/origens diferentes via GM_setValue.
+// @updateURL    https://raw.githubusercontent.com/silaspassosf/pjeplus/main/tools/pje_probe.user.js
+// @downloadURL  https://raw.githubusercontent.com/silaspassosf/pjeplus/main/tools/pje_probe.user.js
 // @match        *://*.jus.br/*
 // @match        https://cav.receita.fazenda.gov.br/*
 // @match        *://*.receita.fazenda.gov.br/*
+// @match        *://*.acesso.gov.br/*
 // @run-at       document-end
 // @noframes
 // @grant        GM_setValue
@@ -309,6 +312,7 @@
     if (low.indexOf('/pje-consulta-api/') >= 0) return 'pje-consulta-api';
     if (low.indexOf('ecarta') >= 0) return 'ecarta';
     if (low.indexOf('/decjuiz/') >= 0) return 'ecac-decjuiz';
+    if (low.indexOf('acesso.gov.br') >= 0) return 'govbr-sso';
     if (low.indexOf('receita.fazenda.gov.br') >= 0 || location.host.toLowerCase().indexOf('receita.fazenda.gov.br') >= 0) return 'ecac';
     if (low.indexOf('sso.cloud') >= 0 || low.indexOf('/realms/') >= 0) return 'sso';
     return location.host || 'web';
@@ -680,7 +684,7 @@
     get.sort(function (a, b) { return b.count - a.count; });
 
     var lines = [
-      'PJe Probe v2.1 — ' + document.title,
+      'PJe Probe v2.2 — ' + document.title,
       location.href,
       'gravado: ' + dur + 's | seletores: ' + state.selectors.length +
         ' | endpoints: ' + eps.length + ' (mutacao: ' + mut.length + ', leitura: ' + get.length + ')',
@@ -748,7 +752,7 @@
 
   var btn = document.createElement('button');
   btn.setAttribute('data-pje-probe-ui', '1');
-  btn.textContent = '● PROBE v2.1';
+  btn.textContent = '● PROBE v2.2';
   btn.style.cssText = 'position:fixed;bottom:16px;right:16px;z-index:2147483647;' +
     'padding:10px 18px;border:none;border-radius:20px;font:600 13px monospace;' +
     'background:' + COLOR_IDLE + ';color:' + COLOR_TEXT + ';box-shadow:0 4px 16px rgba(0,0,0,.4);cursor:pointer;';
@@ -794,7 +798,7 @@
       Object.keys(state.hovers).length + ' hov)';
     btn.style.background = COLOR_DONE;
     setTimeout(function () {
-      btn.textContent = '● PROBE v2.1';
+      btn.textContent = '● PROBE v2.2';
       btn.style.background = COLOR_IDLE;
     }, 2500);
   }

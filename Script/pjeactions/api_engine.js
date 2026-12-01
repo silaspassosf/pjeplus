@@ -1165,45 +1165,89 @@
         return { ok: true, aviso: `Variado "${nome}" ainda não migrado.` };
     }
 
+    function _todosItensComTipo(fullCfg) {
+        const saida = [];
+        if (fullCfg && Array.isArray(fullCfg.grupos)) {
+            for (const g of fullCfg.grupos) {
+                for (const it of (g.itens || [])) {
+                    if (!it) continue;
+                    const tipo = _norm(it.acaoTipo || g.id || 'despacho');
+                    saida.push({
+                        categoria: tipo,
+                        grupoId: _norm(g.id),
+                        grupoNome: _norm(g.nome),
+                        legacyKey: _norm(g.legacyKey || ''),
+                        cfg: it,
+                    });
+                }
+            }
+            return saida;
+        }
+        const mapaLeg = [
+            ['anexar', 'aaAnexar'],
+            ['autogigs', 'aaAutogigs'],
+            ['despacho', 'aaDespacho'],
+            ['comunicacao', 'aaComunicacao'],
+            ['movimento', 'aaMovimento'],
+            ['ferramentas', 'aaFerramentas'],
+            ['variados', 'aaVariados'],
+        ];
+        for (const [cat, key] of mapaLeg) {
+            for (const it of ((fullCfg && fullCfg[key]) || [])) {
+                if (it) saida.push({ categoria: cat, grupoId: cat, grupoNome: cat, legacyKey: _norm(key), cfg: it });
+            }
+        }
+        return saida;
+    }
+
     // ── Orquestrador de Vínculos (Pipeline automático) ────────────
     function _acharAcaoNoCatalogo(fullCfg, tipoVinculo, nomeBotao) {
         const t = _norm(tipoVinculo);
         const alvo = _norm(nomeBotao);
-        const mapa = {
-            anexar: ['anexar', fullCfg.aaAnexar],
-            autogigs: ['autogigs', fullCfg.aaAutogigs],
-            despacho: ['despacho', fullCfg.aaDespacho],
-            comunicacao: ['comunicacao', fullCfg.aaComunicacao],
-            movimento: ['movimento', fullCfg.aaMovimento],
-            ferramentas: ['ferramentas', fullCfg.aaFerramentas],
-        };
         if (t.includes('variado') || t.includes('atualizar pagina') || t.includes('fechar pagina')) {
-            return { categoria: 'variados', cfg: { nm_botao: nomeBotao } };
+            return { categoria: 'variados', cfg: { nm_botao: nomeBotao, acaoTipo: 'variados' } };
         }
-        const entry = mapa[t];
-        if (!entry) return null;
-        const [cat, lista] = entry;
-        const found = (lista || []).find(item => _norm(item.nm_botao) === alvo);
-        return found ? { categoria: cat, cfg: found } : null;
+        const todos = _todosItensComTipo(fullCfg);
+        const tipoCanon = {
+            anexar: 'anexar',
+            autogigs: 'autogigs',
+            gigs: 'autogigs',
+            despacho: 'despacho',
+            comunicacao: 'comunicacao',
+            pec: 'comunicacao',
+            movimento: 'movimento',
+            ferramentas: 'ferramentas',
+        }[t] || t;
+
+        const hitPref = todos.find(e =>
+            _norm(e.cfg.nm_botao) === alvo &&
+            (e.categoria === tipoCanon || e.grupoNome === t || e.grupoId === t)
+        );
+        if (hitPref) return { categoria: hitPref.categoria, cfg: hitPref.cfg };
+
+        const hitGlobal = todos.find(e => _norm(e.cfg.nm_botao) === alvo);
+        return hitGlobal ? { categoria: hitGlobal.categoria, cfg: hitGlobal.cfg } : null;
     }
 
     async function executarAcao(categoria, cfg, idProc) {
-        if (categoria === 'anexar') return executarAnexar(cfg, idProc);
-        if (categoria === 'despacho') return executarDespacho(cfg, idProc);
-        if (categoria === 'autogigs') return executarGigs(cfg, idProc);
-        if (categoria === 'comunicacao') return executarComunicacao(cfg, idProc);
-        if (categoria === 'movimento') return executarMovimento(cfg, idProc);
-        if (categoria === 'variados' || categoria === 'ferramentas') return executarVariados(cfg.id || cfg.nm_botao, idProc);
-        throw new Error(`Categoria desconhecida: ${categoria}`);
+        const tipo = _norm((cfg && cfg.acaoTipo) || categoria);
+        if (tipo === 'anexar') return executarAnexar(cfg, idProc);
+        if (tipo === 'despacho') return executarDespacho(cfg, idProc);
+        if (tipo === 'autogigs' || tipo === 'gigs') return executarGigs(cfg, idProc);
+        if (tipo === 'comunicacao' || tipo === 'pec') return executarComunicacao(cfg, idProc);
+        if (tipo === 'movimento') return executarMovimento(cfg, idProc);
+        if (tipo === 'variados' || tipo === 'ferramentas' || tipo === 'outros') return executarVariados(cfg.id || cfg.nm_botao, idProc);
+        throw new Error(`Tipo de ação desconhecido: ${tipo}`);
     }
 
     async function executarComVinculos(categoria, cfg, fullCfg, onStep) {
         const idProc = getIdProcesso();
         if (!idProc) throw new Error('Abra um processo (/detalhe) para executar ações.');
 
+        const tipoInicial = _norm((cfg && cfg.acaoTipo) || categoria);
         // Monta fila: ação principal + vínculos (sem loops)
-        const fila = [{ categoria, cfg }];
-        const visitados = new Set([`${categoria}|${_norm(cfg.nm_botao)}`]);
+        const fila = [{ categoria: tipoInicial, cfg }];
+        const visitados = new Set([`${tipoInicial}|${_norm(cfg.nm_botao)}`]);
         let cursor = 0;
         while (cursor < fila.length && fila.length < 10) {
             const atual = fila[cursor++];
@@ -1230,31 +1274,32 @@
 
         for (let i = 0; i < fila.length; i++) {
             const passo = fila[i];
+            const tipoPasso = _norm((passo.cfg && passo.cfg.acaoTipo) || passo.categoria);
             const t0 = performance.now();
             if (onStep) onStep({ fase: 'inicio', idx: i + 1, total: fila.length, passo });
-            const res = await executarAcao(passo.categoria, passo.cfg, idProc);
+            const res = await executarAcao(tipoPasso, passo.cfg, idProc);
             const ms = Math.round(performance.now() - t0);
             resultados.push({ passo, res, ms });
             if (onStep) onStep({ fase: 'ok', idx: i + 1, total: fila.length, passo, res, ms });
 
             // Marca apenas as regiões do DOM afetadas por cada ação
-            if (passo.categoria === 'anexar' || passo.categoria === 'comunicacao') {
+            if (tipoPasso === 'anexar' || tipoPasso === 'comunicacao') {
                 escoposRefresh.add('timeline');
-            } else if (passo.categoria === 'despacho') {
+            } else if (tipoPasso === 'despacho') {
                 escoposRefresh.add('timeline');
                 escoposRefresh.add('tarefa');
-            } else if (passo.categoria === 'movimento') {
+            } else if (tipoPasso === 'movimento') {
                 escoposRefresh.add('tarefa');
-            } else if (passo.categoria === 'autogigs') {
+            } else if (tipoPasso === 'autogigs') {
                 const tGigs = _norm(passo.cfg && passo.cfg.tipo);
                 if (tGigs === 'comentario') escoposRefresh.add('gigsComentarios');
                 else if (tGigs !== 'lembrete') escoposRefresh.add('gigsAtividades');
-            } else if (passo.categoria === 'variados') {
+            } else if (tipoPasso === 'variados' || tipoPasso === 'ferramentas') {
                 const nVar = _norm(passo.cfg && (passo.cfg.id || passo.cfg.nm_botao));
                 if (nVar.includes('fechar pagina')) temFecharPagina = true;
                 else if (nVar.includes('atualizar pagina')) jaAtualizouTudo = true;
                 else if (nVar.includes('aplicar sigilo')) escoposRefresh.add('timeline');
-                else if (nVar.includes('incluir bndt')) escoposRefresh.add('cabecalho');
+                else if (nVar.includes('incluir bndt') || nVar.includes('excluir bndt')) escoposRefresh.add('cabecalho');
             }
         }
 
@@ -1309,29 +1354,24 @@
         }
 
         const mapa = _MAPA_ICONE_CATEGORIA[icNorm];
-        const escopos = mapa
-            ? [mapa]
-            : [
-                { categoria: 'despacho', key: 'aaDespacho' },
-                { categoria: 'movimento', key: 'aaMovimento' },
-                { categoria: 'autogigs', key: 'aaAutogigs' },
-                { categoria: 'anexar', key: 'aaAnexar' },
-                { categoria: 'comunicacao', key: 'aaComunicacao' },
-                { categoria: 'ferramentas', key: 'aaFerramentas' },
-                { categoria: 'variados', key: 'aaVariados' },
-            ];
+        const todos = _todosItensComTipo(fullCfg);
+        const preferenciais = mapa
+            ? todos.filter(e => e.categoria === mapa.categoria || e.grupoId === mapa.categoria || e.grupoNome === icNorm)
+            : todos;
+        const pools = (preferenciais.length && preferenciais.length < todos.length)
+            ? [preferenciais, todos]
+            : [todos];
 
         let encontrado = null;
-        // 1º passe: casamento exato normalizado; 2º passe: contém
-        for (const criterio of [
-            it => _norm(it.nm_botao) === alvoNorm,
-            it => _norm(it.nm_botao).includes(alvoNorm) || alvoNorm.includes(_norm(it.nm_botao)),
-        ]) {
-            for (const esc of escopos) {
-                const lista = fullCfg[esc.key] || [];
-                const hit = lista.find(it => it && it.nm_botao && criterio(it));
+        // 1º passe: casamento exato normalizado; 2º passe: contém (priorizando categoria do ícone, depois global)
+        for (const pool of pools) {
+            for (const criterio of [
+                it => _norm(it.nm_botao) === alvoNorm,
+                it => _norm(it.nm_botao).includes(alvoNorm) || alvoNorm.includes(_norm(it.nm_botao)),
+            ]) {
+                const hit = pool.find(e => e.cfg && e.cfg.nm_botao && criterio(e.cfg));
                 if (hit) {
-                    encontrado = { categoria: esc.categoria, item: hit };
+                    encontrado = { categoria: hit.categoria, item: hit.cfg };
                     break;
                 }
             }

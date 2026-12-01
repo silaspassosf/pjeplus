@@ -231,18 +231,133 @@
         ]
     };
 
+    const GRUPOS_PADRAO_META = [
+        { id: 'despacho', nome: 'Despacho', legacyKey: 'aaDespacho', acaoTipo: 'despacho' },
+        { id: 'autogigs', nome: 'GIGS', legacyKey: 'aaAutogigs', acaoTipo: 'autogigs' },
+        { id: 'anexar', nome: 'Anexar', legacyKey: 'aaAnexar', acaoTipo: 'anexar' },
+        { id: 'comunicacao', nome: 'PEC', legacyKey: 'aaComunicacao', acaoTipo: 'comunicacao' },
+        { id: 'movimento', nome: 'Mov.', legacyKey: 'aaMovimento', acaoTipo: 'movimento' },
+        { id: 'ferramentas', nome: 'Ferram.', legacyKey: 'aaFerramentas', acaoTipo: 'ferramentas' },
+        { id: 'variados', nome: 'Outros', legacyKey: 'aaVariados', acaoTipo: 'variados' },
+    ];
+
+    const TIPOS_ACAO_VALIDOS = new Set([
+        'despacho', 'autogigs', 'anexar', 'comunicacao', 'movimento', 'ferramentas', 'variados'
+    ]);
+
+    function _slugId(nome, fallback) {
+        const s = String(nome || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+            .toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+        return s || fallback || ('grupo_' + Math.random().toString(36).slice(2, 7));
+    }
+
+    function _normalizarItem(item, tipoPadrao) {
+        const c = Object.assign({}, item || {});
+        const t = String(c.acaoTipo || tipoPadrao || 'despacho').trim().toLowerCase();
+        c.acaoTipo = TIPOS_ACAO_VALIDOS.has(t) ? t : (tipoPadrao || 'despacho');
+        if (!c.nm_botao) c.nm_botao = c.id || 'Sem nome';
+        return c;
+    }
+
+    function _legacyParaGrupos(src, fallbackDef) {
+        const def = fallbackDef || DEFAULT_CONFIG;
+        const grupos = [];
+        for (const meta of GRUPOS_PADRAO_META) {
+            let lista;
+            if (Array.isArray(src[meta.legacyKey])) {
+                lista = src[meta.legacyKey];
+            } else if ((meta.legacyKey === 'aaFerramentas' || meta.legacyKey === 'aaVariados') && Array.isArray(def[meta.legacyKey])) {
+                lista = def[meta.legacyKey];
+            } else {
+                lista = [];
+            }
+            grupos.push({
+                id: meta.id,
+                nome: meta.nome,
+                legacyKey: meta.legacyKey,
+                itens: lista.map(it => _normalizarItem(it, meta.acaoTipo)),
+            });
+        }
+        return grupos;
+    }
+
+    function _normalizarConfig(raw) {
+        const def = JSON.parse(JSON.stringify(DEFAULT_CONFIG));
+        if (!raw || typeof raw !== 'object') {
+            return {
+                versao: 2,
+                BackupDe: def.BackupDe,
+                grupos: _legacyParaGrupos(def, def),
+            };
+        }
+        if (Array.isArray(raw.grupos)) {
+            const vistos = new Set();
+            const grupos = raw.grupos
+                .filter(g => g && typeof g === 'object')
+                .map((g, idx) => {
+                    const nome = String(g.nome || g.label || `Grupo ${idx + 1}`).trim();
+                    let id = String(g.id || _slugId(nome, `grupo_${idx + 1}`)).trim();
+                    while (vistos.has(id)) id = `${id}_${idx + 1}`;
+                    vistos.add(id);
+                    const meta = GRUPOS_PADRAO_META.find(m => m.id === id || m.legacyKey === g.legacyKey);
+                    const tipoDefault = meta ? meta.acaoTipo : 'despacho';
+                    const itens = Array.isArray(g.itens)
+                        ? g.itens.map(it => _normalizarItem(it, tipoDefault))
+                        : [];
+                    const grp = { id, nome, itens };
+                    if (g.legacyKey || (meta && meta.legacyKey)) grp.legacyKey = g.legacyKey || meta.legacyKey;
+                    return grp;
+                });
+            return {
+                versao: 2,
+                BackupDe: raw.BackupDe || new Date().toLocaleDateString('pt-BR'),
+                grupos: grupos.length ? grupos : _legacyParaGrupos(def, def),
+            };
+        }
+        return {
+            versao: 2,
+            BackupDe: raw.BackupDe || def.BackupDe,
+            grupos: _legacyParaGrupos(raw, def),
+        };
+    }
+
+    function _validarImportacao(parsed) {
+        if (!parsed || typeof parsed !== 'object') {
+            throw new Error('JSON inválido: objeto esperado.');
+        }
+        const ehModular = Array.isArray(parsed.grupos) && parsed.grupos.length > 0;
+        const ehLegacy = ['aaDespacho', 'aaAutogigs', 'aaAnexar', 'aaComunicacao', 'aaMovimento']
+            .some(k => Array.isArray(parsed[k]));
+        if (!ehModular && !ehLegacy) {
+            throw new Error('JSON não reconhecido (esperado formato PJeActions "grupos" ou backup +PJe com aaDespacho/aaAutogigs/aaAnexar/aaComunicacao/aaMovimento).');
+        }
+        return _normalizarConfig(parsed);
+    }
+
     window.PjeActionsConfig = {
         STORAGE_KEY,
+        GRUPOS_PADRAO_META,
         getDefault() {
-            return JSON.parse(JSON.stringify(DEFAULT_CONFIG));
+            return _normalizarConfig(null);
+        },
+        normalizar: _normalizarConfig,
+        importar(parsed) {
+            const norm = _validarImportacao(parsed);
+            localStorage.setItem(STORAGE_KEY, JSON.stringify(norm));
+            return norm;
+        },
+        exportar(cfg) {
+            const norm = _normalizarConfig(cfg || this.load());
+            norm.BackupDe = new Date().toLocaleDateString('pt-BR');
+            return norm;
         },
         load() {
             try {
                 const raw = localStorage.getItem(STORAGE_KEY);
                 if (raw) {
                     const parsed = JSON.parse(raw);
-                    if (parsed && (parsed.aaDespacho || parsed.aaAnexar || parsed.aaAutogigs)) {
-                        return Object.assign(this.getDefault(), parsed);
+                    if (parsed && (Array.isArray(parsed.grupos) || parsed.aaDespacho || parsed.aaAnexar || parsed.aaAutogigs)) {
+                        return _normalizarConfig(parsed);
                     }
                 }
             } catch (e) {
@@ -251,7 +366,9 @@
             return this.getDefault();
         },
         save(cfg) {
-            localStorage.setItem(STORAGE_KEY, JSON.stringify(cfg));
+            const norm = _normalizarConfig(cfg);
+            localStorage.setItem(STORAGE_KEY, JSON.stringify(norm));
+            return norm;
         },
         reset() {
             localStorage.removeItem(STORAGE_KEY);

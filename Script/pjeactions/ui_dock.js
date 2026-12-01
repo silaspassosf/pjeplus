@@ -1,5 +1,5 @@
 'use strict';
-// Script/pjeactions/ui_dock.js — Dock visual + Importador de Backup +PJe + Editor Completo de Ações
+// Script/pjeactions/ui_dock.js — Dock modular (grupos livres + acaoTipo por botão) + Editor Individual + Gerenciador JSON
 
 (function () {
     const DOCK_ID = 'pjeactions-dock-root';
@@ -7,17 +7,17 @@
     const TOAST_ID = 'pjeactions-toast';
     const POS_KEY = 'pjeactions_dock_pos_v1';
 
-    const ABAS = [
-        { id: 'despacho', label: 'Despacho', key: 'aaDespacho', vinculoPrefix: 'Despacho' },
-        { id: 'autogigs', label: 'GIGS', key: 'aaAutogigs', vinculoPrefix: 'AutoGigs' },
-        { id: 'anexar', label: 'Anexar', key: 'aaAnexar', vinculoPrefix: 'Anexar' },
-        { id: 'comunicacao', label: 'PEC', key: 'aaComunicacao', vinculoPrefix: 'Comunicação' },
-        { id: 'movimento', label: 'Mov.', key: 'aaMovimento', vinculoPrefix: 'Movimento' },
-        { id: 'ferramentas', label: 'Ferram.', key: 'aaFerramentas', vinculoPrefix: 'Ferramentas' },
-        { id: 'variados', label: 'Outros', key: 'aaVariados', vinculoPrefix: 'Variados' },
+    const TIPOS_ACAO = [
+        { value: 'despacho', label: 'Despacho / Decisão (Minuta + Intimações + Mov.)', vinculoPrefix: 'Despacho' },
+        { value: 'autogigs', label: 'GIGS / Comentário / Lembrete', vinculoPrefix: 'AutoGigs' },
+        { value: 'anexar', label: 'Anexar Documento / Certidão', vinculoPrefix: 'Anexar' },
+        { value: 'comunicacao', label: 'Comunicação Processual / PEC', vinculoPrefix: 'Comunicação' },
+        { value: 'movimento', label: 'Movimentar Tarefa / Fluxo', vinculoPrefix: 'Movimento' },
+        { value: 'ferramentas', label: 'Ferramentas API (Partes, 100% Digital, PJe-Calc, BNDT)', vinculoPrefix: 'Ferramentas' },
+        { value: 'variados', label: 'Utilitários / Outros (Timeline, Página)', vinculoPrefix: 'Variados' },
     ];
 
-    const CAT_KEYS_BACKUP = ['aaDespacho', 'aaAutogigs', 'aaAnexar', 'aaComunicacao', 'aaMovimento'];
+    const LABEL_TIPO = Object.fromEntries(TIPOS_ACAO.map(t => [t.value, t.vinculoPrefix]));
 
     function _norm(s) {
         return String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase();
@@ -39,6 +39,11 @@
     function _normalizarHex(cor) {
         const s = String(cor || '').trim();
         return /^#[0-9a-fA-F]{6}$/.test(s) ? s.toLowerCase() : '#0080ff';
+    }
+
+    function _slugId(nome) {
+        const s = _norm(nome).replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+        return s || ('grupo_' + Math.random().toString(36).slice(2, 7));
     }
 
     function mostrarToast(msg, cor = '#0f172a', ms = 4200) {
@@ -67,12 +72,14 @@
     }
 
     function _tooltip(item) {
-        const linhas = [item.nm_botao + ' (clique direito para editar)'];
+        const tipoLbl = LABEL_TIPO[item.acaoTipo] || item.acaoTipo || '';
+        const linhas = [`${item.nm_botao}${tipoLbl ? ` [${tipoLbl}]` : ''} (botão direito: configurar)`];
         if (item.tipo) linhas.push(`Tipo: ${item.tipo}`);
         if (item.modelo) linhas.push(`Modelo: ${item.modelo}`);
         if (item.descricao) linhas.push(`Desc: ${item.descricao}`);
         if (item.observacao) linhas.push(`Obs: ${item.observacao}`);
         if (item.destino) linhas.push(`Destino: ${item.destino}`);
+        if (item.id && (item.acaoTipo === 'ferramentas' || item.acaoTipo === 'variados')) linhas.push(`Ação API: ${item.id}`);
         if (item.prazo) linhas.push(`Prazo: ${item.prazo}`);
         if (item.comandosEspeciais) linhas.push(`Cmd: ${item.comandosEspeciais}`);
         if (item.vinculo && _norm(item.vinculo) !== 'nenhum') linhas.push(`Vínculo: ${item.vinculo}`);
@@ -93,11 +100,13 @@
         return out;
     }
 
-    function _novoItemPadrao(catKey) {
-        switch (catKey) {
-            case 'aaDespacho':
+    function _novoItemPadrao(acaoTipo) {
+        const t = _norm(acaoTipo || 'despacho');
+        switch (t) {
+            case 'despacho':
                 return {
-                    nm_botao: 'Nova Ação',
+                    acaoTipo: 'despacho',
+                    nm_botao: 'Novo Despacho',
                     tipo: 'Despacho',
                     descricao: 'Despacho',
                     sigilo: 'nao',
@@ -110,8 +119,9 @@
                     visibilidade: 'sim',
                     comandosEspeciais: '[intimar:sim;prazo:5;destinatario:Todos;perito:não;domicilio:não;enviarpec:não;movimento:nenhum;]',
                 };
-            case 'aaAutogigs':
+            case 'autogigs':
                 return {
+                    acaoTipo: 'autogigs',
                     nm_botao: 'Novo GIGS',
                     tipo: 'prazo',
                     tipo_atividade: 'Prazo',
@@ -124,8 +134,9 @@
                     vinculo: 'Nenhum',
                     visibilidade: 'sim',
                 };
-            case 'aaAnexar':
+            case 'anexar':
                 return {
+                    acaoTipo: 'anexar',
                     nm_botao: 'Novo Anexo',
                     tipo: 'Certidão',
                     descricao: '',
@@ -136,8 +147,9 @@
                     vinculo: 'Nenhum',
                     visibilidade: 'sim',
                 };
-            case 'aaComunicacao':
+            case 'comunicacao':
                 return {
+                    acaoTipo: 'comunicacao',
                     nm_botao: 'Nova PEC',
                     tipo: 'Intimação',
                     subtipo: 'Intimação',
@@ -153,8 +165,9 @@
                     visibilidade: 'sim',
                     comandosEspeciais: '[ativo:não;passivo:sim;terceiros:não;assinar:não;trt:não;autoridade:não;]',
                 };
-            case 'aaMovimento':
+            case 'movimento':
                 return {
+                    acaoTipo: 'movimento',
                     nm_botao: 'Novo Mov.',
                     destino: 'Aguardando Prazo',
                     chip: '',
@@ -163,371 +176,260 @@
                     vinculo: 'Nenhum',
                     visibilidade: 'sim',
                 };
+            case 'ferramentas':
+                return {
+                    acaoTipo: 'ferramentas',
+                    id: 'Guardar Dados Partes',
+                    nm_botao: 'Nova Ferramenta',
+                    cor: '#0f766e',
+                    visibilidade: 'sim',
+                };
             default:
                 return {
+                    acaoTipo: 'variados',
                     id: 'Atualizar Timeline',
-                    nm_botao: 'Nova Utilidade',
+                    nm_botao: 'Novo Utilitário',
                     cor: '#0284c7',
+                    visibilidade: 'sim',
                 };
         }
     }
 
-    function _aplicarBackupSobrescrevendo(parsed) {
-        if (!parsed || typeof parsed !== 'object') {
-            throw new Error('JSON inválido: objeto esperado.');
-        }
-        const temAlguma = CAT_KEYS_BACKUP.some(k => Array.isArray(parsed[k]));
-        if (!temAlguma) {
-            throw new Error('Arquivo não parece ser um backup válido do +PJe (faltam chaves aaDespacho/aaAutogigs/aaAnexar/aaComunicacao/aaMovimento).');
-        }
-        const def = window.PjeActionsConfig.getDefault();
-        const novo = {
-            BackupDe: parsed.BackupDe || new Date().toLocaleDateString('pt-BR'),
-            aaAnexar: Array.isArray(parsed.aaAnexar) ? parsed.aaAnexar : [],
-            aaAutogigs: Array.isArray(parsed.aaAutogigs) ? parsed.aaAutogigs : [],
-            aaComunicacao: Array.isArray(parsed.aaComunicacao) ? parsed.aaComunicacao : [],
-            aaDespacho: Array.isArray(parsed.aaDespacho) ? parsed.aaDespacho : [],
-            aaMovimento: Array.isArray(parsed.aaMovimento) ? parsed.aaMovimento : [],
-            aaFerramentas: Array.isArray(parsed.aaFerramentas) && parsed.aaFerramentas.length ? parsed.aaFerramentas : def.aaFerramentas,
-            aaVariados: Array.isArray(parsed.aaVariados) && parsed.aaVariados.length ? parsed.aaVariados : def.aaVariados,
-        };
-        window.PjeActionsConfig.save(novo);
-        return window.PjeActionsConfig.load();
+    // ── Helpers de formulário reutilizáveis ──────────────────────────────────
+    function _mkField(label, inputEl, fullWidth = false) {
+        const wrap = document.createElement('div');
+        wrap.style.cssText = `display:flex;flex-direction:column;gap:3px;${fullWidth ? 'grid-column:1 / -1;' : ''}`;
+        const lbl = document.createElement('label');
+        lbl.textContent = label;
+        lbl.style.cssText = 'font:600 11px/1.2 system-ui,sans-serif;color:#334155;';
+        wrap.append(lbl, inputEl);
+        return wrap;
     }
 
-    // ═══════════════════════════════════════════════════════════════════════
-    // MODAL GERENCIADOR + EDITOR COMPLETO DE AÇÕES
-    // ═══════════════════════════════════════════════════════════════════════
-    function abrirModalEditor(getCfg, setCfg, onSaved, focoInicial) {
-        const antigo = document.getElementById(MODAL_ID);
-        if (antigo) antigo.remove();
-
-        let cfgWork = JSON.parse(JSON.stringify(getCfg()));
-        let catKey = (focoInicial && focoInicial.catKey) || 'aaDespacho';
-        let selIdx = (focoInicial && typeof focoInicial.idx === 'number') ? focoInicial.idx : 0;
-        let buscaLista = '';
-
-        const overlay = document.createElement('div');
-        overlay.id = MODAL_ID;
-        overlay.style.cssText = 'position:fixed;inset:0;z-index:2147483645;background:rgba(15,23,42,.58);' +
-            'display:flex;align-items:center;justify-content:center;font-family:system-ui,-apple-system,sans-serif;padding:16px;';
-
-        const dlg = document.createElement('div');
-        dlg.style.cssText = 'width:980px;max-width:96vw;height:84vh;max-height:760px;background:#fff;' +
-            'border-radius:12px;box-shadow:0 24px 60px rgba(0,0,0,.42);display:flex;flex-direction:column;overflow:hidden;';
-
-        // ── Topbar (título + Backup +PJe + Fechar)
-        const topbar = document.createElement('div');
-        topbar.style.cssText = 'padding:10px 14px;background:#0f172a;color:#fff;display:flex;align-items:center;gap:8px;flex-wrap:wrap;';
-
-        const titulo = document.createElement('div');
-        titulo.textContent = '⚙️ PJeActions — Gerenciador & Editor Completo';
-        titulo.style.cssText = 'font:700 13.5px/1.2 system-ui,sans-serif;margin-right:auto;';
-
-        const fileInput = document.createElement('input');
-        fileInput.type = 'file';
-        fileInput.accept = '.json,application/json';
-        fileInput.style.display = 'none';
-
-        function mkTopBtn(txt, bg, title) {
-            const b = document.createElement('button');
-            b.type = 'button';
-            b.textContent = txt;
-            b.title = title || '';
-            b.style.cssText = `background:${bg};color:#fff;border:none;border-radius:6px;padding:6px 10px;` +
-                'font:600 11.5px/1 system-ui,sans-serif;cursor:pointer;';
-            return b;
-        }
-
-        const btnImportFile = mkTopBtn('📂 Importar Backup +PJe (.json)', '#2563eb', 'Carrega arquivo .json de backup do +PJe e sobrescreve todas as ações');
-        const btnPasteJson = mkTopBtn('📋 Colar JSON', '#334155', 'Colar conteúdo JSON de backup do +PJe');
-        const btnExportJson = mkTopBtn('💾 Exportar (.json)', '#0f766e', 'Baixa o catálogo atual no formato de backup do +PJe');
-        const btnReset = mkTopBtn('↺ Padrão', '#b91c1c', 'Restaura a configuração padrão embutida');
-        const btnClose = mkTopBtn('✕ Fechar', '#475569', 'Fechar editor');
-
-        topbar.append(titulo, fileInput, btnImportFile, btnPasteJson, btnExportJson, btnReset, btnClose);
-
-        // ── Barra de categorias
-        const catBar = document.createElement('div');
-        catBar.style.cssText = 'display:flex;background:#f1f5f9;border-bottom:1px solid #cbd5e1;padding:0 10px;gap:4px;';
-
-        // ── Corpo 2 colunas
-        const main = document.createElement('div');
-        main.style.cssText = 'flex:1;display:flex;min-height:0;overflow:hidden;';
-
-        // Coluna esquerda: lista de ações
-        const colLeft = document.createElement('div');
-        colLeft.style.cssText = 'width:290px;min-width:240px;border-right:1px solid #e2e8f0;display:flex;flex-direction:column;background:#f8fafc;';
-
-        const leftTools = document.createElement('div');
-        leftTools.style.cssText = 'padding:8px;border-bottom:1px solid #e2e8f0;display:flex;gap:5px;';
-        const inpFiltro = document.createElement('input');
-        inpFiltro.type = 'search';
-        inpFiltro.placeholder = 'Filtrar nesta aba...';
-        inpFiltro.style.cssText = 'flex:1;padding:5px 7px;border:1px solid #cbd5e1;border-radius:6px;font-size:12px;';
-        const btnNova = document.createElement('button');
-        btnNova.type = 'button';
-        btnNova.textContent = '➕ Nova';
-        btnNova.style.cssText = 'background:#15803d;color:#fff;border:none;border-radius:6px;padding:5px 9px;font:600 11.5px system-ui;cursor:pointer;';
-        leftTools.append(inpFiltro, btnNova);
-
-        const listBox = document.createElement('div');
-        listBox.style.cssText = 'flex:1;overflow-y:auto;padding:6px;display:flex;flex-direction:column;gap:4px;';
-        colLeft.append(leftTools, listBox);
-
-        // Coluna direita: formulário completo
-        const colRight = document.createElement('div');
-        colRight.style.cssText = 'flex:1;overflow-y:auto;padding:14px 16px;background:#fff;';
-
-        main.append(colLeft, colRight);
-        dlg.append(topbar, catBar, main);
-        overlay.append(dlg);
-        document.body.appendChild(overlay);
-
-        function persistir(msgToast) {
-            window.PjeActionsConfig.save(cfgWork);
-            cfgWork = window.PjeActionsConfig.load();
-            setCfg(cfgWork);
-            onSaved();
-            if (msgToast) mostrarToast(msgToast, '#15803d', 3000);
-        }
-
-        function _mkField(label, inputEl, fullWidth = false) {
-            const wrap = document.createElement('div');
-            wrap.style.cssText = `display:flex;flex-direction:column;gap:3px;${fullWidth ? 'grid-column:1 / -1;' : ''}`;
-            const lbl = document.createElement('label');
-            lbl.textContent = label;
-            lbl.style.cssText = 'font:600 11px/1.2 system-ui,sans-serif;color:#334155;';
-            wrap.append(lbl, inputEl);
-            return wrap;
-        }
-
-        function _mkInput(val, opts = {}) {
-            const el = document.createElement(opts.textarea ? 'textarea' : 'input');
-            if (!opts.textarea) el.type = opts.type || 'text';
-            el.value = val != null ? String(val) : '';
-            if (opts.placeholder) el.placeholder = opts.placeholder;
-            if (opts.rows) el.rows = opts.rows;
-            el.style.cssText = 'padding:6px 8px;border:1px solid #cbd5e1;border-radius:6px;font:12px/1.35 system-ui,sans-serif;color:#0f172a;background:#fff;width:100%;box-sizing:border-box;';
-            if (opts.datalist) {
-                const dlId = 'pjeact-dl-' + Math.random().toString(36).slice(2, 8);
-                const dl = document.createElement('datalist');
-                dl.id = dlId;
-                for (const opt of opts.datalist) {
-                    const o = document.createElement('option');
-                    o.value = opt;
-                    dl.appendChild(o);
-                }
-                el.setAttribute('list', dlId);
-                el._datalistEl = dl;
-            }
-            return el;
-        }
-
-        function _mkSelect(val, options) {
-            const sel = document.createElement('select');
-            sel.style.cssText = 'padding:6px 8px;border:1px solid #cbd5e1;border-radius:6px;font:12px/1.35 system-ui,sans-serif;color:#0f172a;background:#fff;width:100%;';
-            const valNorm = _norm(val);
-            let matched = false;
-            for (const opt of options) {
+    function _mkInput(val, opts = {}) {
+        const el = document.createElement(opts.textarea ? 'textarea' : 'input');
+        if (!opts.textarea) el.type = opts.type || 'text';
+        el.value = val != null ? String(val) : '';
+        if (opts.placeholder) el.placeholder = opts.placeholder;
+        if (opts.rows) el.rows = opts.rows;
+        el.style.cssText = 'padding:6px 8px;border:1px solid #cbd5e1;border-radius:6px;font:12px/1.35 system-ui,sans-serif;color:#0f172a;background:#fff;width:100%;box-sizing:border-box;';
+        if (opts.datalist) {
+            const dlId = 'pjeact-dl-' + Math.random().toString(36).slice(2, 8);
+            const dl = document.createElement('datalist');
+            dl.id = dlId;
+            for (const opt of opts.datalist) {
                 const o = document.createElement('option');
-                o.value = opt.value;
-                o.textContent = opt.label;
-                if (_norm(opt.value) === valNorm) {
-                    o.selected = true;
-                    matched = true;
-                }
-                sel.appendChild(o);
+                o.value = opt;
+                dl.appendChild(o);
             }
-            if (!matched && val) {
-                const o = document.createElement('option');
-                o.value = String(val);
-                o.textContent = `${val} (atual)`;
+            el.setAttribute('list', dlId);
+            el._datalistEl = dl;
+        }
+        return el;
+    }
+
+    function _mkSelect(val, options) {
+        const sel = document.createElement('select');
+        sel.style.cssText = 'padding:6px 8px;border:1px solid #cbd5e1;border-radius:6px;font:12px/1.35 system-ui,sans-serif;color:#0f172a;background:#fff;width:100%;';
+        const valNorm = _norm(val);
+        let matched = false;
+        for (const opt of options) {
+            const o = document.createElement('option');
+            o.value = opt.value;
+            o.textContent = opt.label;
+            if (_norm(opt.value) === valNorm) {
                 o.selected = true;
-                sel.appendChild(o);
+                matched = true;
             }
-            return sel;
+            sel.appendChild(o);
         }
-
-        function _mkColorField(val) {
-            const box = document.createElement('div');
-            box.style.cssText = 'display:flex;gap:6px;align-items:center;';
-            const picker = document.createElement('input');
-            picker.type = 'color';
-            picker.value = _normalizarHex(val);
-            picker.style.cssText = 'width:36px;height:30px;padding:0;border:1px solid #cbd5e1;border-radius:6px;cursor:pointer;';
-            const txt = _mkInput(_normalizarHex(val));
-            txt.style.flex = '1';
-            picker.addEventListener('input', () => { txt.value = picker.value; });
-            txt.addEventListener('input', () => { if (/^#[0-9a-fA-F]{6}$/.test(txt.value)) picker.value = txt.value; });
-            box.append(picker, txt);
-            box.getValue = () => txt.value.trim() || '#0080ff';
-            return box;
+        if (!matched && val) {
+            const o = document.createElement('option');
+            o.value = String(val);
+            o.textContent = `${val} (atual)`;
+            o.selected = true;
+            sel.appendChild(o);
         }
+        return sel;
+    }
 
-        function _mkVinculoBuilder(valorInicial) {
-            const wrap = document.createElement('div');
-            wrap.style.cssText = 'grid-column:1 / -1;border:1px solid #e2e8f0;border-radius:8px;padding:10px;background:#f8fafc;display:flex;flex-direction:column;gap:8px;';
+    function _mkColorField(val) {
+        const box = document.createElement('div');
+        box.style.cssText = 'display:flex;gap:6px;align-items:center;';
+        const picker = document.createElement('input');
+        picker.type = 'color';
+        picker.value = _normalizarHex(val);
+        picker.style.cssText = 'width:36px;height:30px;padding:0;border:1px solid #cbd5e1;border-radius:6px;cursor:pointer;';
+        const txt = _mkInput(_normalizarHex(val));
+        txt.style.flex = '1';
+        picker.addEventListener('input', () => { txt.value = picker.value; });
+        txt.addEventListener('input', () => { if (/^#[0-9a-fA-F]{6}$/.test(txt.value)) picker.value = txt.value; });
+        box.append(picker, txt);
+        box.getValue = () => txt.value.trim() || '#0080ff';
+        return box;
+    }
 
-            const head = document.createElement('div');
-            head.textContent = '🔗 Vínculos encadeados (executados em sequência após esta ação)';
-            head.style.cssText = 'font:700 11.5px system-ui;color:#1e293b;';
+    function _mkVinculoBuilder(valorInicial, cfgWork) {
+        const wrap = document.createElement('div');
+        wrap.style.cssText = 'grid-column:1 / -1;border:1px solid #e2e8f0;border-radius:8px;padding:10px;background:#f8fafc;display:flex;flex-direction:column;gap:8px;';
 
-            const chips = document.createElement('div');
-            chips.style.cssText = 'display:flex;flex-wrap:wrap;gap:5px;';
+        const head = document.createElement('div');
+        head.textContent = '🔗 Vínculos encadeados (executados em sequência após esta ação)';
+        head.style.cssText = 'font:700 11.5px system-ui;color:#1e293b;';
 
-            const inpRaw = _mkInput(valorInicial || 'Nenhum', { placeholder: 'Ex.: AutoGigs|pec,Movimento|ag pz-,Nenhum' });
+        const chips = document.createElement('div');
+        chips.style.cssText = 'display:flex;flex-wrap:wrap;gap:5px;';
 
-            const rowAdd = document.createElement('div');
-            rowAdd.style.cssText = 'display:flex;gap:6px;align-items:center;flex-wrap:wrap;';
+        const inpRaw = _mkInput(valorInicial || 'Nenhum', { placeholder: 'Ex.: AutoGigs|pec,Movimento|ag pz-,Nenhum' });
 
-            const selCat = _mkSelect('Despacho', [
-                { value: 'Despacho', label: 'Despacho' },
-                { value: 'AutoGigs', label: 'AutoGigs (GIGS)' },
-                { value: 'Anexar', label: 'Anexar' },
-                { value: 'Comunicação', label: 'Comunicação (PEC)' },
-                { value: 'Movimento', label: 'Movimento' },
-                { value: 'Variados', label: 'Variados (Outros)' },
-                { value: 'Atualizar Pagina', label: 'Atualizar Página' },
-            ]);
-            selCat.style.width = '160px';
+        const rowAdd = document.createElement('div');
+        rowAdd.style.cssText = 'display:flex;gap:6px;align-items:center;flex-wrap:wrap;';
 
-            const selAcao = document.createElement('select');
-            selAcao.style.cssText = 'flex:1;min-width:160px;padding:6px 8px;border:1px solid #cbd5e1;border-radius:6px;font:12px system-ui;background:#fff;';
+        const opcoesGrupo = (cfgWork.grupos || []).map(g => ({ value: g.id, label: g.nome }));
+        opcoesGrupo.push({ value: '__atualizar_pagina__', label: 'Atualizar Página' });
+        const selGrp = _mkSelect(opcoesGrupo[0] ? opcoesGrupo[0].value : '', opcoesGrupo);
+        selGrp.style.width = '175px';
 
-            const btnAdd = document.createElement('button');
-            btnAdd.type = 'button';
-            btnAdd.textContent = '+ Vincular';
-            btnAdd.style.cssText = 'background:#1d4ed8;color:#fff;border:none;border-radius:6px;padding:6px 10px;font:600 11.5px system-ui;cursor:pointer;';
+        const selAcao = document.createElement('select');
+        selAcao.style.cssText = 'flex:1;min-width:160px;padding:6px 8px;border:1px solid #cbd5e1;border-radius:6px;font:12px system-ui;background:#fff;';
 
-            function popularAcoes() {
-                selAcao.innerHTML = '';
-                const v = selCat.value;
-                if (v === 'Atualizar Pagina') {
-                    const o = document.createElement('option');
-                    o.value = 'Atualizar Pagina';
-                    o.textContent = 'Atualizar Pagina';
-                    selAcao.appendChild(o);
-                    return;
-                }
-                const aba = ABAS.find(a => a.vinculoPrefix === v);
-                const lista = aba ? (cfgWork[aba.key] || []) : [];
-                for (const it of lista) {
-                    const o = document.createElement('option');
-                    o.value = it.nm_botao;
-                    o.textContent = it.nm_botao;
-                    selAcao.appendChild(o);
-                }
-            }
+        const btnAdd = document.createElement('button');
+        btnAdd.type = 'button';
+        btnAdd.textContent = '+ Vincular';
+        btnAdd.style.cssText = 'background:#1d4ed8;color:#fff;border:none;border-radius:6px;padding:6px 10px;font:600 11.5px system-ui;cursor:pointer;';
 
-            function renderChips() {
-                chips.innerHTML = '';
-                const partes = String(inpRaw.value || '').split(',').map(s => s.trim()).filter(s => s && _norm(s) !== 'nenhum');
-                if (!partes.length) {
-                    const sp = document.createElement('span');
-                    sp.textContent = 'Nenhum vínculo configurado.';
-                    sp.style.cssText = 'font-size:11px;color:#64748b;';
-                    chips.appendChild(sp);
-                    return;
-                }
-                partes.forEach((p, idx) => {
-                    const tag = document.createElement('span');
-                    tag.style.cssText = 'display:inline-flex;align-items:center;gap:5px;background:#e0e7ff;color:#1e3a8a;' +
-                        'padding:3px 8px;border-radius:999px;font:600 11px system-ui;';
-                    tag.textContent = p;
-                    const rm = document.createElement('button');
-                    rm.type = 'button';
-                    rm.textContent = '×';
-                    rm.style.cssText = 'border:none;background:transparent;color:#1e3a8a;cursor:pointer;font-weight:700;padding:0;';
-                    rm.onclick = () => {
-                        const rest = partes.filter((_, j) => j !== idx);
-                        inpRaw.value = rest.length ? rest.join(',') + ',Nenhum' : 'Nenhum';
-                        renderChips();
-                    };
-                    tag.appendChild(rm);
-                    chips.appendChild(tag);
-                });
-            }
-
-            selCat.addEventListener('change', popularAcoes);
-            btnAdd.addEventListener('click', () => {
-                if (!selAcao.value) return;
-                const novo = `${selCat.value}|${selAcao.value}`;
-                const atuais = String(inpRaw.value || '').split(',').map(s => s.trim()).filter(s => s && _norm(s) !== 'nenhum');
-                atuais.push(novo);
-                inpRaw.value = atuais.join(',') + ',Nenhum';
-                renderChips();
-            });
-            inpRaw.addEventListener('input', renderChips);
-
-            popularAcoes();
-            renderChips();
-            rowAdd.append(selCat, selAcao, btnAdd);
-            wrap.append(head, chips, rowAdd, inpRaw);
-            wrap.getValue = () => (inpRaw.value || '').trim() || 'Nenhum';
-            return wrap;
-        }
-
-        function renderFormulario() {
-            colRight.innerHTML = '';
-            const arr = cfgWork[catKey] || [];
-            if (!arr.length || selIdx < 0 || selIdx >= arr.length) {
-                const msg = document.createElement('div');
-                msg.textContent = 'Selecione uma ação à esquerda ou clique em "➕ Nova" para criar.';
-                msg.style.cssText = 'color:#64748b;font-size:13px;padding:24px 8px;';
-                colRight.appendChild(msg);
+        function popularAcoes() {
+            selAcao.innerHTML = '';
+            if (selGrp.value === '__atualizar_pagina__') {
+                const o = document.createElement('option');
+                o.value = 'Atualizar Pagina|Atualizar Pagina';
+                o.textContent = 'Atualizar Pagina';
+                selAcao.appendChild(o);
                 return;
             }
+            const g = (cfgWork.grupos || []).find(x => x.id === selGrp.value);
+            for (const it of ((g && g.itens) || [])) {
+                const pref = LABEL_TIPO[it.acaoTipo] || g.nome;
+                const o = document.createElement('option');
+                o.value = `${pref}|${it.nm_botao}`;
+                o.textContent = `${it.nm_botao} [${pref}]`;
+                selAcao.appendChild(o);
+            }
+        }
 
-            const item = arr[selIdx];
+        function renderChips() {
+            chips.innerHTML = '';
+            const partes = String(inpRaw.value || '').split(',').map(s => s.trim()).filter(s => s && _norm(s) !== 'nenhum');
+            if (!partes.length) {
+                const sp = document.createElement('span');
+                sp.textContent = 'Nenhum vínculo configurado.';
+                sp.style.cssText = 'font-size:11px;color:#64748b;';
+                chips.appendChild(sp);
+                return;
+            }
+            partes.forEach((p, idx) => {
+                const tag = document.createElement('span');
+                tag.style.cssText = 'display:inline-flex;align-items:center;gap:5px;background:#e0e7ff;color:#1e3a8a;' +
+                    'padding:3px 8px;border-radius:999px;font:600 11px system-ui;';
+                tag.textContent = p;
+                const rm = document.createElement('button');
+                rm.type = 'button';
+                rm.textContent = '×';
+                rm.style.cssText = 'border:none;background:transparent;color:#1e3a8a;cursor:pointer;font-weight:700;padding:0;';
+                rm.onclick = () => {
+                    const rest = partes.filter((_, j) => j !== idx);
+                    inpRaw.value = rest.length ? rest.join(',') + ',Nenhum' : 'Nenhum';
+                    renderChips();
+                };
+                tag.appendChild(rm);
+                chips.appendChild(tag);
+            });
+        }
+
+        selGrp.addEventListener('change', popularAcoes);
+        btnAdd.addEventListener('click', () => {
+            if (!selAcao.value) return;
+            const atuais = String(inpRaw.value || '').split(',').map(s => s.trim()).filter(s => s && _norm(s) !== 'nenhum');
+            atuais.push(selAcao.value);
+            inpRaw.value = atuais.join(',') + ',Nenhum';
+            renderChips();
+        });
+        inpRaw.addEventListener('input', renderChips);
+
+        popularAcoes();
+        renderChips();
+        rowAdd.append(selGrp, selAcao, btnAdd);
+        wrap.append(head, chips, rowAdd, inpRaw);
+        wrap.getValue = () => (inpRaw.value || '').trim() || 'Nenhum';
+        return wrap;
+    }
+
+    /**
+     * Renderiza o formulário completo de um único botão dentro de `container`.
+     * Suporta trocar de Categoria (Grupo) e de Tipo de Ação livremente.
+     */
+    function montarFormularioItem(container, cfgWork, grpIdx, itemIdx, callbacks) {
+        container.innerHTML = '';
+        const grupos = cfgWork.grupos || [];
+        const grupoAtual = grupos[grpIdx];
+        if (!grupoAtual || !Array.isArray(grupoAtual.itens) || itemIdx < 0 || itemIdx >= grupoAtual.itens.length) {
+            const msg = document.createElement('div');
+            msg.textContent = 'Selecione uma ação ou clique em "➕ Novo Botão" para criar.';
+            msg.style.cssText = 'color:#64748b;font-size:13px;padding:24px 8px;';
+            container.appendChild(msg);
+            return;
+        }
+
+        let rascunho = JSON.parse(JSON.stringify(grupoAtual.itens[itemIdx]));
+        let tipoAtual = _norm(rascunho.acaoTipo || 'despacho');
+        let grupoDestinoIdx = grpIdx;
+
+        function renderInterno() {
+            container.innerHTML = '';
+            const arr = grupoAtual.itens;
+
             const formHead = document.createElement('div');
-            formHead.style.cssText = 'display:flex;align-items:center;gap:8px;margin-bottom:12px;padding-bottom:10px;border-bottom:1px solid #e2e8f0;flex-wrap:wrap;';
+            formHead.style.cssText = 'display:flex;align-items:center;gap:6px;margin-bottom:12px;padding-bottom:10px;border-bottom:1px solid #e2e8f0;flex-wrap:wrap;';
 
             const previewBtn = document.createElement('span');
-            const corAtual = _normalizarHex(item.cor);
-            previewBtn.textContent = item.nm_botao || '(sem nome)';
+            const corAtual = _normalizarHex(rascunho.cor);
+            previewBtn.textContent = rascunho.nm_botao || '(sem nome)';
             previewBtn.style.cssText = `background:${corAtual};color:${_corTexto(corAtual)};padding:6px 12px;border-radius:6px;font:700 12px system-ui;margin-right:auto;`;
 
-            function mkActBtn(txt, bg, fn) {
+            function mkActBtn(txt, bg, title, fn) {
                 const b = document.createElement('button');
                 b.type = 'button';
                 b.textContent = txt;
-                b.style.cssText = `background:${bg};color:#fff;border:none;border-radius:6px;padding:6px 10px;font:600 11.5px system-ui;cursor:pointer;`;
+                b.title = title || '';
+                b.style.cssText = `background:${bg};color:#fff;border:none;border-radius:6px;padding:6px 9px;font:600 11.5px system-ui;cursor:pointer;`;
                 b.onclick = fn;
                 return b;
             }
 
-            const btnUp = mkActBtn('⬆️', '#475569', () => {
-                if (selIdx <= 0) return;
-                [arr[selIdx - 1], arr[selIdx]] = [arr[selIdx], arr[selIdx - 1]];
-                selIdx -= 1;
-                persistir();
-                renderTudo();
-            });
-            const btnDown = mkActBtn('⬇️', '#475569', () => {
-                if (selIdx >= arr.length - 1) return;
-                [arr[selIdx + 1], arr[selIdx]] = [arr[selIdx], arr[selIdx + 1]];
-                selIdx += 1;
-                persistir();
-                renderTudo();
-            });
-            const btnDup = mkActBtn('⧉ Duplicar', '#0284c7', () => {
-                const copia = JSON.parse(JSON.stringify(item));
-                copia.nm_botao = (copia.nm_botao || 'Ação') + ' (cópia)';
-                arr.splice(selIdx + 1, 0, copia);
-                selIdx += 1;
-                persistir('✅ Ação duplicada!');
-                renderTudo();
-            });
-            const btnDel = mkActBtn('🗑️ Excluir', '#dc2626', () => {
-                if (!window.confirm(`Excluir a ação "${item.nm_botao}"?`)) return;
-                arr.splice(selIdx, 1);
-                selIdx = Math.max(0, Math.min(selIdx, arr.length - 1));
-                persistir('🗑️ Ação excluída.');
-                renderTudo();
-            });
-
-            formHead.append(previewBtn, btnUp, btnDown, btnDup, btnDel);
+            formHead.append(
+                previewBtn,
+                mkActBtn('⬆️', '#475569', 'Mover para cima/esquerda na ordem', () => {
+                    if (itemIdx <= 0) return;
+                    [arr[itemIdx - 1], arr[itemIdx]] = [arr[itemIdx], arr[itemIdx - 1]];
+                    callbacks.onMutate(grpIdx, itemIdx - 1);
+                }),
+                mkActBtn('⬇️', '#475569', 'Mover para baixo/direita na ordem', () => {
+                    if (itemIdx >= arr.length - 1) return;
+                    [arr[itemIdx + 1], arr[itemIdx]] = [arr[itemIdx], arr[itemIdx + 1]];
+                    callbacks.onMutate(grpIdx, itemIdx + 1);
+                }),
+                mkActBtn('⧉ Duplicar', '#0284c7', 'Duplicar este botão', () => {
+                    const copia = JSON.parse(JSON.stringify(arr[itemIdx]));
+                    copia.nm_botao = (copia.nm_botao || 'Ação') + ' (cópia)';
+                    arr.splice(itemIdx + 1, 0, copia);
+                    callbacks.onMutate(grpIdx, itemIdx + 1, '✅ Ação duplicada!');
+                }),
+                mkActBtn('🗑️ Excluir', '#dc2626', 'Excluir este botão', () => {
+                    if (!window.confirm(`Excluir a ação "${arr[itemIdx].nm_botao}"?`)) return;
+                    arr.splice(itemIdx, 1);
+                    callbacks.onMutate(grpIdx, Math.max(0, Math.min(itemIdx, arr.length - 1)), '🗑️ Ação excluída.', true);
+                })
+            );
 
             const grid = document.createElement('div');
             grid.style.cssText = 'display:grid;grid-template-columns:1fr 1fr;gap:10px 12px;';
@@ -541,47 +443,59 @@
                 grid.appendChild(_mkField(label, el, full));
             }
 
-            // Campos comuns
-            addField('nm_botao', 'Nome do botão *', _mkInput(item.nm_botao));
-            addField('cor', 'Cor do botão', _mkColorField(item.cor));
+            // Seletores modulares: Categoria (Grupo) + Tipo de Ação
+            const selGrupo = _mkSelect(String(grupoDestinoIdx), grupos.map((g, idx) => ({ value: String(idx), label: g.nome })));
+            selGrupo.addEventListener('change', () => { grupoDestinoIdx = Number(selGrupo.value); });
+            grid.appendChild(_mkField('📁 Categoria (Aba no Dock)', selGrupo));
 
-            if (catKey !== 'aaVariados') {
-                addField('visibilidade', 'Visibilidade / Fase', _mkSelect(item.visibilidade || 'sim', [
-                    { value: 'sim', label: 'Sempre visível (sim)' },
-                    { value: 'nao', label: 'Oculto (apenas vínculo / modo Todos)' },
-                    { value: 'conhecimento', label: 'Somente Conhecimento' },
-                    { value: 'liquidacao', label: 'Somente Liquidação' },
-                    { value: 'execucao', label: 'Somente Execução' },
-                ]));
-            }
+            const selTipoAcao = _mkSelect(tipoAtual, TIPOS_ACAO.map(t => ({ value: t.value, label: t.label })));
+            selTipoAcao.addEventListener('change', () => {
+                const novoTipo = selTipoAcao.value;
+                const base = _novoItemPadrao(novoTipo);
+                // Preserva nome, cor, visibilidade e vínculos ao trocar o tipo de ação
+                rascunho = Object.assign(base, {
+                    nm_botao: (campos.nm_botao && campos.nm_botao.value) || rascunho.nm_botao,
+                    cor: (campos.cor && campos.cor.getValue()) || rascunho.cor,
+                    visibilidade: (campos.visibilidade && campos.visibilidade.value) || rascunho.visibilidade || 'sim',
+                    vinculo: rascunho.vinculo || 'Nenhum',
+                    acaoTipo: novoTipo,
+                });
+                tipoAtual = novoTipo;
+                renderInterno();
+            });
+            grid.appendChild(_mkField('⚡ Tipo de Ação', selTipoAcao));
+
+            // Campos comuns
+            addField('nm_botao', 'Nome do botão *', _mkInput(rascunho.nm_botao));
+            addField('cor', 'Cor do botão', _mkColorField(rascunho.cor));
+            addField('visibilidade', 'Visibilidade / Fase', _mkSelect(rascunho.visibilidade || 'sim', [
+                { value: 'sim', label: 'Sempre visível (sim)' },
+                { value: 'nao', label: 'Oculto (apenas vínculo / modo Todos)' },
+                { value: 'conhecimento', label: 'Somente Conhecimento' },
+                { value: 'liquidacao', label: 'Somente Liquidação' },
+                { value: 'execucao', label: 'Somente Execução' },
+            ]));
 
             let cmdBuilder = null;
             let vinculoBuilder = null;
 
-            // Campos específicos por categoria
-            if (catKey === 'aaDespacho') {
-                addField('tipo', 'Tipo de Conclusão / Ato', _mkInput(item.tipo, {
+            // Campos específicos por acaoTipo
+            if (tipoAtual === 'despacho') {
+                addField('tipo', 'Tipo de Conclusão / Ato', _mkInput(rascunho.tipo, {
                     datalist: ['Despacho', 'Homologação de C', 'Homologação de Acordo', 'Sobrestamento', 'Sobrestamento /', 'IDPJ', 'BACEN /', 'Extinção da', 'Admiss', 'Decisão geral'],
                 }));
-                addField('modelo', 'Nome do Modelo PJe *', _mkInput(item.modelo, { placeholder: 'Ex.: xsmeios, hccl., xreiteracalcrcte' }));
-                addField('descricao', 'Descrição do Documento', _mkInput(item.descricao));
-                addField('sigilo', 'Sigilo', _mkSelect(item.sigilo || 'nao', [
-                    { value: 'nao', label: 'Não' },
-                    { value: 'sim', label: 'Sim' },
-                ]));
-                addField('assinar', 'Assinar (flag)', _mkSelect(item.assinar || 'nao', [
-                    { value: 'nao', label: 'Não (apenas minutar)' },
-                    { value: 'sim', label: 'Sim' },
-                ]));
-                addField('juiz', 'Juiz (opcional)', _mkInput(item.juiz));
-                addField('responsavel', 'Responsável (opcional)', _mkInput(item.responsavel));
+                addField('modelo', 'Nome do Modelo PJe *', _mkInput(rascunho.modelo, { placeholder: 'Ex.: xsmeios, hccl., xreiteracalcrcte' }));
+                addField('descricao', 'Descrição do Documento', _mkInput(rascunho.descricao));
+                addField('sigilo', 'Sigilo', _mkSelect(rascunho.sigilo || 'nao', [{ value: 'nao', label: 'Não' }, { value: 'sim', label: 'Sim' }]));
+                addField('assinar', 'Assinar (flag)', _mkSelect(rascunho.assinar || 'nao', [{ value: 'nao', label: 'Não (apenas minutar)' }, { value: 'sim', label: 'Sim' }]));
+                addField('juiz', 'Juiz (opcional)', _mkInput(rascunho.juiz));
+                addField('responsavel', 'Responsável (opcional)', _mkInput(rascunho.responsavel));
 
-                // Construtor visual de comandosEspeciais para Despacho
-                const cmdMap = _parseCmd(item.comandosEspeciais);
+                const cmdMap = _parseCmd(rascunho.comandosEspeciais);
                 const boxCmd = document.createElement('div');
                 boxCmd.style.cssText = 'grid-column:1 / -1;border:1px solid #e2e8f0;border-radius:8px;padding:10px;background:#f8fafc;display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;';
                 const hCmd = document.createElement('div');
-                hCmd.textContent = '⚡ Comandos Especiais (Intimações / Prazo / PEC / Movimento)';
+                hCmd.textContent = '⚡ Comandos Especiais (Intimações / Prazo / Perito / Domicílio / PEC / Movimento)';
                 hCmd.style.cssText = 'grid-column:1 / -1;font:700 11.5px system-ui;color:#1e293b;';
 
                 const cIntimar = _mkSelect(cmdMap.intimar || 'sim', [{ value: 'sim', label: 'Sim' }, { value: 'não', label: 'Não' }]);
@@ -600,7 +514,7 @@
                     datalist: ['nenhum', '272', '276', '466', '11382', '50142', '(196),(595)', '(196),(7642)', '(196),(7635)', '(219),(7637),POLO ATIVO', '(220),(7637),POLO ATIVO', '(1059),(69)'],
                 });
                 if (cMov._datalistEl) datalists.push(cMov._datalistEl);
-                const cRaw = _mkInput(item.comandosEspeciais || '');
+                const cRaw = _mkInput(rascunho.comandosEspeciais || '');
 
                 function syncDespCmd() {
                     cRaw.value = `[intimar:${cIntimar.value};prazo:${cPrazo.value.trim()};destinatario:${cDest.value};perito:${cPerito.value};domicilio:${cDomicilio.value};enviarpec:${cPec.value};movimento:${cMov.value.trim() || 'nenhum'};]`;
@@ -621,67 +535,60 @@
                 );
                 grid.appendChild(boxCmd);
                 cmdBuilder = () => cRaw.value.trim();
-            } else if (catKey === 'aaAutogigs') {
-                addField('tipo', 'Tipo GIGS', _mkSelect(item.tipo || 'prazo', [
+            } else if (tipoAtual === 'autogigs') {
+                addField('tipo', 'Tipo GIGS', _mkSelect(rascunho.tipo || 'prazo', [
                     { value: 'prazo', label: 'Prazo (atividade)' },
                     { value: 'comentario', label: 'Comentário' },
                     { value: 'lembrete', label: 'Lembrete (post-it)' },
                     { value: 'preparo', label: 'Preparo' },
                 ]));
-                addField('tipo_atividade', 'Tipo Atividade / Título Lembrete', _mkInput(item.tipo_atividade || 'Prazo'));
-                addField('prazo', 'Prazo (dias, -1, dd/mm/aaaa ou LOCAL)', _mkInput(item.prazo));
-                addField('salvar', 'Salvar automaticamente?', _mkSelect(item.salvar || 'sim', [
-                    { value: 'sim', label: 'Sim' },
-                    { value: 'nao', label: 'Não' },
-                ]));
-                addField('responsavel', 'Responsável (nome/parcial)', _mkInput(item.responsavel));
-                addField('responsavel_processo', 'Responsável do Processo', _mkInput(item.responsavel_processo));
-                addField('observacao', 'Observação / Texto', _mkInput(item.observacao, { textarea: true, rows: 3 }), true);
-            } else if (catKey === 'aaAnexar') {
-                addField('tipo', 'Tipo de Documento', _mkInput(item.tipo || 'Certidão', {
+                addField('tipo_atividade', 'Tipo Atividade / Título Lembrete', _mkInput(rascunho.tipo_atividade || 'Prazo'));
+                addField('prazo', 'Prazo (dias, -1, dd/mm/aaaa ou LOCAL)', _mkInput(rascunho.prazo));
+                addField('salvar', 'Salvar automaticamente?', _mkSelect(rascunho.salvar || 'sim', [{ value: 'sim', label: 'Sim' }, { value: 'nao', label: 'Não' }]));
+                addField('responsavel', 'Responsável (nome/parcial)', _mkInput(rascunho.responsavel));
+                addField('responsavel_processo', 'Responsável do Processo', _mkInput(rascunho.responsavel_processo));
+                addField('observacao', 'Observação / Texto', _mkInput(rascunho.observacao, { textarea: true, rows: 3 }), true);
+            } else if (tipoAtual === 'anexar') {
+                addField('tipo', 'Tipo de Documento', _mkInput(rascunho.tipo || 'Certidão', {
                     datalist: ['Certidão', 'Planilha de a', 'Extrato Bancário', 'Ofício', 'Mandado'],
                 }));
-                addField('modelo', 'Modelo PJe (ou "PDF")', _mkInput(item.modelo, { placeholder: 'Ex.: xs carta, xteim, PDF' }));
-                addField('descricao', 'Descrição / Título', _mkInput(item.descricao));
-                addField('sigilo', 'Sigilo / Visibilidade', _mkSelect(item.sigilo || 'não', [
+                addField('modelo', 'Modelo PJe (ou "PDF")', _mkInput(rascunho.modelo, { placeholder: 'Ex.: xs carta, xteim, PDF' }));
+                addField('descricao', 'Descrição / Título', _mkInput(rascunho.descricao));
+                addField('sigilo', 'Sigilo / Visibilidade', _mkSelect(rascunho.sigilo || 'não', [
                     { value: 'não', label: 'Não sigiloso' },
                     { value: 'sim', label: 'Sigiloso (sem visibilidade extra)' },
                     { value: 'sim[Polo Ativo]', label: 'Sigiloso + Visibilidade Polo Ativo' },
                     { value: 'sim[Polo Passivo]', label: 'Sigiloso + Visibilidade Polo Passivo' },
                 ]));
-                addField('assinar', 'Assinar (flag)', _mkSelect(item.assinar || 'não', [
-                    { value: 'não', label: 'Não' },
-                    { value: 'sim', label: 'Sim' },
-                ]));
-            } else if (catKey === 'aaComunicacao') {
-                addField('tipo', 'Tipo de Expediente', _mkSelect(item.tipo || 'Intimação', [
+                addField('assinar', 'Assinar (flag)', _mkSelect(rascunho.assinar || 'não', [{ value: 'não', label: 'Não' }, { value: 'sim', label: 'Sim' }]));
+            } else if (tipoAtual === 'comunicacao') {
+                addField('tipo', 'Tipo de Expediente', _mkSelect(rascunho.tipo || 'Intimação', [
                     { value: 'Intimação', label: 'Intimação' },
                     { value: 'Notificação Inicial', label: 'Notificação Inicial' },
                     { value: 'Mandado', label: 'Mandado' },
                     { value: 'Edital', label: 'Edital' },
                     { value: 'Ofício', label: 'Ofício' },
                 ]));
-                addField('subtipo', 'Subtipo Documento', _mkSelect(item.subtipo || 'Intimação', [
+                addField('subtipo', 'Subtipo Documento', _mkSelect(rascunho.subtipo || 'Intimação', [
                     { value: 'Intimação', label: 'Intimação' },
                     { value: 'Notificação', label: 'Notificação' },
                     { value: 'Mandado', label: 'Mandado' },
                     { value: 'Edital', label: 'Edital' },
                     { value: 'Ofício', label: 'Ofício' },
                 ]));
-                addField('tipo_prazo', 'Tipo de Prazo', _mkSelect(item.tipo_prazo || 'Dias Úteis', [
+                addField('tipo_prazo', 'Tipo de Prazo', _mkSelect(rascunho.tipo_prazo || 'Dias Úteis', [
                     { value: 'Dias Úteis', label: 'Dias Úteis' },
                     { value: 'Dias Corridos', label: 'Dias Corridos' },
                     { value: 'Sem Prazo', label: 'Sem Prazo' },
                 ]));
-                addField('prazo', 'Prazo (dias)', _mkInput(item.prazo || '5'));
-                addField('modelo', 'Nome do Modelo PJe *', _mkInput(item.modelo));
-                addField('descricao', 'Descrição', _mkInput(item.descricao));
-                addField('sigilo', 'Sigilo', _mkSelect(item.sigilo || 'nao', [{ value: 'nao', label: 'Não' }, { value: 'sim', label: 'Sim' }]));
-                addField('salvar', 'Salvar automaticamente?', _mkSelect(item.salvar || 'nao', [{ value: 'nao', label: 'Não' }, { value: 'sim', label: 'Sim' }]));
-                addField('fluxo', 'Fluxo', _mkSelect(item.fluxo || 'nao', [{ value: 'nao', label: 'Não' }, { value: 'sim', label: 'Sim' }]));
+                addField('prazo', 'Prazo (dias)', _mkInput(rascunho.prazo || '5'));
+                addField('modelo', 'Nome do Modelo PJe *', _mkInput(rascunho.modelo));
+                addField('descricao', 'Descrição', _mkInput(rascunho.descricao));
+                addField('sigilo', 'Sigilo', _mkSelect(rascunho.sigilo || 'nao', [{ value: 'nao', label: 'Não' }, { value: 'sim', label: 'Sim' }]));
+                addField('salvar', 'Salvar automaticamente?', _mkSelect(rascunho.salvar || 'nao', [{ value: 'nao', label: 'Não' }, { value: 'sim', label: 'Sim' }]));
+                addField('fluxo', 'Fluxo', _mkSelect(rascunho.fluxo || 'nao', [{ value: 'nao', label: 'Não' }, { value: 'sim', label: 'Sim' }]));
 
-                // Construtor visual de comandosEspeciais para PEC
-                const cmdMap = _parseCmd(item.comandosEspeciais);
+                const cmdMap = _parseCmd(rascunho.comandosEspeciais);
                 const boxCmd = document.createElement('div');
                 boxCmd.style.cssText = 'grid-column:1 / -1;border:1px solid #e2e8f0;border-radius:8px;padding:10px;background:#f8fafc;display:flex;flex-direction:column;gap:8px;';
                 const hCmd = document.createElement('div');
@@ -692,11 +599,10 @@
                 rowFlags.style.cssText = 'display:flex;flex-wrap:wrap;gap:12px;';
                 const flags = ['ativo', 'passivo', 'terceiros', 'assinar', 'trt', 'autoridade'];
                 const checks = {};
-                const cRaw = _mkInput(item.comandosEspeciais || '');
+                const cRaw = _mkInput(rascunho.comandosEspeciais || '');
 
                 function syncPecCmd() {
-                    const parts = flags.map(f => `${f}:${checks[f].checked ? 'sim' : 'não'}`);
-                    cRaw.value = `[${parts.join(';')};]`;
+                    cRaw.value = `[${flags.map(f => `${f}:${checks[f].checked ? 'sim' : 'não'}`).join(';')};]`;
                 }
                 for (const f of flags) {
                     const lbl = document.createElement('label');
@@ -712,8 +618,8 @@
                 boxCmd.append(hCmd, rowFlags, cRaw);
                 grid.appendChild(boxCmd);
                 cmdBuilder = () => cRaw.value.trim();
-            } else if (catKey === 'aaMovimento') {
-                addField('destino', 'Tarefa / Destino *', _mkInput(item.destino, {
+            } else if (tipoAtual === 'movimento') {
+                addField('destino', 'Tarefa / Destino *', _mkInput(rascunho.destino, {
                     datalist: [
                         'Iniciar execução',
                         'Aguardando Prazo',
@@ -726,10 +632,10 @@
                         'Sobrestamento[declaração incidente 10/08/2024]',
                     ],
                 }), true);
-                addField('chip', 'Chip (opcional)', _mkInput(item.chip));
-                addField('responsavel', 'Responsável (opcional)', _mkInput(item.responsavel));
-            } else if (catKey === 'aaVariados' || catKey === 'aaFerramentas') {
-                addField('id', 'Ação Interna API', _mkSelect(item.id || 'Atualizar Timeline', [
+                addField('chip', 'Chip (opcional)', _mkInput(rascunho.chip));
+                addField('responsavel', 'Responsável (opcional)', _mkInput(rascunho.responsavel));
+            } else {
+                addField('id', 'Ação Interna API', _mkSelect(rascunho.id || 'Atualizar Timeline', [
                     { value: 'Guardar Dados Partes', label: 'Guardar Dados das Partes (API + Clipboard)' },
                     { value: 'Juizo 100 Digital', label: '100% Digital — Alternar (API)' },
                     { value: 'Juizo 100 Digital On', label: '100% Digital — Ativar (API)' },
@@ -745,14 +651,16 @@
                 ]), true);
             }
 
-            if (catKey !== 'aaVariados') {
-                vinculoBuilder = _mkVinculoBuilder(item.vinculo);
-                grid.appendChild(vinculoBuilder);
+            vinculoBuilder = _mkVinculoBuilder(rascunho.vinculo, cfgWork);
+            grid.appendChild(vinculoBuilder);
+
+            const footer = document.createElement('div');
+            footer.style.cssText = 'margin-top:14px;padding-top:12px;border-top:1px solid #e2e8f0;display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;';
+
+            if (callbacks.extraFooterBtns) {
+                for (const b of callbacks.extraFooterBtns) footer.appendChild(b);
             }
 
-            // Botão Salvar alterações
-            const footer = document.createElement('div');
-            footer.style.cssText = 'margin-top:14px;padding-top:12px;border-top:1px solid #e2e8f0;display:flex;justify-content:flex-end;gap:8px;';
             const btnSalvar = document.createElement('button');
             btnSalvar.type = 'button';
             btnSalvar.textContent = '💾 Salvar Ação';
@@ -764,18 +672,27 @@
                     mostrarToast('❌ Informe o nome do botão.', '#b91c1c', 3000);
                     return;
                 }
-                const atualizado = Object.assign({}, item);
+                const atualizado = Object.assign({}, rascunho, { acaoTipo: tipoAtual });
                 for (const [k, el] of Object.entries(campos)) {
                     atualizado[k] = typeof el.getValue === 'function' ? el.getValue() : el.value;
                 }
                 if (cmdBuilder) atualizado.comandosEspeciais = cmdBuilder();
                 if (vinculoBuilder) atualizado.vinculo = vinculoBuilder.getValue();
-                arr[selIdx] = atualizado;
-                persistir(`✅ Ação "${atualizado.nm_botao}" salva!`);
-                renderTudo();
+
+                let finalGrpIdx = grpIdx;
+                let finalItemIdx = itemIdx;
+                if (grupoDestinoIdx !== grpIdx && grupos[grupoDestinoIdx]) {
+                    arr.splice(itemIdx, 1);
+                    grupos[grupoDestinoIdx].itens.push(atualizado);
+                    finalGrpIdx = grupoDestinoIdx;
+                    finalItemIdx = grupos[grupoDestinoIdx].itens.length - 1;
+                    callbacks.onMutate(finalGrpIdx, finalItemIdx, `✅ "${atualizado.nm_botao}" movida para "${grupos[finalGrpIdx].nome}" e salva!`, true);
+                } else {
+                    arr[itemIdx] = atualizado;
+                    callbacks.onMutate(finalGrpIdx, finalItemIdx, `✅ Ação "${atualizado.nm_botao}" salva!`, true);
+                }
             };
 
-            // Preview vivo de nome e cor
             campos.nm_botao.addEventListener('input', () => { previewBtn.textContent = campos.nm_botao.value || '(sem nome)'; });
             campos.cor.addEventListener('input', () => {
                 const c = _normalizarHex(campos.cor.getValue());
@@ -784,42 +701,303 @@
             });
 
             footer.appendChild(btnSalvar);
-            colRight.append(formHead, grid, ...datalists, footer);
+            container.append(formHead, grid, ...datalists, footer);
+        }
+
+        renderInterno();
+    }
+
+    // ═══════════════════════════════════════════════════════════════════════
+    // MODAL INDIVIDUAL (botão direito em qualquer botão do dock)
+    // ═══════════════════════════════════════════════════════════════════════
+    function abrirModalBotaoIndividual(getCfg, setCfg, onSaved, grpIdx, itemIdx) {
+        const antigo = document.getElementById(MODAL_ID);
+        if (antigo) antigo.remove();
+
+        let cfgWork = JSON.parse(JSON.stringify(getCfg()));
+        let curGrp = grpIdx;
+        let curIdx = itemIdx;
+
+        const overlay = document.createElement('div');
+        overlay.id = MODAL_ID;
+        overlay.style.cssText = 'position:fixed;inset:0;z-index:2147483645;background:rgba(15,23,42,.58);' +
+            'display:flex;align-items:center;justify-content:center;font-family:system-ui,-apple-system,sans-serif;padding:16px;';
+
+        const dlg = document.createElement('div');
+        dlg.style.cssText = 'width:680px;max-width:95vw;max-height:86vh;background:#fff;' +
+            'border-radius:12px;box-shadow:0 24px 60px rgba(0,0,0,.42);display:flex;flex-direction:column;overflow:hidden;';
+
+        const topbar = document.createElement('div');
+        topbar.style.cssText = 'padding:10px 14px;background:#0f172a;color:#fff;display:flex;align-items:center;gap:8px;';
+        const titulo = document.createElement('div');
+        const nomeIni = ((cfgWork.grupos[curGrp] || {}).itens || [])[curIdx]?.nm_botao || 'Ação';
+        titulo.textContent = `✏️ Configurar Botão — ${nomeIni}`;
+        titulo.style.cssText = 'font:700 13.5px system-ui;margin-right:auto;';
+
+        const btnGerenciar = document.createElement('button');
+        btnGerenciar.type = 'button';
+        btnGerenciar.textContent = '⚙️ Gerenciar Tudo';
+        btnGerenciar.style.cssText = 'background:#334155;color:#fff;border:none;border-radius:6px;padding:6px 10px;font:600 11.5px system-ui;cursor:pointer;';
+        btnGerenciar.onclick = () => {
+            overlay.remove();
+            abrirModalGerenciador(getCfg, setCfg, onSaved, { grpIdx: curGrp, itemIdx: curIdx });
+        };
+
+        const btnClose = document.createElement('button');
+        btnClose.type = 'button';
+        btnClose.textContent = '✕ Fechar';
+        btnClose.style.cssText = 'background:#475569;color:#fff;border:none;border-radius:6px;padding:6px 10px;font:600 11.5px system-ui;cursor:pointer;';
+        btnClose.onclick = () => overlay.remove();
+
+        topbar.append(titulo, btnGerenciar, btnClose);
+
+        const bodyBox = document.createElement('div');
+        bodyBox.style.cssText = 'flex:1;overflow-y:auto;padding:14px 16px;';
+
+        dlg.append(topbar, bodyBox);
+        overlay.append(dlg);
+        document.body.appendChild(overlay);
+        overlay.addEventListener('click', e => { if (e.target === overlay) overlay.remove(); });
+
+        function render() {
+            const g = cfgWork.grupos[curGrp];
+            const it = g && g.itens[curIdx];
+            if (!it) {
+                overlay.remove();
+                return;
+            }
+            titulo.textContent = `✏️ Configurar Botão — ${it.nm_botao} (${g.nome})`;
+            montarFormularioItem(bodyBox, cfgWork, curGrp, curIdx, {
+                onMutate(novoGrp, novoIdx, msg, fecharSeSalvo) {
+                    cfgWork = window.PjeActionsConfig.save(cfgWork);
+                    setCfg(cfgWork);
+                    curGrp = novoGrp;
+                    curIdx = novoIdx;
+                    onSaved(cfgWork.grupos[curGrp]?.id);
+                    if (msg) mostrarToast(msg, '#15803d', 3000);
+                    if (fecharSeSalvo && msg && (msg.includes('salva') || msg.includes('excluída'))) {
+                        overlay.remove();
+                    } else {
+                        render();
+                    }
+                },
+            });
+        }
+
+        render();
+    }
+
+    // ═══════════════════════════════════════════════════════════════════════
+    // MODAL GERENCIADOR COMPLETO (Categorias + Botões + JSON Import/Export)
+    // ═══════════════════════════════════════════════════════════════════════
+    function abrirModalGerenciador(getCfg, setCfg, onSaved, focoInicial) {
+        const antigo = document.getElementById(MODAL_ID);
+        if (antigo) antigo.remove();
+
+        let cfgWork = JSON.parse(JSON.stringify(getCfg()));
+        let curGrpIdx = (focoInicial && typeof focoInicial.grpIdx === 'number') ? focoInicial.grpIdx : 0;
+        if (curGrpIdx < 0 || curGrpIdx >= cfgWork.grupos.length) curGrpIdx = 0;
+        let curItemIdx = (focoInicial && typeof focoInicial.itemIdx === 'number') ? focoInicial.itemIdx : 0;
+        let buscaLista = '';
+
+        const overlay = document.createElement('div');
+        overlay.id = MODAL_ID;
+        overlay.style.cssText = 'position:fixed;inset:0;z-index:2147483645;background:rgba(15,23,42,.58);' +
+            'display:flex;align-items:center;justify-content:center;font-family:system-ui,-apple-system,sans-serif;padding:16px;';
+
+        const dlg = document.createElement('div');
+        dlg.style.cssText = 'width:1020px;max-width:96vw;height:86vh;max-height:780px;background:#fff;' +
+            'border-radius:12px;box-shadow:0 24px 60px rgba(0,0,0,.42);display:flex;flex-direction:column;overflow:hidden;';
+
+        const topbar = document.createElement('div');
+        topbar.style.cssText = 'padding:10px 14px;background:#0f172a;color:#fff;display:flex;align-items:center;gap:7px;flex-wrap:wrap;';
+
+        const titulo = document.createElement('div');
+        titulo.textContent = '⚙️ PJeActions — Gerenciador Modular (Categorias & Botões)';
+        titulo.style.cssText = 'font:700 13.5px/1.2 system-ui,sans-serif;margin-right:auto;';
+
+        const fileInput = document.createElement('input');
+        fileInput.type = 'file';
+        fileInput.accept = '.json,application/json';
+        fileInput.style.display = 'none';
+
+        function mkTopBtn(txt, bg, title) {
+            const b = document.createElement('button');
+            b.type = 'button';
+            b.textContent = txt;
+            b.title = title || '';
+            b.style.cssText = `background:${bg};color:#fff;border:none;border-radius:6px;padding:6px 10px;font:600 11.5px/1 system-ui;cursor:pointer;`;
+            return b;
+        }
+
+        const btnImportFile = mkTopBtn('📂 Importar JSON (+PJe / Modular)', '#2563eb', 'Importa arquivo .json (PJeActions modular ou backup do +PJe) sobrescrevendo a config atual');
+        const btnPasteJson = mkTopBtn('📋 Colar JSON', '#334155', 'Colar JSON de backup (+PJe ou PJeActions modular)');
+        const btnExportJson = mkTopBtn('💾 Exportar JSON', '#0f766e', 'Baixa sua configuração completa em JSON simples');
+        const btnReset = mkTopBtn('↺ Padrão', '#b91c1c', 'Restaura a configuração padrão embutida');
+        const btnClose = mkTopBtn('✕ Fechar', '#475569', 'Fechar gerenciador');
+
+        topbar.append(titulo, fileInput, btnImportFile, btnPasteJson, btnExportJson, btnReset, btnClose);
+
+        // Barra de categorias + controles de categoria
+        const catRow = document.createElement('div');
+        catRow.style.cssText = 'display:flex;align-items:center;background:#f1f5f9;border-bottom:1px solid #cbd5e1;padding:4px 8px;gap:6px;';
+
+        const catTabs = document.createElement('div');
+        catTabs.style.cssText = 'flex:1;display:flex;gap:3px;overflow-x:auto;padding-bottom:2px;';
+
+        const catCtrl = document.createElement('div');
+        catCtrl.style.cssText = 'display:flex;gap:4px;flex-shrink:0;';
+
+        function mkMiniBtn(txt, bg, title, fn) {
+            const b = document.createElement('button');
+            b.type = 'button';
+            b.textContent = txt;
+            b.title = title || '';
+            b.style.cssText = `background:${bg};color:#fff;border:none;border-radius:5px;padding:4px 7px;font:600 11px system-ui;cursor:pointer;`;
+            b.onclick = fn;
+            return b;
+        }
+
+        const btnNovaCat = mkMiniBtn('+ Categoria', '#15803d', 'Criar nova categoria/aba personalizada', () => {
+            const nome = window.prompt('Nome da nova categoria/aba:');
+            if (!nome || !nome.trim()) return;
+            let id = _slugId(nome);
+            while (cfgWork.grupos.some(g => g.id === id)) id += '_1';
+            cfgWork.grupos.push({ id, nome: nome.trim(), itens: [] });
+            curGrpIdx = cfgWork.grupos.length - 1;
+            curItemIdx = 0;
+            persistir(`✅ Categoria "${nome.trim()}" criada!`);
+            renderTudo();
+        });
+
+        const btnRenCat = mkMiniBtn('✏️', '#475569', 'Renomear categoria selecionada', () => {
+            const g = cfgWork.grupos[curGrpIdx];
+            if (!g) return;
+            const novo = window.prompt('Novo nome da categoria:', g.nome);
+            if (!novo || !novo.trim()) return;
+            g.nome = novo.trim();
+            persistir(`✅ Categoria renomeada para "${g.nome}".`);
+            renderTudo();
+        });
+
+        const btnLeftCat = mkMiniBtn('◀', '#475569', 'Mover aba para esquerda', () => {
+            if (curGrpIdx <= 0) return;
+            [cfgWork.grupos[curGrpIdx - 1], cfgWork.grupos[curGrpIdx]] = [cfgWork.grupos[curGrpIdx], cfgWork.grupos[curGrpIdx - 1]];
+            curGrpIdx -= 1;
+            persistir();
+            renderTudo();
+        });
+
+        const btnRightCat = mkMiniBtn('▶', '#475569', 'Mover aba para direita', () => {
+            if (curGrpIdx >= cfgWork.grupos.length - 1) return;
+            [cfgWork.grupos[curGrpIdx + 1], cfgWork.grupos[curGrpIdx]] = [cfgWork.grupos[curGrpIdx], cfgWork.grupos[curGrpIdx + 1]];
+            curGrpIdx += 1;
+            persistir();
+            renderTudo();
+        });
+
+        const btnDelCat = mkMiniBtn('🗑️', '#dc2626', 'Excluir categoria selecionada', () => {
+            if (cfgWork.grupos.length <= 1) {
+                mostrarToast('⚠️ É preciso manter pelo menos 1 categoria.', '#b45309', 3000);
+                return;
+            }
+            const g = cfgWork.grupos[curGrpIdx];
+            if (!g) return;
+            if (g.itens.length > 0) {
+                const mover = window.confirm(
+                    `A categoria "${g.nome}" possui ${g.itens.length} botão(ões).\n\n` +
+                    `Clique OK para MOVER esses botões para a 1ª categoria restante e excluir "${g.nome}", ` +
+                    `ou Cancelar para abortar.`
+                );
+                if (!mover) return;
+                const destino = cfgWork.grupos[curGrpIdx === 0 ? 1 : 0];
+                destino.itens.push(...g.itens);
+            } else if (!window.confirm(`Excluir a categoria vazia "${g.nome}"?`)) {
+                return;
+            }
+            cfgWork.grupos.splice(curGrpIdx, 1);
+            curGrpIdx = Math.max(0, Math.min(curGrpIdx, cfgWork.grupos.length - 1));
+            curItemIdx = 0;
+            persistir(`🗑️ Categoria "${g.nome}" removida.`);
+            renderTudo();
+        });
+
+        catCtrl.append(btnNovaCat, btnRenCat, btnLeftCat, btnRightCat, btnDelCat);
+        catRow.append(catTabs, catCtrl);
+
+        // Corpo 2 colunas
+        const main = document.createElement('div');
+        main.style.cssText = 'flex:1;display:flex;min-height:0;overflow:hidden;';
+
+        const colLeft = document.createElement('div');
+        colLeft.style.cssText = 'width:295px;min-width:240px;border-right:1px solid #e2e8f0;display:flex;flex-direction:column;background:#f8fafc;';
+
+        const leftTools = document.createElement('div');
+        leftTools.style.cssText = 'padding:8px;border-bottom:1px solid #e2e8f0;display:flex;gap:5px;';
+        const inpFiltro = document.createElement('input');
+        inpFiltro.type = 'search';
+        inpFiltro.placeholder = 'Filtrar nesta aba...';
+        inpFiltro.style.cssText = 'flex:1;padding:5px 7px;border:1px solid #cbd5e1;border-radius:6px;font-size:12px;';
+        const btnNova = document.createElement('button');
+        btnNova.type = 'button';
+        btnNova.textContent = '➕ Novo';
+        btnNova.title = 'Criar novo botão nesta categoria (qualquer Tipo de Ação)';
+        btnNova.style.cssText = 'background:#15803d;color:#fff;border:none;border-radius:6px;padding:5px 9px;font:600 11.5px system-ui;cursor:pointer;';
+        leftTools.append(inpFiltro, btnNova);
+
+        const listBox = document.createElement('div');
+        listBox.style.cssText = 'flex:1;overflow-y:auto;padding:6px;display:flex;flex-direction:column;gap:4px;';
+        colLeft.append(leftTools, listBox);
+
+        const colRight = document.createElement('div');
+        colRight.style.cssText = 'flex:1;overflow-y:auto;padding:14px 16px;background:#fff;';
+
+        main.append(colLeft, colRight);
+        dlg.append(topbar, catRow, main);
+        overlay.append(dlg);
+        document.body.appendChild(overlay);
+
+        function persistir(msgToast) {
+            cfgWork = window.PjeActionsConfig.save(cfgWork);
+            setCfg(cfgWork);
+            onSaved(cfgWork.grupos[curGrpIdx]?.id);
+            if (msgToast) mostrarToast(msgToast, '#15803d', 3000);
         }
 
         function renderTudo() {
-            // Abas de categoria
-            catBar.innerHTML = '';
-            for (const aba of ABAS) {
-                const count = (cfgWork[aba.key] || []).length;
+            if (curGrpIdx < 0 || curGrpIdx >= cfgWork.grupos.length) curGrpIdx = 0;
+            const gAtual = cfgWork.grupos[curGrpIdx];
+            if (gAtual && curItemIdx >= gAtual.itens.length) curItemIdx = Math.max(0, gAtual.itens.length - 1);
+
+            catTabs.innerHTML = '';
+            cfgWork.grupos.forEach((g, idx) => {
                 const b = document.createElement('button');
                 b.type = 'button';
-                b.textContent = `${aba.label} (${count})`;
-                const active = aba.key === catKey;
-                b.style.cssText = `padding:8px 11px;border:none;background:${active ? '#fff' : 'transparent'};` +
-                    `border-bottom:2px solid ${active ? '#2563eb' : 'transparent'};font-size:12px;` +
-                    `font-weight:${active ? '700' : '500'};color:${active ? '#1d4ed8' : '#475569'};cursor:pointer;`;
+                b.textContent = `${g.nome} (${(g.itens || []).length})`;
+                const active = idx === curGrpIdx;
+                b.style.cssText = `padding:6px 10px;border:none;border-radius:6px 6px 0 0;white-space:nowrap;` +
+                    `background:${active ? '#fff' : 'transparent'};border-bottom:2px solid ${active ? '#2563eb' : 'transparent'};` +
+                    `font-size:12px;font-weight:${active ? '700' : '500'};color:${active ? '#1d4ed8' : '#475569'};cursor:pointer;`;
                 b.onclick = () => {
-                    catKey = aba.key;
-                    selIdx = 0;
+                    curGrpIdx = idx;
+                    curItemIdx = 0;
                     buscaLista = '';
                     inpFiltro.value = '';
                     renderTudo();
                 };
-                catBar.appendChild(b);
-            }
+                catTabs.appendChild(b);
+            });
 
-            // Lista da esquerda
             listBox.innerHTML = '';
-            const arr = cfgWork[catKey] || [];
+            const arr = (gAtual && gAtual.itens) || [];
             const q = _norm(buscaLista);
             arr.forEach((it, idx) => {
-                if (q && !_norm(`${it.nm_botao} ${it.modelo || ''} ${it.descricao || ''} ${it.observacao || ''} ${it.destino || ''}`).includes(q)) {
+                if (q && !_norm(`${it.nm_botao} ${it.acaoTipo || ''} ${it.modelo || ''} ${it.descricao || ''} ${it.observacao || ''} ${it.destino || ''}`).includes(q)) {
                     return;
                 }
                 const row = document.createElement('button');
                 row.type = 'button';
-                const ativo = idx === selIdx;
+                const ativo = idx === curItemIdx;
                 row.style.cssText = `display:flex;align-items:center;gap:7px;width:100%;text-align:left;padding:6px 8px;` +
                     `border-radius:6px;border:1px solid ${ativo ? '#2563eb' : 'transparent'};` +
                     `background:${ativo ? '#eff6ff' : '#fff'};cursor:pointer;font:600 12px/1.25 system-ui;color:#0f172a;`;
@@ -829,27 +1007,39 @@
                 lbl.textContent = it.nm_botao || '(sem nome)';
                 lbl.style.cssText = 'flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
                 const tag = document.createElement('span');
+                const tipoCurto = LABEL_TIPO[it.acaoTipo] || it.acaoTipo || '';
                 const vNorm = _norm(it.visibilidade || 'sim');
-                tag.textContent = vNorm === 'nao' ? 'oculto' : (vNorm === 'sim' ? '' : vNorm.slice(0, 4));
+                tag.textContent = vNorm === 'nao' ? `${tipoCurto}·oc` : tipoCurto;
                 tag.style.cssText = 'font:500 10px system-ui;color:#64748b;';
                 row.append(dot, lbl, tag);
-                row.onclick = () => { selIdx = idx; renderTudo(); };
+                row.onclick = () => { curItemIdx = idx; renderTudo(); };
                 listBox.appendChild(row);
             });
 
-            renderFormulario();
+            montarFormularioItem(colRight, cfgWork, curGrpIdx, curItemIdx, {
+                onMutate(novoGrp, novoIdx, msg) {
+                    curGrpIdx = novoGrp;
+                    curItemIdx = novoIdx;
+                    persistir(msg);
+                    renderTudo();
+                },
+            });
         }
 
-        // Eventos da topbar e ferramentas
         inpFiltro.addEventListener('input', () => { buscaLista = inpFiltro.value; renderTudo(); });
 
         btnNova.addEventListener('click', () => {
-            if (!Array.isArray(cfgWork[catKey])) cfgWork[catKey] = [];
-            cfgWork[catKey].unshift(_novoItemPadrao(catKey));
-            selIdx = 0;
+            const g = cfgWork.grupos[curGrpIdx];
+            if (!g) return;
+            // Usa o tipo mais comum do grupo como sugestão inicial (editável no dropdown Tipo de Ação)
+            const tipoSug = (g.itens && g.itens[0] && g.itens[0].acaoTipo) ||
+                (window.PjeActionsConfig.GRUPOS_PADRAO_META.find(m => m.id === g.id || m.legacyKey === g.legacyKey)?.acaoTipo) ||
+                'despacho';
+            g.itens.unshift(_novoItemPadrao(tipoSug));
+            curItemIdx = 0;
             buscaLista = '';
             inpFiltro.value = '';
-            persistir('➕ Nova ação criada — edite os campos e clique em Salvar.');
+            persistir('➕ Novo botão criado — escolha o Tipo de Ação e edite os campos!');
             renderTudo();
         });
 
@@ -861,56 +1051,60 @@
             reader.onload = () => {
                 try {
                     const parsed = JSON.parse(String(reader.result || ''));
-                    const resumo = CAT_KEYS_BACKUP.map(k => `${k.replace('aa', '')}: ${(parsed[k] || []).length}`).join(' | ');
-                    if (!window.confirm(`Importar backup "${file.name}" e SOBRESCREVER todas as ações atuais?\n\n${resumo}`)) {
+                    const prev = window.PjeActionsConfig.normalizar(parsed);
+                    const resumo = prev.grupos.map(g => `${g.nome}: ${g.itens.length}`).join(' | ');
+                    if (!window.confirm(`Importar "${file.name}" e SOBRESCREVER toda a configuração atual?\n\n${resumo}`)) {
                         return;
                     }
-                    cfgWork = _aplicarBackupSobrescrevendo(parsed);
+                    cfgWork = window.PjeActionsConfig.importar(parsed);
                     setCfg(cfgWork);
-                    selIdx = 0;
-                    onSaved();
+                    curGrpIdx = 0;
+                    curItemIdx = 0;
+                    onSaved(cfgWork.grupos[0]?.id);
                     renderTudo();
-                    mostrarToast(`✅ Backup +PJe carregado (${resumo})!`, '#15803d', 5000);
+                    mostrarToast(`✅ Configuração importada (${resumo})!`, '#15803d', 5000);
                 } catch (err) {
-                    mostrarToast('❌ Erro ao importar backup: ' + err.message, '#b91c1c', 5500);
+                    mostrarToast('❌ Erro ao importar JSON: ' + err.message, '#b91c1c', 5500);
                 }
             };
             reader.readAsText(file, 'utf-8');
         });
 
         btnPasteJson.addEventListener('click', () => {
-            const raw = window.prompt('Cole aqui o JSON completo de backup do +PJe (vai sobrescrever a estrutura atual):');
+            const raw = window.prompt('Cole aqui o JSON (PJeActions modular ou backup do +PJe — sobrescreve tudo):');
             if (!raw) return;
             try {
                 const parsed = JSON.parse(raw);
-                cfgWork = _aplicarBackupSobrescrevendo(parsed);
+                cfgWork = window.PjeActionsConfig.importar(parsed);
                 setCfg(cfgWork);
-                selIdx = 0;
-                onSaved();
+                curGrpIdx = 0;
+                curItemIdx = 0;
+                onSaved(cfgWork.grupos[0]?.id);
                 renderTudo();
-                mostrarToast('✅ Backup +PJe colado e aplicado com sucesso!', '#15803d', 4000);
+                mostrarToast('✅ JSON colado e aplicado com sucesso!', '#15803d', 4000);
             } catch (err) {
                 mostrarToast('❌ JSON inválido: ' + err.message, '#b91c1c', 5000);
             }
         });
 
         btnExportJson.addEventListener('click', () => {
-            const copia = Object.assign({}, cfgWork, { BackupDe: new Date().toLocaleDateString('pt-BR') });
-            const blob = new Blob([JSON.stringify(copia, null, 2)], { type: 'application/json;charset=utf-8' });
+            const exp = window.PjeActionsConfig.exportar(cfgWork);
+            const blob = new Blob([JSON.stringify(exp, null, 2)], { type: 'application/json;charset=utf-8' });
             const a = document.createElement('a');
             a.href = URL.createObjectURL(blob);
-            a.download = `pjeactions_backup_${new Date().toISOString().slice(0, 10)}.json`;
+            a.download = `pjeactions_config_${new Date().toISOString().slice(0, 10)}.json`;
             a.click();
             setTimeout(() => URL.revokeObjectURL(a.href), 1500);
-            mostrarToast('💾 Backup exportado (.json).', '#0f766e', 3000);
+            mostrarToast('💾 Configuração exportada (.json).', '#0f766e', 3000);
         });
 
         btnReset.addEventListener('click', () => {
             if (!window.confirm('Restaurar o catálogo padrão embutido? Alterações locais serão perdidas.')) return;
             cfgWork = window.PjeActionsConfig.reset();
             setCfg(cfgWork);
-            selIdx = 0;
-            onSaved();
+            curGrpIdx = 0;
+            curItemIdx = 0;
+            onSaved(cfgWork.grupos[0]?.id);
             renderTudo();
             mostrarToast('↺ Configuração padrão restaurada.', '#15803d', 3000);
         });
@@ -921,6 +1115,9 @@
         renderTudo();
     }
 
+    // ═══════════════════════════════════════════════════════════════════════
+    // DOCK PRINCIPAL
+    // ═══════════════════════════════════════════════════════════════════════
     async function montarDock() {
         if (!/\/processo\/\d+\/detalhe/.test(window.location.pathname)) return;
         if (document.getElementById(DOCK_ID)) return;
@@ -929,7 +1126,7 @@
         const idProc = window.PjeActionsApi.getIdProcesso();
         const faseAtual = await window.PjeActionsApi.getFaseProcesso(idProc);
 
-        let abaAtiva = 'despacho';
+        let grupoAtivoId = (fullCfg.grupos[0] && fullCfg.grupos[0].id) || 'despacho';
         let aberto = false;
         let mostrarTodos = false;
         let filtroTexto = '';
@@ -957,7 +1154,7 @@
             'box-shadow:0 6px 20px rgba(15,23,42,.35);display:flex;align-items:center;gap:6px;user-select:none;';
 
         const panel = document.createElement('div');
-        panel.style.cssText = 'display:none;margin-top:8px;width:440px;max-width:92vw;max-height:74vh;' +
+        panel.style.cssText = 'display:none;margin-top:8px;width:470px;max-width:94vw;max-height:74vh;' +
             'background:#ffffff;border:1px solid #cbd5e1;border-radius:12px;box-shadow:0 16px 44px rgba(15,23,42,.28);' +
             'overflow:hidden;flex-direction:column;';
 
@@ -977,13 +1174,13 @@
         const btnCfg = document.createElement('button');
         btnCfg.type = 'button';
         btnCfg.textContent = '⚙️';
-        btnCfg.title = 'Gerenciar ações (Importar Backup +PJe, Criar/Editar/Excluir ações)';
+        btnCfg.title = 'Gerenciar categorias, botões e importar/exportar JSON';
         btnCfg.style.cssText = 'padding:5px 7px;border:1px solid #cbd5e1;border-radius:6px;background:#fff;font-size:12px;cursor:pointer;';
 
         hdr.append(inpBusca, btnTodos, btnCfg);
 
         const tabsBar = document.createElement('div');
-        tabsBar.style.cssText = 'display:flex;border-bottom:1px solid #e2e8f0;background:#f1f5f9;padding:0 6px;gap:2px;';
+        tabsBar.style.cssText = 'display:flex;border-bottom:1px solid #e2e8f0;background:#f1f5f9;padding:0 6px;gap:2px;overflow-x:auto;';
 
         const body = document.createElement('div');
         body.style.cssText = 'padding:10px;overflow-y:auto;display:flex;flex-wrap:wrap;gap:6px;align-content:flex-start;max-height:54vh;';
@@ -1035,16 +1232,16 @@
         });
 
         btnCfg.addEventListener('click', () => {
-            const abaObj = ABAS.find(a => a.id === abaAtiva) || ABAS[0];
-            abrirModalEditor(
+            const grpIdx = Math.max(0, fullCfg.grupos.findIndex(g => g.id === grupoAtivoId));
+            abrirModalGerenciador(
                 () => fullCfg,
                 novo => { fullCfg = novo; },
-                () => render(),
-                { catKey: abaObj.key, idx: 0 }
+                novoGrpId => { if (novoGrpId) grupoAtivoId = novoGrpId; render(); },
+                { grpIdx, itemIdx: 0 }
             );
         });
 
-        async function dispararAcao(categoria, item) {
+        async function dispararAcao(item) {
             if (executando) {
                 mostrarToast('⏳ Aguarde a ação atual terminar...', '#b45309', 2000);
                 return;
@@ -1053,7 +1250,7 @@
             const logPassos = [];
             try {
                 mostrarToast(`⚡ Executando ${item.nm_botao}...`, '#1d4ed8', 0);
-                await window.PjeActionsApi.executarComVinculos(categoria, item, fullCfg, ev => {
+                await window.PjeActionsApi.executarComVinculos(item.acaoTipo || 'despacho', item, fullCfg, ev => {
                     if (ev.fase === 'inicio') {
                         mostrarToast(`⚡ [${ev.idx}/${ev.total}] ${ev.passo.categoria}: ${ev.passo.cfg.nm_botao}...`, '#1d4ed8', 0);
                     } else if (ev.fase === 'ok') {
@@ -1072,40 +1269,50 @@
 
         function obterListaFiltrada() {
             const q = _norm(filtroTexto);
+            const grupos = fullCfg.grupos || [];
             if (q) {
                 const res = [];
-                for (const aba of ABAS) {
-                    const arr = fullCfg[aba.key] || [];
-                    arr.forEach((item, idxOrig) => {
+                grupos.forEach((g, grpIdx) => {
+                    (g.itens || []).forEach((item, itemIdx) => {
                         if (!_visivelNaFase(item, faseAtual, mostrarTodos)) return;
-                        const alvo = _norm(`${item.nm_botao} ${item.descricao || ''} ${item.modelo || ''} ${item.observacao || ''} ${item.destino || ''}`);
-                        if (alvo.includes(q)) res.push({ categoria: aba.id, catKey: aba.key, idxOrig, item });
+                        const alvo = _norm(`${item.nm_botao} ${item.acaoTipo || ''} ${item.descricao || ''} ${item.modelo || ''} ${item.observacao || ''} ${item.destino || ''} ${g.nome}`);
+                        if (alvo.includes(q)) res.push({ grpIdx, itemIdx, item });
                     });
-                }
+                });
                 return res;
             }
-            const abaObj = ABAS.find(a => a.id === abaAtiva) || ABAS[0];
+            let grpIdx = grupos.findIndex(g => g.id === grupoAtivoId);
+            if (grpIdx === -1) {
+                grpIdx = 0;
+                grupoAtivoId = grupos[0] ? grupos[0].id : '';
+            }
+            const g = grupos[grpIdx];
             const res = [];
-            (fullCfg[abaObj.key] || []).forEach((item, idxOrig) => {
+            ((g && g.itens) || []).forEach((item, itemIdx) => {
                 if (_visivelNaFase(item, faseAtual, mostrarTodos)) {
-                    res.push({ categoria: abaObj.id, catKey: abaObj.key, idxOrig, item });
+                    res.push({ grpIdx, itemIdx, item });
                 }
             });
             return res;
         }
 
         function render() {
+            const grupos = fullCfg.grupos || [];
+            if (!grupos.some(g => g.id === grupoAtivoId) && grupos.length) {
+                grupoAtivoId = grupos[0].id;
+            }
+
             tabsBar.innerHTML = '';
-            for (const aba of ABAS) {
-                const count = (fullCfg[aba.key] || []).filter(i => _visivelNaFase(i, faseAtual, mostrarTodos)).length;
+            for (const g of grupos) {
+                const count = (g.itens || []).filter(i => _visivelNaFase(i, faseAtual, mostrarTodos)).length;
                 const b = document.createElement('button');
                 b.type = 'button';
-                b.textContent = `${aba.label} (${count})`;
-                const active = !filtroTexto && aba.id === abaAtiva;
-                b.style.cssText = `padding:7px 8px;border:none;background:${active ? '#fff' : 'transparent'};` +
+                b.textContent = `${g.nome} (${count})`;
+                const active = !filtroTexto && g.id === grupoAtivoId;
+                b.style.cssText = `padding:7px 8px;border:none;white-space:nowrap;background:${active ? '#fff' : 'transparent'};` +
                     `border-bottom:2px solid ${active ? '#1d4ed8' : 'transparent'};font-size:11px;` +
                     `font-weight:${active ? '700' : '500'};color:${active ? '#1d4ed8' : '#475569'};cursor:pointer;`;
-                b.onclick = () => { abaAtiva = aba.id; filtroTexto = ''; inpBusca.value = ''; render(); };
+                b.onclick = () => { grupoAtivoId = g.id; filtroTexto = ''; inpBusca.value = ''; render(); };
                 tabsBar.appendChild(b);
             }
 
@@ -1119,7 +1326,7 @@
                 return;
             }
 
-            for (const { categoria, catKey, idxOrig, item } of lista) {
+            for (const { grpIdx, itemIdx, item } of lista) {
                 const btn = document.createElement('button');
                 btn.type = 'button';
                 const cor = item.cor || '#1e293b';
@@ -1131,14 +1338,15 @@
                     `box-shadow:0 1px 3px rgba(0,0,0,.18);transition:filter .12s;`;
                 btn.onmouseenter = () => { btn.style.filter = 'brightness(1.1)'; };
                 btn.onmouseleave = () => { btn.style.filter = ''; };
-                btn.onclick = () => dispararAcao(categoria, item);
+                btn.onclick = () => dispararAcao(item);
                 btn.oncontextmenu = e => {
                     e.preventDefault();
-                    abrirModalEditor(
+                    abrirModalBotaoIndividual(
                         () => fullCfg,
                         novo => { fullCfg = novo; },
-                        () => render(),
-                        { catKey, idx: idxOrig }
+                        novoGrpId => { if (novoGrpId) grupoAtivoId = novoGrpId; render(); },
+                        grpIdx,
+                        itemIdx
                     );
                 };
                 body.appendChild(btn);
@@ -1152,7 +1360,7 @@
         inpBusca.addEventListener('keydown', e => {
             if (e.key === 'Enter') {
                 const lista = obterListaFiltrada();
-                if (lista.length) dispararAcao(lista[0].categoria, lista[0].item);
+                if (lista.length) dispararAcao(lista[0].item);
             } else if (e.key === 'Escape') {
                 aberto = false;
                 panel.style.display = 'none';

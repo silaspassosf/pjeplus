@@ -519,7 +519,7 @@ def cmd_eval(args: argparse.Namespace) -> int:
     if not _porta_aberta(args.porta):
         print(f"[LAB] Inativo na porta {args.porta}.")
         return 1
-    with _BiDiClient(args.porta) as bidi:
+    with _BiDiClient(args.porta, timeout=getattr(args, "timeout", 15.0)) as bidi:
         alvo = bidi.selecionar_contexto(args.aba)
         res = bidi.eval_js(alvo["context"], args.codigo, await_promise=args.await_promise)
         url = bidi.eval_js(alvo["context"], "location.href")
@@ -594,6 +594,7 @@ def main() -> int:
     p_ev = sub.add_parser("eval", help="Executa JS na aba do PJe")
     p_ev.add_argument("codigo")
     p_ev.add_argument("--await", dest="await_promise", action="store_true")
+    p_ev.add_argument("--timeout", type=float, default=15.0, help="Timeout do WebSocket BiDi em segundos (padrao: 15)")
     p_ev.add_argument("--aba", default="pje.trt2.jus.br")
     p_ev.set_defaults(func=cmd_eval)
 

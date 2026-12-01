@@ -727,6 +727,167 @@
         return Object.assign({ ok: true }, res);
     }
 
+    // ── Extratores inteligentes de destinatários (portados de atos/comunicacao_destinatarios.py) ──
+    const _STOPWORDS_NOME = new Set([
+        'de', 'da', 'do', 'dos', 'das', 'e', 'ou', 'em', 'para', 'com', 'sem',
+        'ltda', 'me', 'epp', 'sa', 's/a', 'eireli', 'cia', 'advogado', 'advogados',
+        'suscitado', 'suscitada', 'suscitados', 'suscitadas',
+    ]);
+
+    function _decodificarConteudoDocumento(data) {
+        if (!data) return '';
+        let bruto = '';
+        if (typeof data === 'string') {
+            bruto = data;
+        } else if (typeof data === 'object') {
+            if (data.conteudoBase64) {
+                try {
+                    const bin = atob(String(data.conteudoBase64));
+                    const bytes = new Uint8Array(bin.length);
+                    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+                    bruto = new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+                } catch (_) {
+                    try { bruto = atob(String(data.conteudoBase64)); } catch (__) { bruto = ''; }
+                }
+            } else if (data.conteudo) {
+                bruto = String(data.conteudo);
+            }
+        }
+        if (!bruto) return '';
+        // Se for PDF binário (%PDF-), não há texto HTML legível direto no browser sem parser PDF
+        if (bruto.startsWith('%PDF-')) return '';
+        try {
+            const doc = new DOMParser().parseFromString(bruto, 'text/html');
+            return (doc.body && (doc.body.innerText || doc.body.textContent)) || bruto.replace(/<[^>]+>/g, ' ');
+        } catch (_) {
+            return bruto.replace(/<[^>]+>/g, ' ');
+        }
+    }
+
+    function _casarNomeDestinatario(nomeAlvo, textoNorm) {
+        const tokens = _norm(nomeAlvo)
+            .replace(/[^a-z0-9\s]/g, ' ')
+            .split(/\s+/)
+            .filter(t => t.length >= 2 && !_STOPWORDS_NOME.has(t));
+        if (tokens.length < 2) return false;
+        const primeiro = tokens[0];
+        const ultimo = tokens[tokens.length - 1];
+        const re = new RegExp(`\\b${primeiro}\\b[\\s\\S]{0,60}\\b${ultimo}\\b`, 'i');
+        return re.test(textoNorm);
+    }
+
+    function _extrairReusMencionadosNoTexto(texto, destLista, padraoProximidade) {
+        if (!texto || !Array.isArray(destLista) || !destLista.length) return [];
+
+        let textoAlvo = texto;
+        if (padraoProximidade) {
+            const reProx = new RegExp(padraoProximidade, 'gi');
+            const trechos = [];
+            let m;
+            while ((m = reProx.exec(texto)) !== null) {
+                const inicio = m.index + m[0].length;
+                let janela = texto.slice(inicio, inicio + 600);
+                const mFim = janela.match(/(\n\s*\n|\.\s+[A-ZÁÉÍÓÚÂÊÔÃÕÇ])/);
+                if (mFim && typeof mFim.index === 'number') {
+                    janela = janela.slice(0, mFim.index + 1);
+                }
+                trechos.push(janela);
+                if (m[0].length === 0) reProx.lastIndex++;
+            }
+            if (!trechos.length) return [];
+            textoAlvo = trechos.join(' ... ');
+        }
+
+        // 1) Match exato por CPF/CNPJ (prioriza CPF sobre CNPJ, igual ao Python)
+        const textoDigitos = textoAlvo.replace(/\D/g, '');
+        const matchCpf = [];
+        const matchCnpj = [];
+        const vistosDoc = new Set();
+
+        for (const d of destLista) {
+            const docRaw = String(d.documento || d.cpf || d.cnpj || '').trim();
+            const dig = docRaw.replace(/\D/g, '');
+            if (dig.length !== 11 && dig.length !== 14) continue;
+            if ((docRaw && textoAlvo.includes(docRaw)) || textoDigitos.includes(dig)) {
+                const k = `${d.idPessoa || d.id || d.nome}:${dig}`;
+                if (vistosDoc.has(k)) continue;
+                vistosDoc.add(k);
+                if (dig.length === 11) matchCpf.push(d);
+                else matchCnpj.push(d);
+            }
+        }
+        if (matchCpf.length) return matchCpf;
+        if (matchCnpj.length) return matchCnpj;
+
+        // 2) Match por nome completo normalizado ou primeiro nome + último sobrenome
+        const textoNorm = _norm(textoAlvo).replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ');
+        const matched = [];
+        const vistosNome = new Set();
+
+        for (const d of destLista) {
+            const nome = String(d.nome || d.nomeParte || '').trim();
+            if (!nome) continue;
+            const nomeNorm = _norm(nome).replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
+            if (!nomeNorm || vistosNome.has(nomeNorm)) continue;
+
+            if ((nomeNorm.length >= 5 && textoNorm.includes(nomeNorm)) || _casarNomeDestinatario(nome, textoNorm)) {
+                vistosNome.add(nomeNorm);
+                matched.push(d);
+            }
+        }
+        return matched;
+    }
+
+    async function resolverDestinatariosPorDocumento(idProc, tipoDocAlvo, destLista, padraoProximidade) {
+        const mapaTipos = {
+            despacho: ['despacho'],
+            decisao: ['decisao', 'decisão'],
+            sentenca: ['sentenca', 'sentença'],
+        };
+        const tiposBusca = mapaTipos[_norm(tipoDocAlvo)] || [_norm(tipoDocAlvo)];
+
+        const tl = (await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/timeline`, {
+            params: { buscarDocumentos: 'true', buscarMovimentos: 'false', somenteDocumentosAssinados: 'false' },
+        })).data || [];
+
+        const docsFlat = [];
+        for (const it of (Array.isArray(tl) ? tl : [])) {
+            docsFlat.push(it);
+            for (const ax of (it.anexos || [])) docsFlat.push(ax);
+        }
+
+        const candidatosDoc = docsFlat.filter(d => {
+            const tp = _norm(d && d.tipo);
+            return tp && tiposBusca.some(t => tp.includes(_norm(t))) && (d.id || d.idDocumento);
+        }).slice(0, 2); // Mais recente e o anterior como fallback
+
+        for (const docInfo of candidatosDoc) {
+            const idDoc = docInfo.id || docInfo.idDocumento;
+            try {
+                const rCont = await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/documentos/id/${idDoc}/conteudo`, {
+                    params: { incluirAssinatura: 'false', grau: 1 },
+                });
+                const texto = _decodificarConteudoDocumento(rCont.data);
+                if (!texto) continue;
+                const matched = _extrairReusMencionadosNoTexto(texto, destLista, padraoProximidade);
+                if (matched.length) {
+                    return { ok: true, destinatarios: matched, idDoc, tipoDoc: docInfo.tipo };
+                }
+            } catch (_) {}
+        }
+        return { ok: false, destinatarios: [] };
+    }
+
+    async function _resolverDestinatariosUltimasCartas(_idProc, _destLista) {
+        // Placeholder reservado para integração futura com últimas cartas / e-Carta
+        return {
+            ok: false,
+            emBreve: true,
+            aviso: 'Modo "Últimas cartas" em breve — implementado como gancho reservado.',
+            destinatarios: [],
+        };
+    }
+
     // ── 5. COMUNICAÇÃO / PEC (API REST compatível com converterExpedienteMinutaEmProcessoExpediente) ──
     async function executarComunicacao(cfg, idProc) {
         const cmd = parseComandosEspeciais(cfg.comandosEspeciais);
@@ -821,9 +982,46 @@
         const tituloDoc = (cfg.descricao || tipoDocObj.nomeTipoProcessoDocumento || cfg.subtipo || 'Expediente').trim();
         const prazoCfg = Number(cfg.prazo !== undefined && cfg.prazo !== '' ? cfg.prazo : 5);
 
-        // Por padrão inclui TODOS os destinatários elegíveis do(s) polo(s) selecionado(s);
-        // só limita ao 1º se houver comando explícito [primeiro:sim].
-        const alvos = _sim(cmd.primeiro) ? [destLista[0]] : destLista;
+        // Resolução inteligente de destinatários (modos portados do Python + modo padrão por polo)
+        const modoDest = _norm(cmd.destinatarios || '');
+        const proxCustom = (cmd.proximidade || '').trim();
+        let alvos = destLista;
+        let avisoModoDest = '';
+
+        if (modoDest === 'ultimas_cartas' || modoDest === 'ultimas cartas') {
+            const rUc = await _resolverDestinatariosUltimasCartas(idProc, destLista);
+            if (rUc.ok && rUc.destinatarios.length) {
+                alvos = rUc.destinatarios;
+            } else {
+                avisoModoDest = rUc.aviso || 'Últimas cartas (em breve) — usando destinatários do polo.';
+            }
+        } else if (modoDest.startsWith('informado')) {
+            let tipoDocBusca = 'decisao';
+            if (modoDest.includes('despacho')) tipoDocBusca = 'despacho';
+            else if (modoDest.includes('sentenca')) tipoDocBusca = 'sentenca';
+
+            let regexProx = null;
+            if (proxCustom) {
+                regexProx = `\\b${proxCustom.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[a-zà-ú]*\\b`;
+            } else if (modoDest.includes('suscitad')) {
+                regexProx = '\\b(?:suscitad[oas]{1,2})\\b';
+            }
+
+            const rDoc = await resolverDestinatariosPorDocumento(idProc, tipoDocBusca, destLista, regexProx);
+            if (rDoc.ok && rDoc.destinatarios.length) {
+                alvos = rDoc.destinatarios;
+                avisoModoDest = `extraído(s) de ${rDoc.tipoDoc} #${rDoc.idDoc}`;
+            } else {
+                throw new Error(
+                    `Nenhum destinatário encontrado no(a) último(a) ${tipoDocBusca}` +
+                    (regexProx ? ` com padrão "${proxCustom || 'suscitado(a)(s)'}"` : '') +
+                    ' — verifique o texto do documento ou use seleção por polo.'
+                );
+            }
+        } else if (_sim(cmd.primeiro) || modoDest === 'primeiro') {
+            alvos = [destLista[0]];
+        }
+
         const expedientes = [];
         const nomesDest = [];
         const puladosSemEnd = [];
@@ -1020,13 +1218,15 @@
             body: { expedientes: expedientesFinais },
         });
 
-        const avisoPulados = puladosSemEnd.length ? `ignorado(s): ${puladosSemEnd.join(', ')}` : undefined;
+        const avisos = [];
+        if (avisoModoDest) avisos.push(avisoModoDest);
+        if (puladosSemEnd.length) avisos.push(`ignorado(s): ${puladosSemEnd.join(', ')}`);
         return {
             ok: true,
             destinatario: nomesDest.filter(Boolean).join(', '),
             modelo: modelo.titulo,
             quantidade: expedientes.length,
-            aviso: avisoPulados,
+            aviso: avisos.length ? avisos.join(' | ') : undefined,
             urlConferencia: `${location.origin}/pjekz/processo/${idProc}/comunicacoesprocessuais/minutas`,
         };
     }
@@ -1527,6 +1727,7 @@
         removerSigilo,
         atribuirVisibilidadePolo,
         atualizarDomParcial,
+        resolverDestinatariosPorDocumento,
         executarAcao,
         executarComVinculos,
         executarPorNome,

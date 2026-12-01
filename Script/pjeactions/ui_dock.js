@@ -592,8 +592,23 @@
                 const boxCmd = document.createElement('div');
                 boxCmd.style.cssText = 'grid-column:1 / -1;border:1px solid #e2e8f0;border-radius:8px;padding:10px;background:#f8fafc;display:flex;flex-direction:column;gap:8px;';
                 const hCmd = document.createElement('div');
-                hCmd.textContent = '⚡ Comandos Especiais PEC (Polos e Flags)';
+                hCmd.textContent = '⚡ Comandos Especiais PEC (Polos, Extrator de Destinatários e Flags)';
                 hCmd.style.cssText = 'font:700 11.5px system-ui;color:#1e293b;';
+
+                const rowExtrator = document.createElement('div');
+                rowExtrator.style.cssText = 'display:grid;grid-template-columns:1.4fr 1fr;gap:8px;';
+                const selModoDest = _mkSelect(cmdMap.destinatarios || '', [
+                    { value: '', label: 'Padrão (todos do(s) polo(s) marcados)' },
+                    { value: 'informado_decisao', label: 'Informado na Decisão (cruza CPF/nome)' },
+                    { value: 'informado_despacho', label: 'Informado no Despacho (cruza CPF/nome)' },
+                    { value: 'informado_sentenca', label: 'Informado na Sentença (cruza CPF/nome)' },
+                    { value: 'informado_sentenca_suscitados', label: 'Sentença — Padrão Suscitados (IDPJ)' },
+                    { value: 'informado_decisao_suscitados', label: 'Decisão — Padrão Suscitados (IDPJ)' },
+                    { value: 'informado_despacho_suscitados', label: 'Despacho — Padrão Suscitados (IDPJ)' },
+                    { value: 'primeiro', label: 'Apenas o 1º destinatário do polo' },
+                    { value: 'ultimas_cartas', label: 'Últimas cartas (em breve)' },
+                ]);
+                const inpProx = _mkInput(cmdMap.proximidade || '', { placeholder: 'Opcional (ex.: suscitad, socio)' });
 
                 const rowFlags = document.createElement('div');
                 rowFlags.style.cssText = 'display:flex;flex-wrap:wrap;gap:12px;';
@@ -602,8 +617,13 @@
                 const cRaw = _mkInput(rascunho.comandosEspeciais || '');
 
                 function syncPecCmd() {
-                    cRaw.value = `[${flags.map(f => `${f}:${checks[f].checked ? 'sim' : 'não'}`).join(';')};]`;
+                    const parts = flags.map(f => `${f}:${checks[f].checked ? 'sim' : 'não'}`);
+                    if (selModoDest.value) parts.push(`destinatarios:${selModoDest.value}`);
+                    if (inpProx.value.trim()) parts.push(`proximidade:${inpProx.value.trim()}`);
+                    cRaw.value = `[${parts.join(';')};]`;
                 }
+                selModoDest.addEventListener('change', syncPecCmd);
+                inpProx.addEventListener('input', syncPecCmd);
                 for (const f of flags) {
                     const lbl = document.createElement('label');
                     lbl.style.cssText = 'display:inline-flex;align-items:center;gap:4px;font:600 11.5px system-ui;cursor:pointer;';
@@ -615,7 +635,11 @@
                     lbl.append(cb, f);
                     rowFlags.appendChild(lbl);
                 }
-                boxCmd.append(hCmd, rowFlags, cRaw);
+                rowExtrator.append(
+                    _mkField('Origem / Extrator de Destinatários', selModoDest),
+                    _mkField('Termo de proximidade (opcional)', inpProx)
+                );
+                boxCmd.append(hCmd, rowExtrator, rowFlags, cRaw);
                 grid.appendChild(boxCmd);
                 cmdBuilder = () => cRaw.value.trim();
             } else if (tipoAtual === 'movimento') {

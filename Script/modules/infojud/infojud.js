@@ -675,9 +675,109 @@
             }
         }
 
+        function _extrairCepObj(end) {
+            if (!end) return '';
+            const raw = end.cep && typeof end.cep === 'object'
+                ? (end.cep.numero || end.cep.codigo || end.cep.cep || '')
+                : (end.cep || end.numeroCep || '');
+            return apenasNumeros(raw);
+        }
+
+        function _compararObjetoEnderecoPje(endObj, d) {
+            if (!endObj || !d) return false;
+            const cepPje = _extrairCepObj(endObj);
+            const ruaPje = _limparLogradouroComparacao(endObj.logradouro || endObj.nomeLogradouro || endObj.rua || '');
+            const numPje = _normalizarNumeroComparacao(endObj.numero || endObj.numeroEndereco || '');
+            const compPje = normalizar(endObj.complemento || '');
+
+            const candidatos = [];
+            if (d.cep || d.rua || d.endRaw) {
+                candidatos.push({
+                    cep: apenasNumeros(d.cep || ''),
+                    rua: _limparLogradouroComparacao(d.rua || d.endRaw || ''),
+                    numero: _normalizarNumeroComparacao(d.numero || ''),
+                    complemento: normalizar(d.complemento || '')
+                });
+            }
+            if (d.empresaEndereco || d.empresaEnderecoRaw || d.empresaCep) {
+                const empEnd = d.empresaEndereco || parseEndereco(d.empresaEnderecoRaw || '');
+                candidatos.push({
+                    cep: apenasNumeros(d.empresaCep || empEnd.cep || ''),
+                    rua: _limparLogradouroComparacao(empEnd.rua || d.empresaEnderecoRaw || ''),
+                    numero: _normalizarNumeroComparacao(empEnd.numero || ''),
+                    complemento: normalizar(empEnd.complemento || '')
+                });
+            }
+
+            return candidatos.some(c => {
+                if (cepPje.length === 8 && c.cep.length === 8 && cepPje !== c.cep) return false;
+                if (numPje && c.numero && numPje !== c.numero) return false;
+                if (!ruaPje || !c.rua) {
+                    return cepPje.length === 8 && cepPje === c.cep && numPje === c.numero;
+                }
+                const sim = similaridade(ruaPje, c.rua);
+                const matchRua = sim >= 0.68 || ruaPje.includes(c.rua) || c.rua.includes(ruaPje);
+                if (!matchRua) return false;
+                if (compPje && c.complemento) {
+                    const numsPje = (compPje.match(/\d+/g) || []).join('-');
+                    const numsNovo = (c.complemento.match(/\d+/g) || []).join('-');
+                    if (numsPje && numsNovo && numsPje !== numsNovo) return false;
+                }
+                return (cepPje.length === 8 && cepPje === c.cep) || sim >= 0.85;
+            });
+        }
+
+        async function _fetchEnderecosPessoa(idPessoa, tamanhoPagina = 50) {
+            if (!idPessoa) return null;
+            const url = `${window.location.origin}/pje-comum-api/api/pessoas/${idPessoa}/enderecos?somenteValidos=true&ordenacaoColuna=id&ordenacaoAscendente=false&pagina=1&tamanhoPagina=${tamanhoPagina}`;
+            try {
+                const resp = await fetch(url, {
+                    method: 'GET',
+                    credentials: 'include',
+                    headers: _headers(),
+                });
+                if (!resp.ok) return null;
+                const data = await resp.json();
+                return Array.isArray(data?.resultado) ? data.resultado : (Array.isArray(data) ? data : null);
+            } catch (e) {
+                console.warn('[Infojud API] Falha ao buscar endereços da pessoa', idPessoa, e);
+                return null;
+            }
+        }
+
+        async function _carregarMapaPartesApi() {
+            const mapa = new Map();
+            const idProc = _obterIdProcesso();
+            if (!idProc) return mapa;
+            try {
+                const raw = await _fetchPartesProcesso(idProc);
+                const todos = [
+                    ...(raw && Array.isArray(raw.PASSIVO) ? raw.PASSIVO : []),
+                    ...(raw && Array.isArray(raw.ATIVO) ? raw.ATIVO : []),
+                    ...(raw && Array.isArray(raw.TERCEIROS) ? raw.TERCEIROS : [])
+                ];
+                for (const p of todos) {
+                    const docBruto = p.documento || p.documentoPrincipal || p.pessoaFisica?.numeroDocumento || p.pessoaJuridica?.numeroDocumento || '';
+                    const doc = apenasNumeros(docBruto);
+                    if (doc.length !== 11 && doc.length !== 14) continue;
+                    const idPessoa = p.idPessoa || p.pessoa?.id || p.id || null;
+                    const enderecoPadrao = p.endereco || (Array.isArray(p.enderecos) && p.enderecos.length ? p.enderecos[0] : null);
+                    if (!mapa.has(doc)) {
+                        mapa.set(doc, { idPessoa, nome: (p.nome || '').trim(), enderecoPadrao });
+                    }
+                }
+            } catch (e) {
+                console.warn('[Infojud API] Falha ao carregar partes do processo:', e);
+            }
+            return mapa;
+        }
+
         async function executarExtracaoMinutasApi() {
             let pendentesAjuste = 0;
             try {
+                // Carrega mapa de partes da API do PJe (idPessoa + endereço padrão registrado)
+                const mapaPartesApi = await _carregarMapaPartesApi();
+
                 for (let i = 0; i < filaDocs.length; i++) {
                     atual = i;
                     const doc = filaDocs[i];
@@ -709,9 +809,16 @@
                     const d = res.dados;
                     try { _gmSet('GOD_DADOS_' + doc, JSON.stringify(d)); } catch (e) {}
 
-                    // 2. Compara endereço já registrado no expediente (aria-label da linha) com o retorno do Infojud
-                    const endPje = obterEnderecoLinha(linhaPrincipal);
-                    const igualPje = enderecosIguaisPjeInfojud(endPje, d);
+                    // 2. Compara endereço padrão da parte via API do PJe (com fallback no aria-label da linha)
+                    const parteApi = mapaPartesApi.get(doc) || null;
+                    let igualPje = false;
+                    if (parteApi && parteApi.enderecoPadrao) {
+                        igualPje = _compararObjetoEnderecoPje(parteApi.enderecoPadrao, d);
+                    }
+                    if (!igualPje) {
+                        const endPje = obterEnderecoLinha(linhaPrincipal);
+                        igualPje = enderecosIguaisPjeInfojud(endPje, d);
+                    }
 
                     const tipoOrigem = (d && d.tipoOrigem) ? d.tipoOrigem : (doc.length === 11 ? 'CPF_DIRETO' : 'CNPJ_NORMAL');
                     const nomeExib = (tipoOrigem === 'CPF_DIRETO')
@@ -832,6 +939,9 @@
 
         async function processarFilaAjuste() {
             try {
+                // Carrega mapa de partes da API para pré-consultar a lista de endereços antes de abrir o modal
+                const mapaPartesApi = await _carregarMapaPartesApi();
+
                 for (let i = 0; i < filaDocs.length; i++) {
                     atual = i;
                     const doc = filaDocs[i];
@@ -856,8 +966,10 @@
                     linha.scrollIntoView({ block: 'center', behavior: 'smooth' });
                     mostrarNotificacao(`Ajustando (${i + 1}/${filaDocs.length}): ${formatarDocumento(doc)}...`, '#0288d1', true);
 
-                    // Executa 100% da troca de endereço (e minuta no COMPLETO) antes de passar para a próxima pessoa
-                    await aplicarAjusteDestinatario(doc, linha, JSON.parse(cached));
+                    const parteApi = mapaPartesApi.get(doc) || null;
+                    // Executa 100% da troca de endereço (envelope -> modal -> fechar) e, no COMPLETO,
+                    // confecciona e finaliza a minuta desta linha ANTES de passar para a próxima pessoa
+                    await aplicarAjusteDestinatario(doc, linha, JSON.parse(cached), parteApi);
                     await wait(600);
                 }
 
@@ -874,55 +986,94 @@
             return arr && arr.length ? arr[0] : null;
         }
 
-        async function verificarExistenciaNaTabela(d) {
-            const _buscarNaPaginaAtual = () => {
-                const tabela = document.querySelector('pje-data-table[nametabela="Endereços do destinatário no sistema"] table') ||
-                               document.querySelector('table[name="Endereços do destinatário no sistema"]');
-                if (!tabela) return null;
+        function _buscarBotaoSelecaoNaPaginaAtual(d) {
+            const tabela = document.querySelector('pje-data-table[nametabela="Endereços do destinatário no sistema"] table') ||
+                           document.querySelector('table[name="Endereços do destinatário no sistema"]');
+            if (!tabela) return null;
 
-                const linhas = Array.from(tabela.querySelectorAll('tbody tr'));
-                for (const tr of linhas) {
-                    const colunas = tr.querySelectorAll('td');
-                    if (colunas.length < 5) continue;
+            const linhas = Array.from(tabela.querySelectorAll('tbody tr'));
+            for (const tr of linhas) {
+                const colunas = tr.querySelectorAll('td');
+                if (colunas.length < 5) continue;
 
-                    const cepTabela = apenasNumeros(colunas[1].textContent);
-                    const ruaTabela = _limparLogradouroComparacao(colunas[2].textContent);
-                    const numTabela = _normalizarNumeroComparacao(colunas[3].textContent);
+                const cepTabela = apenasNumeros(colunas[1].textContent);
+                const ruaTabela = _limparLogradouroComparacao(colunas[2].textContent);
+                const numTabela = _normalizarNumeroComparacao(colunas[3].textContent);
 
-                    const cepNovo = apenasNumeros(d.cep || d.empresaCep || '');
-                    const ruaNova = _limparLogradouroComparacao(d.rua || d.endRaw || d.logradouro || d.empresaEnderecoRaw || '');
-                    const numNovo = _normalizarNumeroComparacao(d.numero);
+                const cepNovo = apenasNumeros(d.cep || d.empresaCep || '');
+                const ruaNova = _limparLogradouroComparacao(d.rua || d.endRaw || d.logradouro || d.empresaEnderecoRaw || '');
+                const numNovo = _normalizarNumeroComparacao(d.numero);
 
-                    const matchCep = cepTabela && cepNovo && cepTabela === cepNovo;
-                    const matchNum = numTabela === numNovo;
-                    const simRua = (ruaTabela && ruaNova) ? similaridade(ruaTabela, ruaNova) : 0;
-                    const matchRua = simRua >= 0.72 || (ruaTabela && ruaNova && (ruaTabela.includes(ruaNova) || ruaNova.includes(ruaTabela)));
+                const matchCep = cepTabela && cepNovo && cepTabela === cepNovo;
+                const matchNum = numTabela === numNovo;
+                const simRua = (ruaTabela && ruaNova) ? similaridade(ruaTabela, ruaNova) : 0;
+                const matchRua = simRua >= 0.72 || (ruaTabela && ruaNova && (ruaTabela.includes(ruaNova) || ruaNova.includes(ruaTabela)));
 
-                    if (matchCep && matchNum && matchRua) {
-                        const btnSel = colunas[0].querySelector('button[mattooltip="Selecionar endereço"], button[aria-label="Selecionar endereço"]') ||
-                                       colunas[0].querySelector('.fa-arrow-up')?.closest('button') ||
-                                       colunas[0].querySelector('.fa-arrow-up');
-                        if (btnSel) return btnSel;
-                    }
+                if (matchCep && matchNum && matchRua) {
+                    const btnSel = colunas[0].querySelector('button[mattooltip="Selecionar endereço"], button[aria-label="Selecionar endereço"]') ||
+                                   colunas[0].querySelector('.fa-arrow-up')?.closest('button') ||
+                                   colunas[0].querySelector('.fa-arrow-up');
+                    if (btnSel) return btnSel;
                 }
-                return null;
-            };
+            }
+            return null;
+        }
 
-            // Percorre páginas do paginador do modal (até 10 páginas)
-            for (let pag = 0; pag < 10; pag++) {
-                const btnSel = _buscarNaPaginaAtual();
-                if (btnSel) {
-                    btnSel.click();
-                    await wait(600);
-                    // Se o botão "Substituir o endereço no processo por este endereço" estiver visível no modal, clica
+        async function _selecionarBotaoEConfirmar(btnSel) {
+            btnSel.click();
+            await wait(600);
+            const modal = document.querySelector('mat-dialog-container');
+            const btnSubst = modal && modal.querySelector('button[mattooltip="Substituir o endereço no processo por este endereço"]');
+            if (btnSubst && !btnSubst.disabled) {
+                btnSubst.click();
+                await wait(500);
+            }
+            return true;
+        }
+
+        async function verificarExistenciaNaTabela(d, paginaAlvo = null, idxNaPagina = null) {
+            // Se a API já informou a página exata (1-based), salta direto para ela sem varrer as anteriores
+            if (paginaAlvo && paginaAlvo > 1) {
+                for (let p = 1; p < paginaAlvo; p++) {
                     const modal = document.querySelector('mat-dialog-container');
-                    const btnSubst = modal && modal.querySelector('button[mattooltip="Substituir o endereço no processo por este endereço"]');
-                    if (btnSubst && !btnSubst.disabled) {
-                        btnSubst.click();
-                        await wait(500);
-                    }
-                    return true;
+                    const btnProx = modal && modal.querySelector('button[aria-label="Próximo"]');
+                    if (!btnProx || btnProx.disabled || btnProx.getAttribute('aria-disabled') === 'true') break;
+                    btnProx.click();
+                    await wait(650);
                 }
+                const btnSel = _buscarBotaoSelecaoNaPaginaAtual(d);
+                if (btnSel) return await _selecionarBotaoEConfirmar(btnSel);
+                // Fallback: seleciona pelo índice exato na página (já confirmado via API)
+                if (idxNaPagina !== null && idxNaPagina >= 0) {
+                    const tabela = document.querySelector('pje-data-table[nametabela="Endereços do destinatário no sistema"] table') ||
+                                   document.querySelector('table[name="Endereços do destinatário no sistema"]');
+                    const tr = tabela && tabela.querySelectorAll('tbody tr')[idxNaPagina];
+                    const btnIdx = tr && (tr.querySelector('button[mattooltip="Selecionar endereço"], button[aria-label="Selecionar endereço"]') ||
+                                          tr.querySelector('.fa-arrow-up')?.closest('button'));
+                    if (btnIdx) return await _selecionarBotaoEConfirmar(btnIdx);
+                }
+                return false;
+            }
+
+            // Se paginaAlvo === 1, checa apenas a página 1 sem paginar
+            if (paginaAlvo === 1) {
+                const btnSel = _buscarBotaoSelecaoNaPaginaAtual(d);
+                if (btnSel) return await _selecionarBotaoEConfirmar(btnSel);
+                if (idxNaPagina !== null && idxNaPagina >= 0) {
+                    const tabela = document.querySelector('pje-data-table[nametabela="Endereços do destinatário no sistema"] table') ||
+                                   document.querySelector('table[name="Endereços do destinatário no sistema"]');
+                    const tr = tabela && tabela.querySelectorAll('tbody tr')[idxNaPagina];
+                    const btnIdx = tr && (tr.querySelector('button[mattooltip="Selecionar endereço"], button[aria-label="Selecionar endereço"]') ||
+                                          tr.querySelector('.fa-arrow-up')?.closest('button'));
+                    if (btnIdx) return await _selecionarBotaoEConfirmar(btnIdx);
+                }
+                return false;
+            }
+
+            // Fallback (quando não houve retorno da API): percorre páginas no DOM
+            for (let pag = 0; pag < 10; pag++) {
+                const btnSel = _buscarBotaoSelecaoNaPaginaAtual(d);
+                if (btnSel) return await _selecionarBotaoEConfirmar(btnSel);
                 const modal = document.querySelector('mat-dialog-container');
                 const btnProx = modal && modal.querySelector('button[aria-label="Próximo"]');
                 if (!btnProx || btnProx.disabled || btnProx.getAttribute('aria-disabled') === 'true') {
@@ -934,11 +1085,24 @@
             return false;
         }
 
-        async function aplicarAjusteDestinatario(docAtual, linha, d) {
+        async function aplicarAjusteDestinatario(docAtual, linha, d, parteApi = null) {
             try {
                 console.log('[Infojud] aplicando ajuste', docAtual, d, 'MODO', MODO_EXECUCAO);
                 if (!linha || !document.body.contains(linha)) throw new Error('Linha não encontrada');
 
+                // PASSO 0 (API): pré-consulta os endereços já cadastrados da pessoa ANTES de abrir o modal
+                let apiConsultada = false;
+                let idxApi = -1;
+                if (parteApi && parteApi.idPessoa) {
+                    const listaEndApi = await _fetchEnderecosPessoa(parteApi.idPessoa, 50);
+                    if (Array.isArray(listaEndApi)) {
+                        apiConsultada = true;
+                        idxApi = listaEndApi.findIndex(endObj => _compararObjetoEnderecoPje(endObj, d));
+                        console.log('[Infojud API] Endereços da pessoa', parteApi.idPessoa, '| total:', listaEndApi.length, '| match idx:', idxApi);
+                    }
+                }
+
+                // PASSO 1: Clicar no envelope (Alterar endereço) desta linha e abrir o modal
                 const btnEnvelope = linha.querySelector('button[aria-label="Alterar endereço"], button[mattooltip="Alterar endereço"]') ||
                                     linha.querySelector('.fa-envelope')?.closest('button') ||
                                     linha.querySelector('.fa-envelope');
@@ -946,9 +1110,23 @@
 
                 btnEnvelope.click();
                 await esperarModal('mat-dialog-container');
-                await wait(1200);
+                await wait(1000);
 
-                const jaExiste = await verificarExistenciaNaTabela(d);
+                // PASSO 2: Selecionar endereço existente (direto na página certa via API) OU cadastrar novo (sem varrer páginas!)
+                let jaExiste = false;
+                if (apiConsultada) {
+                    if (idxApi >= 0) {
+                        const paginaAlvo = Math.floor(idxApi / 5) + 1;
+                        const idxNaPagina = idxApi % 5;
+                        console.log('[Infojud API] Pulando direto para página', paginaAlvo, 'índice', idxNaPagina);
+                        jaExiste = await verificarExistenciaNaTabela(d, paginaAlvo, idxNaPagina);
+                    } else {
+                        console.log('[Infojud API] Endereço não existe na lista — cadastrando direto sem paginar.');
+                        jaExiste = false;
+                    }
+                } else {
+                    jaExiste = await verificarExistenciaNaTabela(d);
+                }
 
                 if (jaExiste) {
                     await wait(600);
@@ -994,9 +1172,18 @@
                     await wait(500);
                     const btnSalvar = document.querySelector('.botao-salvar') || document.querySelector('button[mattooltip="Salva as alterações"]');
                     if (btnSalvar && !btnSalvar.disabled) btnSalvar.click();
+
+                    await wait(900);
+                    const modalPos = document.querySelector('mat-dialog-container');
+                    const btnSubstPos = modalPos && modalPos.querySelector('button[mattooltip="Substituir o endereço no processo por este endereço"]');
+                    if (btnSubstPos && !btnSubstPos.disabled) {
+                        btnSubstPos.click();
+                        await wait(500);
+                    }
                 }
 
-                await wait(1200);
+                // PASSO 3: Fechar o modal de endereços e aguardar sumir completamente do DOM
+                await wait(800);
                 const btnFechar = document.querySelector('mat-dialog-container a[mattooltip="Fechar"]') ||
                                   document.querySelector('mat-dialog-container .fa-window-close') ||
                                   document.querySelector('mat-dialog-container .btn-fechar');
@@ -1008,7 +1195,9 @@
                 }
                 await wait(500);
 
-                // Em MODO COMPLETO (Infojud Correção), confecciona e finaliza a minuta DESTA linha específica
+                // PASSO 4 (somente em COMPLETO / Infojud Correção): com o modal fechado,
+                // clicar no "Confeccionar ato" DESTA linha, aplicar a variável de endereço,
+                // finalizar a minuta e aguardar fechar antes de prosseguir para a próxima pessoa.
                 if (MODO_EXECUCAO === 'COMPLETO') {
                     const btnConfec = linha.querySelector('button[aria-label="Confeccionar ato"], button[mattooltip="Confeccionar ato"]') ||
                                       linha.querySelector('.fa-edit')?.closest('button');

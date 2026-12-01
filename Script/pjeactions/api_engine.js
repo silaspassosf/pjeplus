@@ -1542,6 +1542,88 @@
         return res;
     }
 
+    // ── Limpeza de rascunhos da timeline (órfãos ou vinculados) ──────────────
+    function _limparRascunhosLocais(idProc) {
+        let removidos = 0;
+        try {
+            const prefix = 'pjeactions_ato_agrupado_';
+            for (let i = localStorage.length - 1; i >= 0; i--) {
+                const k = localStorage.key(i);
+                if (!k || !k.startsWith(prefix)) continue;
+                if (idProc && k !== `${prefix}${idProc}`) continue;
+                localStorage.removeItem(k);
+                removidos++;
+            }
+        } catch (_) {}
+        _pararVigiaAto();
+        return removidos;
+    }
+
+    async function _timelineRascunhos(idProc) {
+        const tl = (await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/timeline`, {
+            params: { somenteDocumentosAssinados: 'false', buscarMovimentos: 'false', buscarDocumentos: 'true' },
+        })).data || [];
+        return tl.filter(x => x && x.id && !x.idSignatario && !x.data);
+    }
+
+    async function limparRascunhosTimeline(idProcArg) {
+        const idProc = String(idProcArg || getIdProcesso() || '').trim();
+        if (!idProc) throw new Error('Processo não identificado');
+
+        const removidos = [];
+        const falhas = [];
+        const jaRemovidos = new Set();
+
+        // 1) Minutas do PEC pelo caminho oficial da lixeira (DELETE /comunicacoesprocessuais/{id})
+        let minutas = [];
+        try { minutas = await _minutasDoProcesso(idProc); } catch (_) { minutas = []; }
+        for (const m of minutas) {
+            const docId = (m.documentoProcessualPDF || {}).id;
+            try {
+                await pjeFetch(`/pje-comum-api/api/comunicacoesprocessuais/${m.id}`, { method: 'DELETE' });
+                jaRemovidos.add(String(m.id));
+                if (docId) jaRemovidos.add(String(docId));
+                removidos.push({ id: m.id, origem: 'minuta', titulo: (m.documentoProcessualPDF || {}).titulo || '' });
+            } catch (e) {
+                falhas.push({ id: m.id, origem: 'minuta', erro: e.message || String(e) });
+            }
+        }
+
+        // 2) Documentos não assinados da timeline (órfãos ou vinculados a expediente)
+        let rascunhos = [];
+        try {
+            rascunhos = (await _timelineRascunhos(idProc)).filter(x => !jaRemovidos.has(String(x.id)));
+        } catch (e) {
+            falhas.push({ id: '-', origem: 'timeline', erro: e.message || String(e) });
+        }
+        for (const r of rascunhos) {
+            try {
+                await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/documentos/id/${r.id}`, { method: 'DELETE' });
+                removidos.push({ id: r.id, origem: 'timeline', titulo: r.titulo || '' });
+            } catch (e) {
+                falhas.push({ id: r.id, origem: 'timeline', erro: e.message || String(e) });
+            }
+        }
+
+        // 3) Rascunhos locais (ato agrupado salvo no navegador)
+        const rascunhosLocais = _limparRascunhosLocais(idProc);
+
+        // 4) Confere o que sobrou na timeline
+        let restantes = [];
+        try {
+            restantes = (await _timelineRascunhos(idProc)).map(x => ({ id: x.id, titulo: x.titulo || '' }));
+        } catch (_) {}
+
+        return {
+            ok: falhas.length === 0 && restantes.length === 0,
+            removidos: removidos.length,
+            rascunhosLocais,
+            detalhes: removidos,
+            falhas,
+            restantes,
+        };
+    }
+
     // ── Refresh Parcial do DOM (sem F5) ───────────────────────────
     function _acharCompAngular(seletor, nomeMetodo) {
         const el = document.querySelector(seletor);
@@ -2039,6 +2121,7 @@
         atribuirVisibilidadePolo,
         atualizarDomParcial,
         hidratarAtoAgrupadoPec,
+        limparRascunhosTimeline,
         resolverDestinatariosPorDocumento,
         executarAcao,
         executarComVinculos,

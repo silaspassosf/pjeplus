@@ -1201,7 +1201,14 @@
         btnCfg.title = 'Gerenciar categorias, botões e importar/exportar JSON';
         btnCfg.style.cssText = 'padding:5px 7px;border:1px solid #cbd5e1;border-radius:6px;background:#fff;font-size:12px;cursor:pointer;';
 
-        hdr.append(inpBusca, btnTodos, btnCfg);
+        const btnLimpar = document.createElement('button');
+        btnLimpar.type = 'button';
+        btnLimpar.textContent = '🧹 Limpar rascunhos';
+        btnLimpar.title = 'Apaga os rascunhos deste processo na timeline (órfãos ou vinculados) e os rascunhos locais do ato agrupado';
+        btnLimpar.style.cssText = 'padding:5px 8px;border:1px solid #fecaca;border-radius:6px;background:#fff5f5;color:#b91c1c;' +
+            'font-size:11px;font-weight:600;cursor:pointer;white-space:nowrap;';
+
+        hdr.append(inpBusca, btnTodos, btnLimpar, btnCfg);
 
         const tabsBar = document.createElement('div');
         tabsBar.style.cssText = 'display:flex;border-bottom:1px solid #e2e8f0;background:#f1f5f9;padding:0 6px;gap:2px;overflow-x:auto;';
@@ -1253,6 +1260,36 @@
             btnTodos.textContent = mostrarTodos ? 'Todos' : 'Fase';
             btnTodos.style.background = mostrarTodos ? '#dbeafe' : '#fff';
             render();
+        });
+
+        btnLimpar.addEventListener('click', async () => {
+            if (executando) {
+                mostrarToast('⏳ Aguarde a ação atual terminar...', '#b45309', 2000);
+                return;
+            }
+            if (!confirm('Apagar TODOS os rascunhos deste processo?\n\nInclui documentos não assinados da timeline (órfãos ou vinculados) e o rascunho local do ato agrupado.')) return;
+            executando = true;
+            btnLimpar.disabled = true;
+            try {
+                mostrarToast('🧹 Limpando rascunhos...', '#b91c1c', 0);
+                const res = await window.PjeActionsApi.limparRascunhosTimeline(idProc);
+                const partes = [`${res.removidos} removido(s)`];
+                if (res.rascunhosLocais) partes.push(`${res.rascunhosLocais} local(is)`);
+                if (res.restantes.length) partes.push(`${res.restantes.length} restante(s)`);
+                if (res.falhas.length) partes.push(`${res.falhas.length} falha(s): ${res.falhas[0].erro}`);
+                mostrarToast(
+                    (res.ok ? '✅ Rascunhos limpos: ' : '⚠️ Limpeza parcial: ') + partes.join(' · '),
+                    res.ok ? '#15803d' : '#b45309',
+                    7000
+                );
+                await window.PjeActionsApi.atualizarDomParcial(['timeline'], idProc);
+            } catch (err) {
+                console.error('[PjeActions] Erro ao limpar rascunhos:', err);
+                mostrarToast('❌ Erro ao limpar rascunhos:\n' + err.message, '#b91c1c', 7000);
+            } finally {
+                executando = false;
+                btnLimpar.disabled = false;
+            }
         });
 
         btnCfg.addEventListener('click', () => {

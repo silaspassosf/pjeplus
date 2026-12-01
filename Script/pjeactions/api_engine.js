@@ -264,31 +264,64 @@
     }
 
     async function transitarParaDestino(idProc, destinoTexto) {
-        const tarefa = await obterTarefaAtual(idProc);
-        if (!tarefa) throw new Error('Tarefa atual não encontrada');
-        const idTarefa = Number(tarefa.idTarefa);
-        const rTrans = await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/tarefas/${idTarefa}/transicoes`);
-        const trans = (Array.isArray(rTrans.data) ? rTrans.data : []).filter(t => t && t.transicaoDisponivel !== false);
+        const base = `/pje-comum-api/api/processos/id/${idProc}`;
         const nomeDe = t => (typeof t === 'string' ? t : (t.nomeTransicaoDestino || t.nome || ''));
-        const alvo = _norm(destinoTexto.replace(/\[.*?\]/g, ''));
-        const match =
-            trans.find(t => _norm(nomeDe(t)) === alvo) ||
-            trans.find(t => _norm(nomeDe(t)).startsWith(alvo)) ||
-            trans.find(t => _norm(nomeDe(t)).includes(alvo)) ||
-            trans.find(t => alvo.includes(_norm(nomeDe(t))));
+        const obterTransicoes = async tarefa => {
+            const idTarefa = Number(tarefa.idTarefa);
+            const r = await pjeFetch(`${base}/tarefas/${idTarefa}/transicoes`);
+            const transicoes = (Array.isArray(r.data) ? r.data : [])
+                .filter(t => t && t.transicaoDisponivel !== false);
+            return { idTarefa, transicoes };
+        };
+        const localizarTransicao = (transicoes, texto) => {
+            const alvo = _norm(texto.replace(/\[.*?\]/g, ''));
+            return transicoes.find(t => _norm(nomeDe(t)) === alvo) ||
+                transicoes.find(t => _norm(nomeDe(t)).startsWith(alvo)) ||
+                transicoes.find(t => _norm(nomeDe(t)).includes(alvo)) ||
+                transicoes.find(t => alvo.includes(_norm(nomeDe(t))));
+        };
+        const executarTransicao = async (idTarefa, nomeTransicao) => pjeFetch(
+            `${base}/tarefas/${idTarefa}/transicoes`, {
+                method: 'POST',
+                body: {
+                    idProcesso: Number(idProc),
+                    idTarefaOrigem: idTarefa,
+                    nomeTransicaoDestino: nomeTransicao,
+                },
+            }
+        );
+
+        let tarefa = await obterTarefaAtual(idProc);
+        if (!tarefa) throw new Error('Tarefa atual não encontrada');
+        let { idTarefa, transicoes } = await obterTransicoes(tarefa);
+        const etapas = [];
+
+        // Na tarefa de preparação, a movimentação exige cancelar primeiro os expedientes.
+        if (_norm(tarefa.nomeTarefa).includes('preparar expedientes e comunicacoes')) {
+            const cancelamento = localizarTransicao(transicoes, 'Cancelar expedientes e comunicações');
+            if (!cancelamento) {
+                throw new Error(`A tarefa "${tarefa.nomeTarefa}" não disponibilizou a transição "Cancelar expedientes e comunicações"`);
+            }
+            const nomeCancelamento = nomeDe(cancelamento);
+            await executarTransicao(idTarefa, nomeCancelamento);
+            etapas.push({ de: tarefa.nomeTarefa, para: nomeCancelamento });
+
+            tarefa = await obterTarefaAtual(idProc);
+            if (!tarefa) throw new Error('Tarefa atual não encontrada após cancelar expedientes e comunicações');
+            if (Number(tarefa.idTarefa) === idTarefa) {
+                throw new Error('O cancelamento dos expedientes não alterou a tarefa; destino não executado');
+            }
+            ({ idTarefa, transicoes } = await obterTransicoes(tarefa));
+        }
+
+        const match = localizarTransicao(transicoes, destinoTexto);
         if (!match) {
             throw new Error(`Transição "${destinoTexto}" não disponível a partir de "${tarefa.nomeTarefa}"`);
         }
-        const nomeTrans = nomeDe(match);
-        await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/tarefas/${idTarefa}/transicoes`, {
-            method: 'POST',
-            body: {
-                idProcesso: Number(idProc),
-                idTarefaOrigem: idTarefa,
-                nomeTransicaoDestino: nomeTrans,
-            },
-        });
-        return { de: tarefa.nomeTarefa, para: nomeTrans };
+        const nomeTransicao = nomeDe(match);
+        await executarTransicao(idTarefa, nomeTransicao);
+        etapas.push({ de: tarefa.nomeTarefa, para: nomeTransicao });
+        return Object.assign({ de: etapas[0].de, para: nomeTransicao }, etapas.length > 1 ? { etapas } : {});
     }
 
     async function _clsParaMinutar(idProc, conclusaoTipo) {

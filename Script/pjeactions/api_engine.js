@@ -884,24 +884,74 @@
                 if (ehFisico && eppAnt.idProcessoParteExpedienteEndereco) epp.idProcessoParteExpedienteEndereco = eppAnt.idProcessoParteExpedienteEndereco;
             }
 
-            const docPdf = Object.assign({}, (existente && existente.documentoProcessualPDF) || {
-                idProcesso: Number(idProc),
-                tipoArquivo: 'HTML',
-                sigiloso: sigiloOn,
-                anexos: [],
-                responder: true,
-                numComentariosNaoLidos: 0,
-                estruturaDocumento: estP,
-            }, {
-                idTipoDocumento: Number(tipoDocObj.id),
-                idTipo: Number(tipoDocObj.id),
-                codigoTipoDocumento: tipoDocObj.codigoDocumento,
-                tipo: tipoDocObj.nomeTipoProcessoDocumento,
-                titulo: tituloDoc,
-                sigiloso: sigiloOn,
-            });
+            let docPdf = null;
+            let docMinuta = null;
 
-            const docMinuta = Object.assign({}, docMinBase, { topicos: topicosP });
+            if (existente && existente.documentoProcessualPDF && existente.documentoProcessualPDF.id) {
+                docPdf = Object.assign({}, existente.documentoProcessualPDF, {
+                    idTipoDocumento: Number(tipoDocObj.id),
+                    idTipo: Number(tipoDocObj.id),
+                    codigoTipoDocumento: tipoDocObj.codigoDocumento,
+                    tipo: tipoDocObj.nomeTipoProcessoDocumento,
+                    titulo: tituloDoc,
+                    sigiloso: sigiloOn,
+                });
+                docMinuta = Object.assign({}, docMinBase, { topicos: topicosP });
+            } else {
+                // Persiste a minuta P real no servidor (/minuta/P/metadados + PUT /minuta/{id})
+                // para ficar salva e reaproveitável em /comunicacoesprocessuais/minutas
+                try {
+                    const metaP = (await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/documentos/minuta/P/metadados`, {
+                        method: 'POST',
+                        body: {
+                            responder: true,
+                            estruturaDocumento: estP,
+                            numComentariosNaoLidos: 0,
+                            tipoArquivo: 'HTML',
+                            tipo: tipoDocObj.nomeTipoProcessoDocumento || cfg.subtipo || 'Intimação',
+                            anexos: [],
+                            idTipo: Number(tipoDocObj.id),
+                            titulo: tituloDoc,
+                            sigiloso: sigiloOn,
+                        },
+                    })).data;
+                    if (metaP && metaP.id) {
+                        docPdf = metaP;
+                        const putBodyP = { topicos: topicosP };
+                        if (metaP.version !== undefined) putBodyP.version = metaP.version;
+                        if (metaP.md5) putBodyP.md5 = metaP.md5;
+                        const putResP = await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/documentos/minuta/${metaP.id}`, {
+                            method: 'PUT',
+                            body: putBodyP,
+                        });
+                        if (putResP && putResP.data && typeof putResP.data === 'object') {
+                            docMinuta = putResP.data;
+                        }
+                    }
+                } catch (eMinP) {
+                    console.warn('[PjeActions][PEC] Aviso ao persistir minuta P separada (seguindo inline):', eMinP.message);
+                }
+            }
+
+            if (!docPdf) {
+                docPdf = {
+                    idProcesso: Number(idProc),
+                    tipoArquivo: 'HTML',
+                    sigiloso: sigiloOn,
+                    anexos: [],
+                    responder: true,
+                    numComentariosNaoLidos: 0,
+                    estruturaDocumento: estP,
+                    idTipoDocumento: Number(tipoDocObj.id),
+                    idTipo: Number(tipoDocObj.id),
+                    codigoTipoDocumento: tipoDocObj.codigoDocumento,
+                    tipo: tipoDocObj.nomeTipoProcessoDocumento,
+                    titulo: tituloDoc,
+                };
+            }
+            if (!docMinuta) {
+                docMinuta = Object.assign({}, docMinBase, { topicos: topicosP });
+            }
             if (tmplP.conteudoCabecalho && !docMinuta.conteudoCabecalho) {
                 docMinuta.conteudoCabecalho = tmplP.conteudoCabecalho;
             }
@@ -928,9 +978,14 @@
             nomesDest.push(dest.nome || '');
         }
 
+        // Preserva expedientes temporários já salvos de outros destinatários na tabela
+        const idsSubstituidos = new Set(expedientes.map(e => e.id).filter(v => v !== undefined && v !== null));
+        const preservados = minutasExistentes.filter(m => m && !idsSubstituidos.has(m.id));
+        const expedientesFinais = [...preservados, ...expedientes];
+
         await pjeFetch('/pje-comum-api/api/comunicacoesprocessuais', {
             method: 'POST',
-            body: { expedientes },
+            body: { expedientes: expedientesFinais },
         });
 
         return {

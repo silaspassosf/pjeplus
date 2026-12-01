@@ -734,21 +734,30 @@
         const modNorm = _norm(cfg.modelo || '');
         const descNorm = _norm(cfg.descricao || '');
 
-        let polo = 'P';
-        if (_sim(cmd.ativo) && !_sim(cmd.passivo)) polo = 'A';
-        else if (_sim(cmd.terceiros)) polo = 'T';
-        else if (_sim(cmd.passivo)) polo = 'P';
-        else if (nmNorm === 'exeq' || modNorm === 'xsexeq' || descNorm.includes('exequente')) polo = 'A';
+        const polosAlvo = [];
+        if (_sim(cmd.ativo)) polosAlvo.push('A');
+        if (_sim(cmd.passivo)) polosAlvo.push('P');
+        if (_sim(cmd.terceiros)) polosAlvo.push('T');
+        if (!polosAlvo.length) {
+            if (nmNorm === 'exeq' || modNorm === 'xsexeq' || descNorm.includes('exequente')) {
+                polosAlvo.push('A');
+            } else {
+                polosAlvo.push('P');
+            }
+        }
 
         const modelo = await buscarModelo(cfg.modelo);
         if (!modelo) throw new Error(`Modelo PEC "${cfg.modelo}" não encontrado`);
 
-        const [uLogadoRes, teRes, destRes, minExistRes, paramPRes] = await Promise.all([
+        const [uLogadoRes, teRes, minExistRes, paramPRes, ...destPorPoloRes] = await Promise.all([
             pjeFetch('/pje-seguranca/api/token/usuario').catch(() => ({ data: null })),
             pjeFetch('/pje-comum-api/api/tiposexpediente/', { params: { apenasUsuarioAssina: 'true', atoAgrupado: 'true' } }),
-            pjeFetch(`/pje-comum-api/api/comunicacoesprocessuais/${idProc}/destinatarios`, { params: { pagina: 1, tamanhoPagina: 50, polos: polo } }),
             pjeFetch('/pje-comum-api/api/comunicacoesprocessuais/minutas/', { params: { idProcesso: idProc, temporario: 'true', origemExpedientes: 'PEC_MENU' } }).catch(() => ({ data: [] })),
             pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/documentos/minuta/P/parametros`),
+            ...polosAlvo.map(p =>
+                pjeFetch(`/pje-comum-api/api/comunicacoesprocessuais/${idProc}/destinatarios`, { params: { pagina: 1, tamanhoPagina: 50, polos: p } })
+                    .then(r => ({ polo: p, data: r.data }))
+            ),
         ]);
 
         const teAlvo = _norm(cfg.tipo || 'Intimação');
@@ -776,9 +785,20 @@
             ? { id: Number(uLogado.id || uLogado.idUsuario), nome: uLogado.nome || uLogado.nomeUsuario || '', login: uLogado.login || uLogado.cpf || '' }
             : undefined;
 
-        const chavePolo = { A: 'ATIVO', P: 'PASSIVO', T: 'TERCEIROS' }[polo] || 'PASSIVO';
-        const destLista = (destRes.data && destRes.data[chavePolo] && destRes.data[chavePolo].resultado) || [];
-        if (!destLista.length) throw new Error(`Sem destinatário no polo ${chavePolo}`);
+        const MAPA_CHAVE_POLO = { A: 'ATIVO', P: 'PASSIVO', T: 'TERCEIROS' };
+        const destLista = [];
+        const vistosDest = new Set();
+        for (const itemRes of destPorPoloRes) {
+            const chaveP = MAPA_CHAVE_POLO[itemRes.polo] || 'PASSIVO';
+            const listaP = (itemRes.data && itemRes.data[chaveP] && itemRes.data[chaveP].resultado) || [];
+            for (const d of listaP) {
+                const kDest = `${itemRes.polo}:${d.idPessoa || d.id || d.nome}`;
+                if (vistosDest.has(kDest)) continue;
+                vistosDest.add(kDest);
+                destLista.push(Object.assign({ _poloOrigem: itemRes.polo }, d));
+            }
+        }
+        if (!destLista.length) throw new Error(`Sem destinatário no(s) polo(s) ${polosAlvo.map(p => MAPA_CHAVE_POLO[p]).join(', ')}`);
 
         const paramP = paramPRes.data || {};
         const estP = (paramP.estruturasDocumento || []).find(e => e.padraoFuncionalidade) || (paramP.estruturasDocumento || [])[0] || { id: 70 };
@@ -801,15 +821,16 @@
         const tituloDoc = (cfg.descricao || tipoDocObj.nomeTipoProcessoDocumento || cfg.subtipo || 'Expediente').trim();
         const prazoCfg = Number(cfg.prazo !== undefined && cfg.prazo !== '' ? cfg.prazo : 5);
 
-        // Para polo passivo em citações/intimações gerais sem restrição individual, contempla destinatários elegíveis;
-        // em Mandado/Terceiros/Exequente mantém o 1º destinatário (comportamento padrão do atalho).
-        const todosDoPolo = _sim(cmd.todos) || (polo === 'P' && ['N', 'I'].includes(String(teObj.codigo).toUpperCase()) && destLista.length > 1 && nmNorm.includes('todos'));
-        const alvos = todosDoPolo ? destLista : [destLista[0]];
+        // Por padrão inclui TODOS os destinatários elegíveis do(s) polo(s) selecionado(s);
+        // só limita ao 1º se houver comando explícito [primeiro:sim].
+        const alvos = _sim(cmd.primeiro) ? [destLista[0]] : destLista;
         const expedientes = [];
         const nomesDest = [];
+        const puladosSemEnd = [];
 
         for (const dest of alvos) {
-            const idTipoDest = (dest.tipoDestinatario && dest.tipoDestinatario.id) || (polo === 'P' ? 2 : 1);
+            const poloDest = dest._poloOrigem || polosAlvo[0] || 'P';
+            const idTipoDest = (dest.tipoDestinatario && dest.tipoDestinatario.id) || (poloDest === 'P' ? 2 : 1);
             const idPessoa = dest.idPessoa || 0;
             const meios = (await pjeFetch(`/pje-comum-api/api/expedientesmeioexpedicao/${idTipoDest}/${teObj.codigo}`, {
                 params: {
@@ -818,7 +839,10 @@
                     idProcesso: idProc,
                 },
             })).data || [];
-            if (!meios.length) throw new Error(`Nenhum meio de expedição disponível para ${dest.nome || idPessoa}`);
+            if (!meios.length) {
+                puladosSemEnd.push(`${dest.nome || idPessoa} (sem meio)`);
+                continue;
+            }
 
             const meioObj = forcarCorreios
                 ? (meios.find(m => (m.meioExpedicao && m.meioExpedicao.codigo === 'C') || _norm(m.meioExpedicao && m.meioExpedicao.descricao).includes('correio')) || meios[0])
@@ -826,7 +850,10 @@
 
             const materias = (await pjeFetch(`/pje-comum-api/api/expedientesmateria/${meioObj.id}`, { params: { idTarefa: 0 } })).data || [];
             const materiaObj = materias[0];
-            if (!materiaObj) throw new Error(`Matéria de expediente indisponível para meio ${meioObj.id}`);
+            if (!materiaObj) {
+                puladosSemEnd.push(`${dest.nome || idPessoa} (sem matéria)`);
+                continue;
+            }
 
             const meioInner = meioObj.meioExpedicao || {};
             const codMeio = String(meioInner.codigo || '').toUpperCase();
@@ -834,7 +861,8 @@
             const ehFisico = tipoExpCod === 'F' || codMeio === 'M' || codMeio === 'C';
 
             if (ehFisico && !dest.endereco) {
-                throw new Error(`Destinatário "${dest.nome}" não possui endereço cadastrado para expedição física (${meioInner.descricao || codMeio})`);
+                puladosSemEnd.push(`${dest.nome || idPessoa} (sem endereço)`);
+                continue;
             }
 
             const existente = minutasExistentes.find(m => {
@@ -978,6 +1006,10 @@
             nomesDest.push(dest.nome || '');
         }
 
+        if (!expedientes.length) {
+            throw new Error(`Nenhum destinatário apto para expedição (${puladosSemEnd.join('; ') || 'lista vazia'})`);
+        }
+
         // Preserva expedientes temporários já salvos de outros destinatários na tabela
         const idsSubstituidos = new Set(expedientes.map(e => e.id).filter(v => v !== undefined && v !== null));
         const preservados = minutasExistentes.filter(m => m && !idsSubstituidos.has(m.id));
@@ -988,11 +1020,13 @@
             body: { expedientes: expedientesFinais },
         });
 
+        const avisoPulados = puladosSemEnd.length ? `ignorado(s): ${puladosSemEnd.join(', ')}` : undefined;
         return {
             ok: true,
             destinatario: nomesDest.filter(Boolean).join(', '),
             modelo: modelo.titulo,
             quantidade: expedientes.length,
+            aviso: avisoPulados,
             urlConferencia: `${location.origin}/pjekz/processo/${idProc}/comunicacoesprocessuais/minutas`,
         };
     }

@@ -222,7 +222,12 @@
             { id: 'Incluir BNDT', nm_botao: 'Incluir BNDT', cor: '#b91c1c', visibilidade: 'sim' },
             { id: 'Excluir BNDT', nm_botao: 'Excluir BNDT', cor: '#15803d', visibilidade: 'sim' },
             { id: 'Abrir BNDT', nm_botao: 'Abrir BNDT', cor: '#475569', visibilidade: 'sim' },
-            { id: 'Aplicar Sigilo', nm_botao: 'Sigilo + Visib. Autor', cor: '#6d28d9', visibilidade: 'sim' }
+            { id: 'Aplicar Sigilo', nm_botao: 'Sigilo + Visib. Autor', cor: '#6d28d9', visibilidade: 'sim' },
+            { id: 'Remover Sigilo', nm_botao: 'Remover Sigilo', cor: '#7e22ce', visibilidade: 'sim' },
+            { id: 'Cancelar Conclusao', nm_botao: 'Cancelar Conclusão', cor: '#d97706', visibilidade: 'sim' },
+            { id: 'Encerrar Sobrestamento', nm_botao: 'Encerrar Sobrest.', cor: '#ea580c', visibilidade: 'sim' },
+            { id: 'Limpar GIGS Vencidos', nm_botao: 'Limpar GIGS Venc.', cor: '#dc2626', visibilidade: 'sim' },
+            { id: 'Fechar Prazos Abertos', nm_botao: 'Fechar Prazos', cor: '#0284c7', visibilidade: 'sim' }
         ],
         aaVariados: [
             { id: 'Atualizar Timeline', nm_botao: 'Atualizar Timeline', cor: '#0284c7' },

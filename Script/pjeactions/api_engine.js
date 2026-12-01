@@ -20,6 +20,29 @@
         return c ? decodeURIComponent(c.split('=').slice(1).join('=')) : '';
     }
 
+    function _obterUsuarioJwt() {
+        try {
+            const c = document.cookie.split(';').map(s => s.trim())
+                .find(s => s.toLowerCase().startsWith('access_token='));
+            if (!c) return null;
+            const tok = decodeURIComponent(c.split('=').slice(1).join('='));
+            const partes = tok.split('.');
+            if (partes.length < 2) return null;
+            const b64 = partes[1].replace(/-/g, '+').replace(/_/g, '/');
+            const pad = '='.repeat((4 - (b64.length % 4)) % 4);
+            const d = JSON.parse(atob(b64 + pad));
+            const uid = d.id || d.idUsuario || d.sub;
+            if (!uid || !/^\d+$/.test(String(uid))) return null;
+            return {
+                id: Number(uid),
+                nome: d.nome || d.nomeUsuario || d.name || '',
+                login: d.login || d.cpf || d.preferred_username || '',
+            };
+        } catch (_) {
+            return null;
+        }
+    }
+
     function getIdProcesso() {
         const m = window.location.pathname.match(/\/processo\/(\d+)/);
         return m ? m[1] : null;
@@ -768,10 +791,8 @@
                 idOrgaoJulgador: idOJ,
             };
             if (tipoVis === 1) {
-                try {
-                    const uTok = (await pjeFetch('/pje-seguranca/api/token/usuario')).data;
-                    if (uTok && (uTok.id || uTok.idUsuario)) bodyCom.usuarios = [Number(uTok.id || uTok.idUsuario)];
-                } catch (_) {}
+                const uTok = _obterUsuarioJwt();
+                if (uTok && uTok.id) bodyCom.usuarios = [Number(uTok.id)];
             }
             const rCom = await pjeFetch('/pje-gigs-api/api/comentario', {
                 method: 'POST',
@@ -1026,8 +1047,8 @@
         const modelo = await buscarModelo(cfg.modelo);
         if (!modelo) throw new Error(`Modelo PEC "${cfg.modelo}" não encontrado`);
 
-        const [uLogadoRes, teRes, minExistRes, paramPRes, ...destPorPoloRes] = await Promise.all([
-            pjeFetch('/pje-seguranca/api/token/usuario').catch(() => ({ data: null })),
+        const uLogadoRes = { data: _obterUsuarioJwt() };
+        const [teRes, minExistRes, paramPRes, ...destPorPoloRes] = await Promise.all([
             pjeFetch('/pje-comum-api/api/tiposexpediente/', { params: { apenasUsuarioAssina: 'true', atoAgrupado: 'true' } }),
             pjeFetch('/pje-comum-api/api/comunicacoesprocessuais/minutas/', {
                 params: { idProcesso: idProc, temporario: 'true', origemExpedientes: ['PEC_MENU', 'NOTIFICACAO_EXPRESSA'] },
@@ -1677,35 +1698,41 @@
         const falhas = [];
         const jaRemovidos = new Set();
 
-        // 1) Minutas do PEC pelo caminho oficial da lixeira (DELETE /comunicacoesprocessuais/{id})
+        // 1) Minutas do PEC pelo caminho oficial da lixeira (DELETE /comunicacoesprocessuais/{id}) em lotes de 3
         let minutas = [];
         try { minutas = await _minutasDoProcesso(idProc); } catch (_) { minutas = []; }
-        for (const m of minutas) {
-            const docId = (m.documentoProcessualPDF || {}).id;
-            try {
-                await pjeFetch(`/pje-comum-api/api/comunicacoesprocessuais/${m.id}`, { method: 'DELETE' });
-                jaRemovidos.add(String(m.id));
-                if (docId) jaRemovidos.add(String(docId));
-                removidos.push({ id: m.id, origem: 'minuta', titulo: (m.documentoProcessualPDF || {}).titulo || '' });
-            } catch (e) {
-                falhas.push({ id: m.id, origem: 'minuta', erro: e.message || String(e) });
-            }
+        for (let i = 0; i < minutas.length; i += 3) {
+            const lote = minutas.slice(i, i + 3);
+            await Promise.all(lote.map(async m => {
+                const docId = (m.documentoProcessualPDF || {}).id;
+                try {
+                    await pjeFetch(`/pje-comum-api/api/comunicacoesprocessuais/${m.id}`, { method: 'DELETE' });
+                    jaRemovidos.add(String(m.id));
+                    if (docId) jaRemovidos.add(String(docId));
+                    removidos.push({ id: m.id, origem: 'minuta', titulo: (m.documentoProcessualPDF || {}).titulo || '' });
+                } catch (e) {
+                    falhas.push({ id: m.id, origem: 'minuta', erro: e.message || String(e) });
+                }
+            }));
         }
 
-        // 2) Documentos não assinados da timeline (órfãos ou vinculados a expediente)
+        // 2) Documentos não assinados da timeline (órfãos ou vinculados a expediente) em lotes de 3
         let rascunhos = [];
         try {
             rascunhos = (await _timelineRascunhos(idProc)).filter(x => !jaRemovidos.has(String(x.id)));
         } catch (e) {
             falhas.push({ id: '-', origem: 'timeline', erro: e.message || String(e) });
         }
-        for (const r of rascunhos) {
-            try {
-                await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/documentos/id/${r.id}`, { method: 'DELETE' });
-                removidos.push({ id: r.id, origem: 'timeline', titulo: r.titulo || '' });
-            } catch (e) {
-                falhas.push({ id: r.id, origem: 'timeline', erro: e.message || String(e) });
-            }
+        for (let i = 0; i < rascunhos.length; i += 3) {
+            const lote = rascunhos.slice(i, i + 3);
+            await Promise.all(lote.map(async r => {
+                try {
+                    await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/documentos/id/${r.id}`, { method: 'DELETE' });
+                    removidos.push({ id: r.id, origem: 'timeline', titulo: r.titulo || '' });
+                } catch (e) {
+                    falhas.push({ id: r.id, origem: 'timeline', erro: e.message || String(e) });
+                }
+            }));
         }
 
         // 3) Rascunhos locais (ato agrupado salvo no navegador)
@@ -1944,6 +1971,89 @@
                 }
             }
             return { ok: true, incluidas: adimp.length };
+        }
+        if (n.includes('remover sigilo')) {
+            const tl = (await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/timeline`, {
+                params: { buscarDocumentos: 'true', buscarMovimentos: 'false', somenteDocumentosAssinados: 'false' },
+            })).data || [];
+            const docSig = tl.find(d => d && d.id && (d.sigiloso || d.documentoSigiloso)) || tl[0];
+            if (!docSig || !docSig.id) return { ok: true, acao: 'Remover Sigilo', aviso: 'Nenhum documento na timeline.' };
+            await removerSigilo(idProc, [docSig.id]);
+            await atualizarDomParcial(['timeline'], idProc);
+            return { ok: true, acao: 'Remover Sigilo', idDoc: docSig.id, aviso: `Sigilo removido do doc ${docSig.id}` };
+        }
+        if (n.includes('cancelar conclusao')) {
+            const base = `/pje-comum-api/api/processos/id/${idProc}`;
+            let tarefa = await obterTarefaAtual(idProc);
+            if (!tarefa) throw new Error('Tarefa atual não encontrada');
+            const etapas = [];
+            for (let hop = 0; hop < 3 && Number(tarefa.idTarefa) !== 500; hop++) {
+                const idT = Number(tarefa.idTarefa);
+                const rTr = await pjeFetch(`${base}/tarefas/${idT}/transicoes`);
+                const trs = (Array.isArray(rTr.data) ? rTr.data : []).filter(t => t && t.transicaoDisponivel !== false);
+                const nomeDe = t => (typeof t === 'string' ? t : (t.nomeTransicaoDestino || t.nome || ''));
+                const alvo = trs.find(t => _norm(nomeDe(t)) === 'analise')
+                    || trs.find(t => /cancelar|retornar|devolver|analise/.test(_norm(nomeDe(t))));
+                if (!alvo) throw new Error(`Sem transição de retorno a partir de "${tarefa.nomeTarefa}"`);
+                const dest = nomeDe(alvo);
+                await pjeFetch(`${base}/tarefas/${idT}/`, { method: 'PUT', body: { idProcesso: Number(idProc) } }).catch(() => {});
+                await pjeFetch(`${base}/tarefas/${idT}/transicoes`, {
+                    method: 'POST',
+                    body: { idProcesso: Number(idProc), idTarefaOrigem: idT, nomeTransicaoDestino: dest },
+                });
+                etapas.push({ de: tarefa.nomeTarefa, para: dest });
+                tarefa = await obterTarefaAtual(idProc);
+                if (!tarefa) break;
+            }
+            await atualizarDomParcial(['tarefa'], idProc);
+            return { ok: true, acao: 'Cancelar Conclusão', etapas, tarefaAtual: tarefa ? tarefa.nomeTarefa : '' };
+        }
+        if (n.includes('encerrar sobrestamento')) {
+            const base = `/pje-comum-api/api/processos/id/${idProc}`;
+            const tarefa = await obterTarefaAtual(idProc);
+            if (!tarefa || Number(tarefa.idTarefa) !== 333) {
+                return { ok: true, acao: 'Encerrar Sobrestamento', aviso: `Processo não está sobrestado (tarefa: ${tarefa ? tarefa.nomeTarefa : '-'})` };
+            }
+            await pjeFetch(`${base}/tarefas/333/`, { method: 'PUT', body: { idProcesso: Number(idProc) } }).catch(() => {});
+            await pjeFetch(`${base}/sobrestamentos/tarefa/333/`, { method: 'POST', body: {} });
+            await atualizarDomParcial(['tarefa', 'timeline'], idProc);
+            return { ok: true, acao: 'Encerrar Sobrestamento', aviso: 'Sobrestamento encerrado → Análise (500)' };
+        }
+        if (n.includes('limpar gigs vencidos') || n.includes('excluir gigs vencidos')) {
+            const atvs = (await pjeFetch(`/pje-gigs-api/api/atividade/processo/${idProc}`)).data || [];
+            const hojeIso = new Date().toISOString().slice(0, 10);
+            const vencidas = (Array.isArray(atvs) ? atvs : []).filter(a => {
+                if (!a || !a.id) return false;
+                const st = _norm(a.statusAtividade || '');
+                const dp = String(a.dataPrazo || '').slice(0, 10);
+                return st.includes('vencid') || (dp && dp <= hojeIso);
+            });
+            let removidas = 0;
+            for (const a of vencidas) {
+                try {
+                    await pjeFetch(`/pje-gigs-api/api/atividade/${a.id}`, { method: 'DELETE' });
+                    removidas++;
+                } catch (_) {}
+            }
+            await atualizarDomParcial(['gigsAtividades'], idProc);
+            return { ok: true, acao: 'Limpar GIGS Vencidos', removidas, aviso: `${removidas} atividade(s) vencida(s) excluída(s)` };
+        }
+        if (n.includes('fechar prazos abertos') || n.includes('fechar expedientes')) {
+            const exps = (await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/expedientes`, {
+                params: { pagina: 1, tamanhoPagina: 50, instancia: 1 },
+            })).data || [];
+            const lista = Array.isArray(exps) ? exps : (exps.resultado || exps.content || []);
+            const abertos = lista.filter(e => e && e.id && !e.fechado && !e.dataFechamento && String(e.situacao || '').toUpperCase() !== 'FECHADO');
+            if (!abertos.length) {
+                return { ok: true, acao: 'Fechar Prazos Abertos', fechados: 0, aviso: 'Nenhum expediente em aberto.' };
+            }
+            const ids = abertos.map(e => Number(e.id));
+            await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/expedientes/fechamentos`, {
+                method: 'PATCH',
+                body: ids,
+            });
+            await atualizarDomParcial(['timeline', 'tarefa'], idProc);
+            return { ok: true, acao: 'Fechar Prazos Abertos', fechados: ids.length, ids, aviso: `${ids.length} expediente(s) fechado(s) via API` };
         }
         if (n.includes('aplicar sigilo')) {
             const tl = (await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/timeline`, { params: { buscarDocumentos: 'true', buscarMovimentos: 'false' } })).data || [];

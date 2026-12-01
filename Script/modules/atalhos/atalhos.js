@@ -645,19 +645,15 @@ async function runExpedienteFlow() {
 }
 
 // Compatibilidade: assinatura antiga (selector do gatilho, label do alvo).
-// Agora só delega para o motor genérico — a implementação é uma só.
+// Agora só delega para o motor genérico — tenta PJeActions API antes do DOM +PJe.
 async function hoverAndClickTarget(menuSelector, buttonLabel) {
-    const triggerEl = document.querySelector(menuSelector);
-    if (!triggerEl) { showToast(`Menu não encontrado! (${menuSelector})`, '#f44336'); return; }
-
-    // O motor espera um alias de ícone ("movimentar", "concluso"...). Aceita
-    // tanto o id completo (#maisPJe_bt_detalhes_movimentar) quanto o sufixo.
-    const icone = menuSelector
+    const icone = String(menuSelector || '')
         .replace(/^#maisPJe_bt_detalhes_/, '')
         .replace(/^#/, '');
 
     const r = await acionarMaisPJe(icone, buttonLabel);
-    if (r && r.ok) showToast(`Ação disparada: ${buttonLabel}`, '#4caf50');
+    if (r && r.ok && !r.viaApi) showToast(`Ação disparada: ${buttonLabel}`, '#4caf50');
+    return r;
 }
 
 // ─── MOTOR GENÉRICO: BOTÕES DA MAIS PJE ─────────────────────────
@@ -845,8 +841,27 @@ function _maisPjeClicar(el) {
 function maisPjeHover(icone, opcoes) {
     const opts = opcoes || {};
     const api = {
-        /** Clica em `nome`, que pode estar no menu aberto ou ser o próprio ícone. */
+        /** Clica em `nome`, tentando primeiro o gancho direto PJeActions API (sem DOM +PJe). */
         async clicar(nome) {
+            // Gancho API-first com pjeactions.user.js (página principal via unsafeWindow)
+            if (opts.forcarDom !== true) {
+                try {
+                    const _pageWin = (typeof unsafeWindow !== 'undefined' ? unsafeWindow : window);
+                    const pjeApi = _pageWin && _pageWin.PjeActionsApi;
+                    if (pjeApi && typeof pjeApi.executarPorNome === 'function') {
+                        const rApi = await pjeApi.executarPorNome(icone, nome, { silencioso: opts.silencioso });
+                        if (rApi && rApi.ok) {
+                            return { ok: true, viaApi: true, icone, alvo: rApi.item || nome, container: null };
+                        }
+                        if (rApi && !rApi.naoEncontrada) {
+                            console.warn('[maisPje][API-BRIDGE] Fallback para DOM +PJe:', rApi.erro);
+                        }
+                    }
+                } catch (eApi) {
+                    console.warn('[maisPje][API-BRIDGE] Fallback para DOM +PJe:', eApi);
+                }
+            }
+
             const wait = (ms) => new Promise(r => setTimeout(r, ms));
 
             const triggerEl = _maisPjeIcone(icone);

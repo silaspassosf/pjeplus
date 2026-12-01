@@ -1140,6 +1140,99 @@
         return resultados;
     }
 
+    const _MAPA_ICONE_CATEGORIA = {
+        concluso: { categoria: 'despacho', key: 'aaDespacho' },
+        despacho: { categoria: 'despacho', key: 'aaDespacho' },
+        movimentar: { categoria: 'movimento', key: 'aaMovimento' },
+        movimento: { categoria: 'movimento', key: 'aaMovimento' },
+        gigs: { categoria: 'autogigs', key: 'aaAutogigs' },
+        autogigs: { categoria: 'autogigs', key: 'aaAutogigs' },
+        lembretes: { categoria: 'autogigs', key: 'aaAutogigs' },
+        anexar: { categoria: 'anexar', key: 'aaAnexar' },
+        anexardocumentos: { categoria: 'anexar', key: 'aaAnexar' },
+        intimacao: { categoria: 'comunicacao', key: 'aaComunicacao' },
+        intimacaoeexpediente: { categoria: 'comunicacao', key: 'aaComunicacao' },
+        comunicacao: { categoria: 'comunicacao', key: 'aaComunicacao' },
+        pec: { categoria: 'comunicacao', key: 'aaComunicacao' },
+        variados: { categoria: 'variados', key: 'aaVariados' },
+        outros: { categoria: 'variados', key: 'aaVariados' },
+    };
+
+    /**
+     * Gancho público para integração direta (ex.: PJeTools / atalhos.js) sem cliques DOM.
+     * Aceita alias de ícone do +PJe ("concluso", "movimentar", "gigs", "anexar", "intimacao")
+     * ou categoria do PJeActions, e o nome do botão ("ag pz-", "Meios", "Siscon", etc.).
+     * Retorna { ok, viaApi, categoria, item, resultados } ou { ok: false, naoEncontrada: true }.
+     */
+    async function executarPorNome(iconeOuCategoria, nomeAcao, opcoes = {}) {
+        const cfgMgr = window.PjeActionsConfig;
+        if (!cfgMgr || typeof cfgMgr.load !== 'function') {
+            return { ok: false, naoEncontrada: true, erro: 'PjeActionsConfig indisponível' };
+        }
+        const fullCfg = cfgMgr.load();
+        const icNorm = _norm(String(iconeOuCategoria || '').replace(/^#maisPJe_bt_detalhes_/i, '').replace(/^#/, ''));
+        const alvoNorm = _norm(nomeAcao);
+        if (!alvoNorm) {
+            return { ok: false, naoEncontrada: true, erro: 'Nome de ação vazio' };
+        }
+
+        const mapa = _MAPA_ICONE_CATEGORIA[icNorm];
+        const escopos = mapa
+            ? [mapa]
+            : [
+                { categoria: 'despacho', key: 'aaDespacho' },
+                { categoria: 'movimento', key: 'aaMovimento' },
+                { categoria: 'autogigs', key: 'aaAutogigs' },
+                { categoria: 'anexar', key: 'aaAnexar' },
+                { categoria: 'comunicacao', key: 'aaComunicacao' },
+                { categoria: 'variados', key: 'aaVariados' },
+            ];
+
+        let encontrado = null;
+        // 1º passe: casamento exato normalizado; 2º passe: contém
+        for (const criterio of [
+            it => _norm(it.nm_botao) === alvoNorm,
+            it => _norm(it.nm_botao).includes(alvoNorm) || alvoNorm.includes(_norm(it.nm_botao)),
+        ]) {
+            for (const esc of escopos) {
+                const lista = fullCfg[esc.key] || [];
+                const hit = lista.find(it => it && it.nm_botao && criterio(it));
+                if (hit) {
+                    encontrado = { categoria: esc.categoria, item: hit };
+                    break;
+                }
+            }
+            if (encontrado) break;
+        }
+
+        if (!encontrado) {
+            return { ok: false, naoEncontrada: true, erro: `Ação "${nomeAcao}" não encontrada em PJeActions` };
+        }
+
+        const toastFn = (!opcoes.silencioso && window.PjeActionsUI && typeof window.PjeActionsUI.mostrarToast === 'function')
+            ? window.PjeActionsUI.mostrarToast
+            : null;
+        const logPassos = [];
+
+        if (toastFn) toastFn(`⚡ [API] Executando ${encontrado.item.nm_botao}...`, '#1d4ed8', 0);
+        try {
+            const resultados = await executarComVinculos(encontrado.categoria, encontrado.item, fullCfg, ev => {
+                if (!toastFn) return;
+                if (ev.fase === 'inicio') {
+                    toastFn(`⚡ [${ev.idx}/${ev.total}] ${ev.passo.categoria}: ${ev.passo.cfg.nm_botao}...`, '#1d4ed8', 0);
+                } else if (ev.fase === 'ok') {
+                    const extra = ev.res && ev.res.aviso ? ` (${ev.res.aviso})` : '';
+                    logPassos.push(`[${ev.idx}/${ev.total}] ${ev.passo.cfg.nm_botao} ✓ ${(ev.ms / 1000).toFixed(2)}s${extra}`);
+                }
+            });
+            if (toastFn) toastFn('✅ Concluído via API:\n' + logPassos.join('\n'), '#15803d', 4500);
+            return { ok: true, viaApi: true, categoria: encontrado.categoria, item: encontrado.item, resultados };
+        } catch (err) {
+            if (toastFn) toastFn('❌ Erro API em ' + encontrado.item.nm_botao + ':\n' + err.message, '#b91c1c', 6000);
+            return { ok: false, viaApi: true, erro: err.message, categoria: encontrado.categoria, item: encontrado.item };
+        }
+    }
+
     window.PjeActionsApi = {
         getIdProcesso,
         getFaseProcesso,
@@ -1152,6 +1245,7 @@
         atualizarDomParcial,
         executarAcao,
         executarComVinculos,
+        executarPorNome,
         parseComandosEspeciais,
     };
 })();

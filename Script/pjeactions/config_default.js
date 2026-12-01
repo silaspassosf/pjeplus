@@ -213,11 +213,20 @@
             { nm_botao: 'Remessa', destino: 'Remeter ao', chip: '', responsavel: '', cor: '#b22222', vinculo: 'Nenhum', visibilidade: 'sim' },
             { nm_botao: 'ArqCP', destino: 'Arquivar [Arquivar carta]', chip: '', responsavel: '', cor: '#0080ff', vinculo: 'Nenhum', visibilidade: 'sim' }
         ],
+        aaFerramentas: [
+            { id: 'Guardar Dados Partes', nm_botao: 'Guardar Partes', cor: '#0f766e', visibilidade: 'sim' },
+            { id: 'Juizo 100 Digital', nm_botao: '100% Digital (Toggle)', cor: '#1d4ed8', visibilidade: 'sim' },
+            { id: 'Juizo 100 Digital On', nm_botao: '100% Digital (Ativar)', cor: '#0284c7', visibilidade: 'sim' },
+            { id: 'Abrir PJeCalc', nm_botao: 'Abrir PJe-Calc', cor: '#7c3aed', visibilidade: 'sim' },
+            { id: 'Atualizacao Rapida', nm_botao: 'Atualização Rápida', cor: '#9333ea', visibilidade: 'sim' },
+            { id: 'Incluir BNDT', nm_botao: 'Incluir BNDT', cor: '#b91c1c', visibilidade: 'sim' },
+            { id: 'Excluir BNDT', nm_botao: 'Excluir BNDT', cor: '#15803d', visibilidade: 'sim' },
+            { id: 'Abrir BNDT', nm_botao: 'Abrir BNDT', cor: '#475569', visibilidade: 'sim' },
+            { id: 'Aplicar Sigilo', nm_botao: 'Sigilo + Visib. Autor', cor: '#6d28d9', visibilidade: 'sim' }
+        ],
         aaVariados: [
             { id: 'Atualizar Timeline', nm_botao: 'Atualizar Timeline', cor: '#0284c7' },
             { id: 'Atualizar Pagina', nm_botao: 'Atualizar Página', cor: '#0369a1' },
-            { id: 'Incluir BNDT', nm_botao: 'Incluir BNDT (API)', cor: '#b91c1c' },
-            { id: 'Aplicar Sigilo', nm_botao: 'Sigilo + Visib. Autor (1º doc)', cor: '#7c3aed' },
             { id: 'Fechar Pagina', nm_botao: 'Fechar Página', cor: '#475569' }
         ]
     };

@@ -1017,6 +1017,129 @@
             setTimeout(() => window.close(), 300);
             return { ok: true, acao: 'Fechar Página' };
         }
+        if (n.includes('guardar dados') || n.includes('guardar partes') || n.includes('guardardados')) {
+            const proc = (await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}`)).data || {};
+            const partes = (await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/partes`)).data || {};
+            const fmtPolo = (lista) => (Array.isArray(lista) ? lista : []).map(p => ({
+                nome: p.nome || '',
+                documento: p.documento || p.cpf || p.cnpj || '',
+                tipo: p.tipo || '',
+                email: p.email || '',
+                representantes: (p.representantes || []).map(r => ({
+                    nome: r.nome || '',
+                    oab: r.numeroOab || '',
+                    cpf: r.cpf || r.documento || '',
+                    email: r.email || '',
+                })),
+            }));
+            const resumo = {
+                idProcesso: Number(idProc),
+                numero: proc.numero || '',
+                classe: proc.classeJudicial || '',
+                valorDaCausa: proc.valorDaCausa,
+                juizoDigital: Boolean(proc.juizoDigital),
+                ATIVO: fmtPolo(partes.ATIVO),
+                PASSIVO: fmtPolo(partes.PASSIVO),
+                TERCEIROS: fmtPolo(partes.TERCEIROS),
+                capturadoEm: new Date().toISOString(),
+            };
+            try {
+                localStorage.setItem('pjeactions_dados_partes', JSON.stringify(resumo));
+                localStorage.setItem('pjeplus_dados_processo', JSON.stringify(resumo));
+            } catch (_) {}
+            const linhas = [
+                `Processo: ${resumo.numero} (ID ${idProc})`,
+                `Classe: ${resumo.classe} | 100% Digital: ${resumo.juizoDigital ? 'Sim' : 'Não'}`,
+                '',
+                'POLO ATIVO:',
+                ...resumo.ATIVO.map(p => `- ${p.nome} (${p.documento || 'sem doc'})` +
+                    (p.representantes.length ? ` | Adv: ${p.representantes.map(r => `${r.nome} ${r.oab}`).join(', ')}` : '')),
+                '',
+                'POLO PASSIVO:',
+                ...resumo.PASSIVO.map(p => `- ${p.nome} (${p.documento || 'sem doc'})` +
+                    (p.representantes.length ? ` | Adv: ${p.representantes.map(r => `${r.nome} ${r.oab}`).join(', ')}` : '')),
+            ];
+            try {
+                if (navigator.clipboard && navigator.clipboard.writeText) {
+                    await navigator.clipboard.writeText(linhas.join('\n'));
+                }
+            } catch (_) {}
+            return {
+                ok: true,
+                acao: 'Guardar Partes',
+                aviso: `${resumo.ATIVO.length} ativo(s), ${resumo.PASSIVO.length} passivo(s) — salvo e copiado`,
+                dados: resumo,
+            };
+        }
+        if (n.includes('juizo 100 digital') || n.includes('100% digital') || n.includes('100 digital')) {
+            const proc = (await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}`)).data;
+            if (!proc || !proc.id) throw new Error('Processo não encontrado na API');
+            const somenteAtivar = n.includes(' on') || n.includes('ativar');
+            const novoValor = somenteAtivar ? true : !Boolean(proc.juizoDigital);
+            if (Boolean(proc.juizoDigital) === novoValor) {
+                return { ok: true, acao: '100% Digital', aviso: `Já está ${novoValor ? 'ATIVO' : 'INATIVO'}` };
+            }
+            const payload = Object.assign({}, proc, { juizoDigital: novoValor });
+            if (payload.processoJT) payload.processoJT = Object.assign({}, payload.processoJT, { idProcesso: payload.id });
+            await pjeFetch(`/pje-comum-api/api/processos/${proc.id}?alteracaoParcial=true&lancaMovimentoJuizoDigital=true`, {
+                method: 'PUT',
+                body: payload,
+            });
+            await atualizarDomParcial(['cabecalho', 'timeline'], idProc);
+            return { ok: true, acao: '100% Digital', aviso: novoValor ? 'Ativado via API' : 'Desativado via API' };
+        }
+        if (n.includes('abrir pjecalc') || n.includes('abrircalculos') || n.includes('abrir pje-calc')) {
+            const proc = (await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}`)).data || {};
+            if (proc.numero && navigator.clipboard && navigator.clipboard.writeText) {
+                try { await navigator.clipboard.writeText(proc.numero); } catch (_) {}
+            }
+            window.open(`${location.origin}/pjecalc/pages/principal.jsf`, '_blank');
+            return { ok: true, acao: 'Abrir PJe-Calc', aviso: proc.numero ? `CNJ ${proc.numero} copiado` : 'Aba aberta' };
+        }
+        if (n.includes('atualizacao rapida') || n.includes('atualização rápida')) {
+            const btnAr = document.getElementById('botao-atualizacao-rapida');
+            if (btnAr) {
+                btnAr.click();
+                return { ok: true, acao: 'Atualização Rápida', aviso: 'Disparada via módulo Atualização Rápida' };
+            }
+            const proc = (await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}`)).data || {};
+            if (proc.numero && navigator.clipboard && navigator.clipboard.writeText) {
+                try { await navigator.clipboard.writeText(proc.numero); } catch (_) {}
+            }
+            window.open(`${location.origin}/pjecalc/pages/principal.jsf`, '_blank');
+            return { ok: true, acao: 'Atualização Rápida', aviso: 'PJe-Calc aberto (CNJ copiado)' };
+        }
+        if (n.includes('excluir bndt')) {
+            const regs = (await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/debitostrabalhistas`)).data || [];
+            if (!Array.isArray(regs) || !regs.length) {
+                return { ok: true, acao: 'Excluir BNDT', aviso: 'Nenhum registro ativo no BNDT.' };
+            }
+            let excluidos = 0;
+            for (const r of regs) {
+                const idDeb = r.id || r.idDebitoTrabalhista;
+                const idParte = r.idParte || (r.parte && r.parte.id);
+                try {
+                    if (idDeb) {
+                        await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/debitostrabalhistas/${idDeb}`, { method: 'DELETE' });
+                        excluidos++;
+                        continue;
+                    }
+                } catch (_) {}
+                if (idParte) {
+                    await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/partes/${idParte}/debitostrabalhistas`, {
+                        method: 'POST',
+                        body: { idSituacao: 3 },
+                    });
+                    excluidos++;
+                }
+            }
+            await atualizarDomParcial(['cabecalho'], idProc);
+            return { ok: true, acao: 'Excluir BNDT', aviso: `${excluidos} registro(s) excluído(s)` };
+        }
+        if (n.includes('abrir bndt')) {
+            window.open(`${location.origin}/pjekz/processo/${idProc}/bndt`, '_blank');
+            return { ok: true, acao: 'Abrir BNDT' };
+        }
         if (n.includes('incluir bndt')) {
             const adimp = (await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/debitostrabalhistas/adimplentes`, { params: { polo: 'PASSIVO' } })).data || [];
             if (!adimp.length) return { ok: true, aviso: 'Nenhuma parte adimplente no polo passivo.' };
@@ -1052,6 +1175,7 @@
             despacho: ['despacho', fullCfg.aaDespacho],
             comunicacao: ['comunicacao', fullCfg.aaComunicacao],
             movimento: ['movimento', fullCfg.aaMovimento],
+            ferramentas: ['ferramentas', fullCfg.aaFerramentas],
         };
         if (t.includes('variado') || t.includes('atualizar pagina') || t.includes('fechar pagina')) {
             return { categoria: 'variados', cfg: { nm_botao: nomeBotao } };
@@ -1069,7 +1193,7 @@
         if (categoria === 'autogigs') return executarGigs(cfg, idProc);
         if (categoria === 'comunicacao') return executarComunicacao(cfg, idProc);
         if (categoria === 'movimento') return executarMovimento(cfg, idProc);
-        if (categoria === 'variados') return executarVariados(cfg.id || cfg.nm_botao, idProc);
+        if (categoria === 'variados' || categoria === 'ferramentas') return executarVariados(cfg.id || cfg.nm_botao, idProc);
         throw new Error(`Categoria desconhecida: ${categoria}`);
     }
 
@@ -1156,6 +1280,14 @@
         pec: { categoria: 'comunicacao', key: 'aaComunicacao' },
         variados: { categoria: 'variados', key: 'aaVariados' },
         outros: { categoria: 'variados', key: 'aaVariados' },
+        ferramentas: { categoria: 'ferramentas', key: 'aaFerramentas' },
+        guardar: { categoria: 'ferramentas', key: 'aaFerramentas' },
+        guardardados: { categoria: 'ferramentas', key: 'aaFerramentas' },
+        bndt: { categoria: 'ferramentas', key: 'aaFerramentas' },
+        calculos: { categoria: 'ferramentas', key: 'aaFerramentas' },
+        abrircalculos: { categoria: 'ferramentas', key: 'aaFerramentas' },
+        retificar: { categoria: 'ferramentas', key: 'aaFerramentas' },
+        retificarautuacao: { categoria: 'ferramentas', key: 'aaFerramentas' },
     };
 
     /**
@@ -1185,6 +1317,7 @@
                 { categoria: 'autogigs', key: 'aaAutogigs' },
                 { categoria: 'anexar', key: 'aaAnexar' },
                 { categoria: 'comunicacao', key: 'aaComunicacao' },
+                { categoria: 'ferramentas', key: 'aaFerramentas' },
                 { categoria: 'variados', key: 'aaVariados' },
             ];
 

@@ -13,6 +13,7 @@
         { id: 'anexar', label: 'Anexar', key: 'aaAnexar', vinculoPrefix: 'Anexar' },
         { id: 'comunicacao', label: 'PEC', key: 'aaComunicacao', vinculoPrefix: 'Comunicação' },
         { id: 'movimento', label: 'Mov.', key: 'aaMovimento', vinculoPrefix: 'Movimento' },
+        { id: 'ferramentas', label: 'Ferram.', key: 'aaFerramentas', vinculoPrefix: 'Ferramentas' },
         { id: 'variados', label: 'Outros', key: 'aaVariados', vinculoPrefix: 'Variados' },
     ];
 
@@ -187,6 +188,7 @@
             aaComunicacao: Array.isArray(parsed.aaComunicacao) ? parsed.aaComunicacao : [],
             aaDespacho: Array.isArray(parsed.aaDespacho) ? parsed.aaDespacho : [],
             aaMovimento: Array.isArray(parsed.aaMovimento) ? parsed.aaMovimento : [],
+            aaFerramentas: Array.isArray(parsed.aaFerramentas) && parsed.aaFerramentas.length ? parsed.aaFerramentas : def.aaFerramentas,
             aaVariados: Array.isArray(parsed.aaVariados) && parsed.aaVariados.length ? parsed.aaVariados : def.aaVariados,
         };
         window.PjeActionsConfig.save(novo);
@@ -726,12 +728,19 @@
                 }), true);
                 addField('chip', 'Chip (opcional)', _mkInput(item.chip));
                 addField('responsavel', 'Responsável (opcional)', _mkInput(item.responsavel));
-            } else if (catKey === 'aaVariados') {
-                addField('id', 'Ação Interna', _mkSelect(item.id || 'Atualizar Timeline', [
+            } else if (catKey === 'aaVariados' || catKey === 'aaFerramentas') {
+                addField('id', 'Ação Interna API', _mkSelect(item.id || 'Atualizar Timeline', [
+                    { value: 'Guardar Dados Partes', label: 'Guardar Dados das Partes (API + Clipboard)' },
+                    { value: 'Juizo 100 Digital', label: '100% Digital — Alternar (API)' },
+                    { value: 'Juizo 100 Digital On', label: '100% Digital — Ativar (API)' },
+                    { value: 'Abrir PJeCalc', label: 'Abrir PJe-Calc (copia CNJ)' },
+                    { value: 'Atualizacao Rapida', label: 'Atualização Rápida PJe-Calc' },
+                    { value: 'Incluir BNDT', label: 'Incluir BNDT (API)' },
+                    { value: 'Excluir BNDT', label: 'Excluir BNDT (API)' },
+                    { value: 'Abrir BNDT', label: 'Abrir Tela BNDT' },
+                    { value: 'Aplicar Sigilo', label: 'Aplicar Sigilo + Visib. Autor (1º doc)' },
                     { value: 'Atualizar Timeline', label: 'Atualizar Timeline' },
                     { value: 'Atualizar Pagina', label: 'Atualizar Página' },
-                    { value: 'Incluir BNDT', label: 'Incluir BNDT (API)' },
-                    { value: 'Aplicar Sigilo', label: 'Aplicar Sigilo + Visib. Autor (1º doc)' },
                     { value: 'Fechar Pagina', label: 'Fechar Página' },
                 ]), true);
             }

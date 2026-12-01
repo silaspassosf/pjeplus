@@ -583,10 +583,12 @@
         return {
             ok: true,
             idDoc: metaRes.id,
+            idTarefa: tarefa.idTarefa,
             tarefa: tarefa.nomeTarefa,
             modelo: modelo.titulo,
             movimentos: movsLancados,
             assinarPendente: _sim(cfg.assinar),
+            urlConferencia: `${location.origin}/pjekz/processo/${idProc}/tarefa/${tarefa.idTarefa}/minutar`,
         };
     }
 
@@ -931,9 +933,13 @@
             body: { expedientes },
         });
 
-        // Quando salvar='nao', abre a tela de minutas para conferência visual imediata se o usuário desejar?
-        // Não abre aba forçada para manter 100% silencioso na /detalhe, apenas informa na resposta.
-        return { ok: true, destinatario: nomesDest.filter(Boolean).join(', '), modelo: modelo.titulo, quantidade: expedientes.length };
+        return {
+            ok: true,
+            destinatario: nomesDest.filter(Boolean).join(', '),
+            modelo: modelo.titulo,
+            quantidade: expedientes.length,
+            urlConferencia: `${location.origin}/pjekz/processo/${idProc}/comunicacoesprocessuais/minutas`,
+        };
     }
 
     // ── Refresh Parcial do DOM (sem F5) ───────────────────────────
@@ -1271,6 +1277,8 @@
         const escoposRefresh = new Set();
         let temFecharPagina = false;
         let jaAtualizouTudo = false;
+        let urlConferenciaFinal = null;
+        let tipoConferenciaFinal = null;
 
         for (let i = 0; i < fila.length; i++) {
             const passo = fila[i];
@@ -1281,6 +1289,15 @@
             const ms = Math.round(performance.now() - t0);
             resultados.push({ passo, res, ms });
             if (onStep) onStep({ fase: 'ok', idx: i + 1, total: fila.length, passo, res, ms });
+
+            if (res && res.urlConferencia) {
+                urlConferenciaFinal = res.urlConferencia;
+                tipoConferenciaFinal = tipoPasso;
+            } else if (tipoPasso === 'movimento' && tipoConferenciaFinal === 'despacho') {
+                // Movimento posterior tirou o processo da tarefa de minutar
+                urlConferenciaFinal = null;
+                tipoConferenciaFinal = null;
+            }
 
             // Marca apenas as regiões do DOM afetadas por cada ação
             if (tipoPasso === 'anexar' || tipoPasso === 'comunicacao') {
@@ -1305,6 +1322,11 @@
 
         if (!temFecharPagina && !jaAtualizouTudo && escoposRefresh.size > 0) {
             await atualizarDomParcial([...escoposRefresh], idProc);
+        }
+        if (!temFecharPagina && urlConferenciaFinal) {
+            try {
+                window.open(urlConferenciaFinal, '_blank');
+            } catch (_) {}
         }
         return resultados;
     }

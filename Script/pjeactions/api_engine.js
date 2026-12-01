@@ -1196,6 +1196,47 @@
             body: { expedientes },
         });
 
+        // Salva o estado limpo do Ato Agrupado ("Elaboração de ato agrupado" no topo de /comunicacoesprocessuais/minutas)
+        // para hidratar automaticamente o componente Angular quando a tela abrir (reaproveitável para novos destinatários).
+        try {
+            const topicosLote = (tmplP.topicos || []).map(t => Object.assign({}, t));
+            if (topicosLote.length) {
+                const alvoLote = topicosLote.find(t => !t.somenteLeitura) || topicosLote[0];
+                alvoLote.conteudo = html || '<p></p>';
+                alvoLote.dataModificacao = new Date().toISOString();
+            }
+            const docMinutaLote = { topicos: topicosLote };
+            if (tmplP.conteudoCabecalho) docMinutaLote.conteudoCabecalho = tmplP.conteudoCabecalho;
+            const semPrazoLote = codPrazoBase === 'S' || prazoCfg <= 0;
+            const payloadLote = {
+                ts: Date.now(),
+                idProc: String(idProc),
+                codigoTipoExpediente: teObj.codigo,
+                codigoTipoPrazo: semPrazoLote ? 'S' : codPrazoBase,
+                prazoDiasUteis: semPrazoLote ? undefined : prazoCfg,
+                tipoDocumento: tipoDocObj,
+                documento: {
+                    idProcesso: Number(idProc),
+                    tipoArquivo: 'HTML',
+                    sigiloso: sigiloOn,
+                    anexos: [],
+                    responder: true,
+                    numComentariosNaoLidos: 0,
+                    estruturaDocumento: estP,
+                    idTipoDocumento: Number(tipoDocObj.id),
+                    idTipo: Number(tipoDocObj.id),
+                    codigoTipoDocumento: tipoDocObj.codigoDocumento,
+                    tipo: tipoDocObj.nomeTipoProcessoDocumento,
+                    titulo: tituloDoc,
+                },
+                documentoMinuta: docMinutaLote,
+            };
+            _limparAtosAgrupadosExpirados();
+            localStorage.setItem(`pjeactions_ato_agrupado_${idProc}`, JSON.stringify(payloadLote));
+        } catch (eLote) {
+            console.warn('[PjeActions][PEC] Aviso ao salvar rascunho de ato agrupado:', eLote);
+        }
+
         const avisos = [];
         if (avisoModoDest) avisos.push(avisoModoDest);
         if (puladosSemEnd.length) avisos.push(`ignorado(s): ${puladosSemEnd.join(', ')}`);
@@ -1207,6 +1248,124 @@
             aviso: avisos.length ? avisos.join(' | ') : undefined,
             urlConferencia: `${location.origin}/pjekz/processo/${idProc}/comunicacoesprocessuais/minutas`,
         };
+    }
+
+    // ── Hidratação do bloco "Elaboração de ato agrupado" em /comunicacoesprocessuais/minutas ──
+    const _ATO_AGRUPADO_TTL_MS = 6 * 60 * 60 * 1000; // 6 horas
+
+    function _limparAtosAgrupadosExpirados() {
+        try {
+            const agora = Date.now();
+            const prefix = 'pjeactions_ato_agrupado_';
+            for (let i = localStorage.length - 1; i >= 0; i--) {
+                const k = localStorage.key(i);
+                if (!k || !k.startsWith(prefix)) continue;
+                try {
+                    const obj = JSON.parse(localStorage.getItem(k) || 'null');
+                    if (!obj || !obj.ts || (agora - obj.ts) > _ATO_AGRUPADO_TTL_MS) {
+                        localStorage.removeItem(k);
+                    }
+                } catch (_) {
+                    localStorage.removeItem(k);
+                }
+            }
+        } catch (_) {}
+    }
+
+    async function hidratarAtoAgrupadoPec(idProcArg) {
+        const idProc = String(idProcArg || getIdProcesso() || '').trim();
+        if (!idProc) return { ok: false, motivo: 'sem_id_processo' };
+        const chave = `pjeactions_ato_agrupado_${idProc}`;
+        let salvo = null;
+        try {
+            salvo = JSON.parse(localStorage.getItem(chave) || 'null');
+        } catch (_) {
+            salvo = null;
+        }
+        if (!salvo || !salvo.documentoMinuta || !salvo.ts || (Date.now() - salvo.ts) > _ATO_AGRUPADO_TTL_MS) {
+            if (salvo) { try { localStorage.removeItem(chave); } catch (_) {} }
+            return { ok: false, motivo: 'sem_rascunho' };
+        }
+
+        // Aguarda componente <pje-pec-ato-agrupado> montar e carregar listas de tipos da API do PJe
+        let el = null;
+        let comp = null;
+        for (let tent = 0; tent < 40; tent++) {
+            el = document.querySelector('pje-pec-ato-agrupado');
+            if (el && el.__ngContext__) {
+                for (const item of el.__ngContext__) {
+                    if (item && typeof item === 'object' && item.atoAgrupado && item.pecViewService) {
+                        comp = item;
+                        break;
+                    }
+                }
+            }
+            const aa = comp && comp.atoAgrupado;
+            if (aa && Array.isArray(aa.tiposExpedienteAtoAgrupado) && aa.tiposExpedienteAtoAgrupado.length &&
+                Array.isArray(aa.tiposPrazoAtoAgrupado) && aa.tiposPrazoAtoAgrupado.length) {
+                break;
+            }
+            comp = null;
+            await new Promise(r => setTimeout(r, 150));
+        }
+
+        if (!comp || !comp.atoAgrupado || !comp.atoAgrupado.ato) {
+            return { ok: false, motivo: 'componente_indisponivel' };
+        }
+
+        const ato = comp.atoAgrupado.ato;
+        const ctor = ato.constructor || {};
+        const PENDENTE = ctor.PENDENTE !== undefined ? ctor.PENDENTE : 1;
+        const ELABORADO = ctor.ELABORADO !== undefined ? ctor.ELABORADO : 2;
+
+        // Não sobrescreve se o usuário já confeccionou manualmente um ato agrupado nesta aba
+        if (ato.situacao !== undefined && ato.situacao !== PENDENTE) {
+            return { ok: true, jaConfeccionado: true };
+        }
+
+        const te = comp.atoAgrupado.tiposExpedienteAtoAgrupado.find(
+            t => String(t.codigo || '').toUpperCase() === String(salvo.codigoTipoExpediente || 'I').toUpperCase()
+        ) || comp.atoAgrupado.tiposExpedienteAtoAgrupado[0];
+
+        const tp = comp.atoAgrupado.tiposPrazoAtoAgrupado.find(
+            t => String(t.id || '').toUpperCase() === String(salvo.codigoTipoPrazo || 'D').toUpperCase()
+        ) || comp.atoAgrupado.tiposPrazoAtoAgrupado[0];
+
+        ato.tipoExpediente = te;
+        ato.tipoPrazo = tp;
+        if (salvo.codigoTipoPrazo !== 'S' && salvo.prazoDiasUteis !== undefined && salvo.prazoDiasUteis !== null) {
+            ato.prazoDiasUteis = Number(salvo.prazoDiasUteis);
+        } else {
+            ato.prazoDiasUteis = undefined;
+        }
+        ato.tipoDocumento = Object.assign({}, salvo.tipoDocumento);
+        ato.situacao = ELABORADO;
+        ato.documento = Object.assign({}, salvo.documento);
+        delete ato.documento.id;
+        delete ato.documento.version;
+        ato.documentoMinuta = JSON.parse(JSON.stringify(salvo.documentoMinuta));
+        ato.anexosPdf = [];
+
+        // Vincula a lixeira do bloco "Elaboração de ato agrupado" para também limpar o rascunho salvo no localStorage
+        if (!comp.__pjeActionsLimparHooked && typeof comp.limparExcluirAtoAgrupado === 'function') {
+            const origLimpar = comp.limparExcluirAtoAgrupado.bind(comp);
+            comp.limparExcluirAtoAgrupado = function (...args) {
+                try { localStorage.removeItem(chave); } catch (_) {}
+                return origLimpar(...args);
+            };
+            comp.__pjeActionsLimparHooked = true;
+        }
+
+        comp.pecViewService.confirmarAtoAgrupado(comp.atoAgrupado);
+
+        // Dispara ChangeDetection do Angular dentro da Zone.js (sem abrir dropdown/modal)
+        try {
+            const targetEv = el.querySelector('mat-select, mat-radio-group, input') || el;
+            targetEv.dispatchEvent(new FocusEvent('blur', { bubbles: true }));
+            window.dispatchEvent(new Event('resize'));
+        } catch (_) {}
+
+        return { ok: true, hidratado: true, titulo: salvo.documento && salvo.documento.titulo };
     }
 
     // ── Refresh Parcial do DOM (sem F5) ───────────────────────────
@@ -1705,6 +1864,7 @@
         removerSigilo,
         atribuirVisibilidadePolo,
         atualizarDomParcial,
+        hidratarAtoAgrupadoPec,
         resolverDestinatariosPorDocumento,
         executarAcao,
         executarComVinculos,

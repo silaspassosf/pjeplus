@@ -1208,11 +1208,9 @@
             const docMinutaLote = { topicos: topicosLote };
             if (tmplP.conteudoCabecalho) docMinutaLote.conteudoCabecalho = tmplP.conteudoCabecalho;
             const semPrazoLote = codPrazoBase === 'S' || prazoCfg <= 0;
-            const payloadLote = {
-                ts: Date.now(),
-                idProc: String(idProc),
-                codigoTipoExpediente: teObj.codigo,
-                codigoTipoPrazo: semPrazoLote ? 'S' : codPrazoBase,
+            _salvarRascunhoAto(idProc, {
+                tipoExpediente: teObj,
+                tipoPrazo: { id: semPrazoLote ? 'S' : codPrazoBase },
                 prazoDiasUteis: semPrazoLote ? undefined : prazoCfg,
                 tipoDocumento: tipoDocObj,
                 documento: {
@@ -1230,9 +1228,7 @@
                     titulo: tituloDoc,
                 },
                 documentoMinuta: docMinutaLote,
-            };
-            _limparAtosAgrupadosExpirados();
-            localStorage.setItem(`pjeactions_ato_agrupado_${idProc}`, JSON.stringify(payloadLote));
+            });
         } catch (eLote) {
             console.warn('[PjeActions][PEC] Aviso ao salvar rascunho de ato agrupado:', eLote);
         }
@@ -1252,6 +1248,7 @@
 
     // ── Hidratação do bloco "Elaboração de ato agrupado" em /comunicacoesprocessuais/minutas ──
     const _ATO_AGRUPADO_TTL_MS = 6 * 60 * 60 * 1000; // 6 horas
+    let _vigiaAtoAgrupado = null;
 
     function _limparAtosAgrupadosExpirados() {
         try {
@@ -1272,47 +1269,156 @@
         } catch (_) {}
     }
 
-    async function hidratarAtoAgrupadoPec(idProcArg) {
-        const idProc = String(idProcArg || getIdProcesso() || '').trim();
-        if (!idProc) return { ok: false, motivo: 'sem_id_processo' };
-        const chave = `pjeactions_ato_agrupado_${idProc}`;
-        let salvo = null;
+    function _rascunhoDoAto(idProc, ato) {
+        const doc = Object.assign({}, ato.documento || {});
+        delete doc.id;
+        delete doc.version;
+        const tpId = ato.tipoPrazo && (ato.tipoPrazo.id || ato.tipoPrazo.codigo);
+        return {
+            ts: Date.now(),
+            idProc: String(idProc),
+            codigoTipoExpediente: (ato.tipoExpediente && ato.tipoExpediente.codigo) || 'I',
+            codigoTipoPrazo: String(tpId || 'D').toUpperCase(),
+            prazoDiasUteis: ato.prazoDiasUteis,
+            tipoDocumento: ato.tipoDocumento,
+            documento: doc,
+            documentoMinuta: ato.documentoMinuta,
+        };
+    }
+
+    function _salvarRascunhoAto(idProc, ato) {
+        if (!ato || !ato.documentoMinuta) return false;
         try {
-            salvo = JSON.parse(localStorage.getItem(chave) || 'null');
+            _limparAtosAgrupadosExpirados();
+            localStorage.setItem(`pjeactions_ato_agrupado_${idProc}`, JSON.stringify(_rascunhoDoAto(idProc, ato)));
+            return true;
         } catch (_) {
-            salvo = null;
+            return false;
         }
-        if (!salvo || !salvo.documentoMinuta || !salvo.ts || (Date.now() - salvo.ts) > _ATO_AGRUPADO_TTL_MS) {
-            if (salvo) { try { localStorage.removeItem(chave); } catch (_) {} }
-            return { ok: false, motivo: 'sem_rascunho' };
-        }
+    }
 
-        // Aguarda componente <pje-pec-ato-agrupado> montar e carregar listas de tipos da API do PJe
-        let el = null;
-        let comp = null;
-        for (let tent = 0; tent < 40; tent++) {
-            el = document.querySelector('pje-pec-ato-agrupado');
-            if (el && el.__ngContext__) {
-                for (const item of el.__ngContext__) {
-                    if (item && typeof item === 'object' && item.atoAgrupado && item.pecViewService) {
-                        comp = item;
-                        break;
+    async function _minutasDoProcesso(idProc) {
+        const r = await pjeFetch('/pje-comum-api/api/comunicacoesprocessuais/minutas/', {
+            params: { idProcesso: idProc, temporario: 'true', origemExpedientes: ['PEC_MENU', 'NOTIFICACAO_EXPRESSA'] },
+        });
+        return Array.isArray(r.data) ? r.data : [];
+    }
+
+    async function _estruturaDocumentoPadrao(idProc) {
+        try {
+            const r = await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/documentos/minuta/P/parametros`);
+            const p = r.data || {};
+            return (p.estruturasDocumento || []).find(e => e.padraoFuncionalidade) || (p.estruturasDocumento || [])[0] || null;
+        } catch (_) {
+            return null;
+        }
+    }
+
+    // Reconstrói o ato agrupado a partir das minutas individuais já gravadas no PJe
+    // (cobre comunicações criadas por qualquer caminho: +PJe/Python, DOM manual ou API).
+    const _MINUTA_RECENTE_MS = 12 * 60 * 60 * 1000; // 12 horas
+    async function _rascunhoDeMinuta(idProc, minutas) {
+        const comMinuta = (minutas || []).filter(m =>
+            m && m.documentoMinuta && Array.isArray(m.documentoMinuta.topicos) &&
+            m.documentoMinuta.topicos.some(t => (t.conteudo || '').replace(/<[^>]*>/g, '').trim().length > 0)
+        ).filter(m => {
+            // Só reconstrói para minutas recém-criadas: abrir processo antigo não deve
+            // reidratar um ato agrupado de outro dia sem intenção.
+            const t = Date.parse((m.documentoProcessualPDF || {}).criadoEm || '');
+            return !isNaN(t) && (Date.now() - t) <= _MINUTA_RECENTE_MS;
+        });
+        if (!comMinuta.length) return null;
+        comMinuta.sort((a, b) =>
+            Number((b.documentoProcessualPDF || {}).id || b.id || 0) - Number((a.documentoProcessualPDF || {}).id || a.id || 0)
+        );
+        const m = comMinuta[0];
+        const pdf = m.documentoProcessualPDF || {};
+        const epp = m.expedienteParteProcessual || {};
+        const te = ((m.expedienteMateria || {}).expedienteMeioExpedicao || {}).tipoExpediente || {};
+        const td = m.tipoDocumento || {};
+        const codPrazo = String(epp.codigoTipoPrazo || 'D').toUpperCase();
+        const est = await _estruturaDocumentoPadrao(idProc);
+        const doc = {
+            idProcesso: Number(idProc),
+            tipoArquivo: pdf.tipoArquivo || 'HTML',
+            sigiloso: Boolean(pdf.sigiloso),
+            anexos: [],
+            responder: true,
+            numComentariosNaoLidos: 0,
+            idTipoDocumento: Number(td.id || pdf.idTipoDocumento),
+            idTipo: Number(td.id || pdf.idTipo),
+            codigoTipoDocumento: td.codigoDocumento || pdf.codigoTipoDocumento,
+            tipo: td.nomeTipoProcessoDocumento || pdf.tipo,
+            titulo: pdf.titulo || td.nomeTipoProcessoDocumento || 'Expediente',
+        };
+        if (est) doc.estruturaDocumento = est;
+        const docMin = { topicos: JSON.parse(JSON.stringify(m.documentoMinuta.topicos || [])) };
+        if (m.documentoMinuta.conteudoCabecalho) docMin.conteudoCabecalho = m.documentoMinuta.conteudoCabecalho;
+        return {
+            ts: Date.now(),
+            idProc: String(idProc),
+            codigoTipoExpediente: te.codigo || 'I',
+            codigoTipoPrazo: codPrazo,
+            prazoDiasUteis: codPrazo === 'S' ? undefined : (epp.prazoLegal || undefined),
+            tipoDocumento: td,
+            documento: doc,
+            documentoMinuta: docMin,
+        };
+    }
+
+    function _acharCompAtoAgrupado() {
+        const el = document.querySelector('pje-pec-ato-agrupado');
+        if (!el || !el.__ngContext__) return null;
+        for (const item of el.__ngContext__) {
+            if (item && typeof item === 'object' && item.atoAgrupado && item.pecViewService) {
+                return { el, comp: item };
+            }
+        }
+        return null;
+    }
+
+    function _compAtoAgrupadoPronto(info) {
+        const aa = info && info.comp && info.comp.atoAgrupado;
+        return Boolean(aa && aa.ato &&
+            Array.isArray(aa.tiposExpedienteAtoAgrupado) && aa.tiposExpedienteAtoAgrupado.length &&
+            Array.isArray(aa.tiposPrazoAtoAgrupado) && aa.tiposPrazoAtoAgrupado.length);
+    }
+
+    function _instalarHooksAtoAgrupado(info, idProc, chave) {
+        const comp = info && info.comp;
+        if (!comp) return;
+        const svc = comp.pecViewService;
+        // Qualquer ato confeccionado (manual, +PJe/Python ou DOM) vira rascunho reaproveitável
+        if (svc && !svc.__pjeActionsConfirmarHooked && typeof svc.confirmarAtoAgrupado === 'function') {
+            const origConfirmar = svc.confirmarAtoAgrupado.bind(svc);
+            svc.confirmarAtoAgrupado = function (atoAgrupado) {
+                try {
+                    const ato = atoAgrupado && atoAgrupado.ato;
+                    const ctor = (ato && ato.constructor) || {};
+                    const ELABORADO = ctor.ELABORADO !== undefined ? ctor.ELABORADO : 2;
+                    if (ato && ato.situacao === ELABORADO && ato.documentoMinuta &&
+                        Array.isArray(ato.documentoMinuta.topicos) && ato.documentoMinuta.topicos.length) {
+                        _salvarRascunhoAto(idProc, ato);
                     }
-                }
-            }
-            const aa = comp && comp.atoAgrupado;
-            if (aa && Array.isArray(aa.tiposExpedienteAtoAgrupado) && aa.tiposExpedienteAtoAgrupado.length &&
-                Array.isArray(aa.tiposPrazoAtoAgrupado) && aa.tiposPrazoAtoAgrupado.length) {
-                break;
-            }
-            comp = null;
-            await new Promise(r => setTimeout(r, 150));
+                } catch (_) {}
+                return origConfirmar(atoAgrupado);
+            };
+            svc.__pjeActionsConfirmarHooked = true;
         }
-
-        if (!comp || !comp.atoAgrupado || !comp.atoAgrupado.ato) {
-            return { ok: false, motivo: 'componente_indisponivel' };
+        // Lixeira do bloco também descarta o rascunho salvo
+        if (!comp.__pjeActionsLimparHooked && typeof comp.limparExcluirAtoAgrupado === 'function') {
+            const origLimpar = comp.limparExcluirAtoAgrupado.bind(comp);
+            comp.limparExcluirAtoAgrupado = function (...args) {
+                try { localStorage.removeItem(chave); } catch (_) {}
+                _pararVigiaAto();
+                return origLimpar(...args);
+            };
+            comp.__pjeActionsLimparHooked = true;
         }
+    }
 
+    function _aplicarAtoAgrupado(info, salvo) {
+        const comp = info.comp;
         const ato = comp.atoAgrupado.ato;
         const ctor = ato.constructor || {};
         const PENDENTE = ctor.PENDENTE !== undefined ? ctor.PENDENTE : 1;
@@ -1346,26 +1452,94 @@
         ato.documentoMinuta = JSON.parse(JSON.stringify(salvo.documentoMinuta));
         ato.anexosPdf = [];
 
-        // Vincula a lixeira do bloco "Elaboração de ato agrupado" para também limpar o rascunho salvo no localStorage
-        if (!comp.__pjeActionsLimparHooked && typeof comp.limparExcluirAtoAgrupado === 'function') {
-            const origLimpar = comp.limparExcluirAtoAgrupado.bind(comp);
-            comp.limparExcluirAtoAgrupado = function (...args) {
-                try { localStorage.removeItem(chave); } catch (_) {}
-                return origLimpar(...args);
-            };
-            comp.__pjeActionsLimparHooked = true;
-        }
-
         comp.pecViewService.confirmarAtoAgrupado(comp.atoAgrupado);
 
         // Dispara ChangeDetection do Angular dentro da Zone.js (sem abrir dropdown/modal)
         try {
-            const targetEv = el.querySelector('mat-select, mat-radio-group, input') || el;
+            const targetEv = info.el.querySelector('mat-select, mat-radio-group, input') || info.el;
             targetEv.dispatchEvent(new FocusEvent('blur', { bubbles: true }));
             window.dispatchEvent(new Event('resize'));
         } catch (_) {}
 
         return { ok: true, hidratado: true, titulo: salvo.documento && salvo.documento.titulo };
+    }
+
+    function _pararVigiaAto() {
+        if (_vigiaAtoAgrupado) {
+            clearInterval(_vigiaAtoAgrupado);
+            _vigiaAtoAgrupado = null;
+        }
+    }
+
+    // Vigia: reaplica o rascunho se o componente montar/remontar depois (SPA, abas, F5 lento),
+    // sem nunca sobrescrever um ato que o usuário já confeccionou ou limpou.
+    function _iniciarVigiaAtoAgrupado(idProc, chave) {
+        _pararVigiaAto();
+        const inicio = Date.now();
+        _vigiaAtoAgrupado = setInterval(() => {
+            if (Date.now() - inicio > 120000) return _pararVigiaAto();
+            let salvo = null;
+            try { salvo = JSON.parse(localStorage.getItem(chave) || 'null'); } catch (_) { salvo = null; }
+            if (!salvo || !salvo.documentoMinuta) return _pararVigiaAto();
+            const info = _acharCompAtoAgrupado();
+            if (!info || !_compAtoAgrupadoPronto(info)) return;
+            _instalarHooksAtoAgrupado(info, idProc, chave);
+            const ato = info.comp.atoAgrupado.ato;
+            const ctor = (ato && ato.constructor) || {};
+            const PENDENTE = ctor.PENDENTE !== undefined ? ctor.PENDENTE : 1;
+            if (!ato || (ato.situacao !== undefined && ato.situacao !== PENDENTE)) return _pararVigiaAto();
+            const res = _aplicarAtoAgrupado(info, salvo);
+            if (res.hidratado || res.jaConfeccionado) _pararVigiaAto();
+        }, 700);
+    }
+
+    async function hidratarAtoAgrupadoPec(idProcArg) {
+        const idProc = String(idProcArg || getIdProcesso() || '').trim();
+        if (!idProc) return { ok: false, motivo: 'sem_id_processo' };
+        const chave = `pjeactions_ato_agrupado_${idProc}`;
+        let salvo = null;
+        try {
+            salvo = JSON.parse(localStorage.getItem(chave) || 'null');
+        } catch (_) {
+            salvo = null;
+        }
+        if (salvo && (!salvo.documentoMinuta || !salvo.ts || (Date.now() - salvo.ts) > _ATO_AGRUPADO_TTL_MS)) {
+            try { localStorage.removeItem(chave); } catch (_) {}
+            salvo = null;
+        }
+
+        // Minutas individuais são a fonte da verdade: sem elas o rascunho não deve ressuscitar
+        // um ato agrupado cujos expedientes já foram excluídos pela lixeira.
+        const minutas = await _minutasDoProcesso(idProc).catch(() => []);
+        if (!minutas.length) {
+            try { localStorage.removeItem(chave); } catch (_) {}
+            return { ok: false, motivo: 'sem_minutas' };
+        }
+
+        if (!salvo) {
+            salvo = await _rascunhoDeMinuta(idProc, minutas);
+            if (!salvo) return { ok: false, motivo: 'sem_rascunho' };
+            try { localStorage.setItem(chave, JSON.stringify(salvo)); } catch (_) {}
+        }
+
+        // Aguarda componente <pje-pec-ato-agrupado> montar e carregar listas de tipos da API do PJe
+        let info = null;
+        for (let tent = 0; tent < 100; tent++) {
+            info = _acharCompAtoAgrupado();
+            if (_compAtoAgrupadoPronto(info)) break;
+            info = null;
+            await new Promise(r => setTimeout(r, 200));
+        }
+
+        if (!info) {
+            _iniciarVigiaAtoAgrupado(idProc, chave);
+            return { ok: false, motivo: 'componente_indisponivel' };
+        }
+
+        _instalarHooksAtoAgrupado(info, idProc, chave);
+        const res = _aplicarAtoAgrupado(info, salvo);
+        if (res.hidratado) _iniciarVigiaAtoAgrupado(idProc, chave);
+        return res;
     }
 
     // ── Refresh Parcial do DOM (sem F5) ───────────────────────────

@@ -290,6 +290,16 @@
                 },
             }
         );
+        const reservarTarefa = async idTarefa => pjeFetch(
+            `${base}/tarefas/${idTarefa}/`, {
+                method: 'PUT',
+                body: { idProcesso: Number(idProc) },
+            }
+        ).catch(() => {});
+
+        const subMatch = String(destinoTexto || '').match(/\[([^\]]+)\]/);
+        const subAcao = subMatch ? _norm(subMatch[1]) : '';
+        const alvoBase = _norm(String(destinoTexto || '').replace(/\[.*?\]/g, ''));
 
         let tarefa = await obterTarefaAtual(idProc);
         if (!tarefa) throw new Error('Tarefa atual não encontrada');
@@ -303,6 +313,7 @@
                 throw new Error(`A tarefa "${tarefa.nomeTarefa}" não disponibilizou a transição "Cancelar expedientes e comunicações"`);
             }
             const nomeCancelamento = nomeDe(cancelamento);
+            await reservarTarefa(idTarefa);
             await executarTransicao(idTarefa, nomeCancelamento);
             etapas.push({ de: tarefa.nomeTarefa, para: nomeCancelamento });
 
@@ -314,14 +325,73 @@
             ({ idTarefa, transicoes } = await obterTransicoes(tarefa));
         }
 
-        const match = localizarTransicao(transicoes, destinoTexto);
-        if (!match) {
-            throw new Error(`Transição "${destinoTexto}" não disponível a partir de "${tarefa.nomeTarefa}"`);
+        // Se já está em Escolher tipo de arquivamento (277) e o destino é Arquivar, não precisa transitar antes.
+        const jaEmEscolherArq = idTarefa === 277 && alvoBase.includes('arquivar');
+        let match = jaEmEscolherArq ? null : localizarTransicao(transicoes, destinoTexto);
+
+        // Roteamento automático via Análise (500) quando o destino não está disponível na tarefa atual.
+        if (!jaEmEscolherArq && !match) {
+            if (idTarefa === 333) {
+                await reservarTarefa(idTarefa);
+                await pjeFetch(`${base}/sobrestamentos/tarefa/333/`, { method: 'POST', body: {} });
+                etapas.push({ de: tarefa.nomeTarefa, para: 'Análise (encerrar sobrestamento)' });
+                tarefa = await obterTarefaAtual(idProc);
+                if (!tarefa) throw new Error('Tarefa atual não encontrada após encerrar sobrestamento');
+                ({ idTarefa, transicoes } = await obterTransicoes(tarefa));
+                match = localizarTransicao(transicoes, destinoTexto);
+            }
+            if (!match && idTarefa !== 500) {
+                const viaAnalise = localizarTransicao(transicoes, 'Análise');
+                if (viaAnalise) {
+                    const nomeAnalise = nomeDe(viaAnalise);
+                    await reservarTarefa(idTarefa);
+                    await executarTransicao(idTarefa, nomeAnalise);
+                    etapas.push({ de: tarefa.nomeTarefa, para: nomeAnalise });
+                    tarefa = await obterTarefaAtual(idProc);
+                    if (!tarefa) throw new Error('Tarefa atual não encontrada após transitar para Análise');
+                    ({ idTarefa, transicoes } = await obterTransicoes(tarefa));
+                    match = localizarTransicao(transicoes, destinoTexto);
+                }
+            }
         }
-        const nomeTransicao = nomeDe(match);
-        await executarTransicao(idTarefa, nomeTransicao);
-        etapas.push({ de: tarefa.nomeTarefa, para: nomeTransicao });
-        return Object.assign({ de: etapas[0].de, para: nomeTransicao }, etapas.length > 1 ? { etapas } : {});
+
+        if (!jaEmEscolherArq) {
+            if (!match) {
+                throw new Error(`Transição "${destinoTexto}" não disponível a partir de "${tarefa.nomeTarefa}"`);
+            }
+            const nomeTransicao = nomeDe(match);
+            await reservarTarefa(idTarefa);
+            await executarTransicao(idTarefa, nomeTransicao);
+            etapas.push({ de: tarefa.nomeTarefa, para: nomeTransicao });
+            tarefa = await obterTarefaAtual(idProc);
+        }
+
+        // Pós-etapa para tarefa 277 (Escolher tipo de arquivamento):
+        // 'C' (Arquivar carta) e 'P' (Arquivo provisório) efetivam direto via POST /arquivamento;
+        // 'D' (Arquivo definitivo) em 1º grau exige assinatura de certidão na tela 277.
+        if (tarefa && Number(tarefa.idTarefa) === 277 && subAcao) {
+            if (subAcao.includes('carta')) {
+                await pjeFetch(`${base}/arquivamento`, { method: 'POST', body: 'C' });
+                etapas.push({ de: 'Escolher tipo de arquivamento', para: 'Arquivar carta' });
+            } else if (subAcao.includes('provisorio')) {
+                await pjeFetch(`${base}/arquivamento`, { method: 'POST', body: 'P' });
+                etapas.push({ de: 'Escolher tipo de arquivamento', para: 'Arquivo provisório' });
+            } else if (subAcao.includes('arquivo') || subAcao.includes('definitivo')) {
+                const paraFinal = etapas.length ? etapas[etapas.length - 1].para : 'Escolher tipo de arquivamento';
+                return Object.assign(
+                    {
+                        de: etapas.length ? etapas[0].de : tarefa.nomeTarefa,
+                        para: paraFinal,
+                        aviso: 'Processo em Escolher tipo de arquivamento (277) — arquivo definitivo exige assinatura de certidão na tarefa.',
+                    },
+                    etapas.length > 1 ? { etapas } : {}
+                );
+            }
+        }
+
+        const deInicial = etapas.length ? etapas[0].de : (tarefa ? tarefa.nomeTarefa : '');
+        const paraFinal = etapas.length ? etapas[etapas.length - 1].para : (tarefa ? tarefa.nomeTarefa : destinoTexto);
+        return Object.assign({ de: deInicial, para: paraFinal }, etapas.length > 1 ? { etapas } : {});
     }
 
     async function _clsParaMinutar(idProc, conclusaoTipo) {

@@ -463,10 +463,138 @@
         let filaDocs = [];
         let atual = 0;
         let rodando = false;
-        let ultimoProcessado = '';
         let MODO_EXECUCAO = '';
         let dadosRelatorio = [];
         let dadosRelatorioKeys = new Set();
+        let itensCertidaoMinutas = [];
+
+        function listarLinhasPorDoc() {
+            const mapa = new Map();
+            const spans = Array.from(document.querySelectorAll('span.pec-formatacao-padrao-dados-parte'));
+            for (const s of spans) {
+                const doc = apenasNumeros(s.textContent);
+                if (doc.length !== 11 && doc.length !== 14) continue;
+                const tr = s.closest('tr');
+                if (!tr) continue;
+                if (!mapa.has(doc)) mapa.set(doc, []);
+                const arr = mapa.get(doc);
+                if (!arr.includes(tr)) arr.push(tr);
+            }
+            return mapa;
+        }
+
+        function obterEnderecoLinha(tr) {
+            if (!tr) return '';
+            const icone = tr.querySelector('.pec-icone-verde-endereco-tabela-destinatarios') ||
+                          tr.querySelector('pje-pec-coluna-endereco i[aria-label]');
+            return (icone && icone.getAttribute('aria-label') || '').trim();
+        }
+
+        function _limparLogradouroComparacao(txt) {
+            return normalizar(txt)
+                .replace(/\b(RUA|R|AVENIDA|AV|ALAMEDA|AL|TRAVESSA|TRAV|PRACA|PCA|ESTRADA|EST|RODOVIA|ROD|DOUTOR|DR|DRA|PROFESSOR|PROF|ENGENHEIRO|ENG|PRESIDENTE|PRES|GENERAL|GEN|CORONEL|CEL|MARECHAL|MAL|SENADOR|SEN|DEPUTADO|DEP|DONA|SAO|SANTO|SANTA|DE|DA|DO|DAS|DOS)\b/g, ' ')
+                .replace(/[^A-Z0-9 ]/g, ' ')
+                .replace(/\s+/g, ' ')
+                .trim();
+        }
+
+        function _normalizarNumeroComparacao(n) {
+            const s = normalizar(n || '');
+            if (!s || s === 'SN' || s === 'S/N' || s === 'SEM NUMERO') return 'SN';
+            const dig = apenasNumeros(s).replace(/^0+/, '');
+            return dig || s;
+        }
+
+        function _compararUnicoEndereco(endPjeTexto, endCand) {
+            if (!endPjeTexto || !endCand) return false;
+            const mCep = endPjeTexto.match(/CEP\s*:?\s*(\d{5}-?\d{3})/i);
+            const cepPje = mCep ? apenasNumeros(mCep[1]) : '';
+            const cepNovo = apenasNumeros(endCand.cep || '');
+
+            if (cepPje.length === 8 && cepNovo.length === 8 && cepPje !== cepNovo) {
+                return false;
+            }
+
+            const partesPje = endPjeTexto.split(',').map(p => p.trim());
+            const ruaPjeRaw = partesPje[0] || '';
+            const numPjeRaw = partesPje[1] || '';
+
+            const numPje = _normalizarNumeroComparacao(numPjeRaw);
+            const numNovo = _normalizarNumeroComparacao(endCand.numero);
+            if (numPje && numNovo && numPje !== numNovo) {
+                return false;
+            }
+
+            const ruaPje = _limparLogradouroComparacao(ruaPjeRaw);
+            const ruaNova = _limparLogradouroComparacao(endCand.rua || endCand.raw || '');
+            if (!ruaPje || !ruaNova) {
+                return cepPje.length === 8 && cepPje === cepNovo && numPje === numNovo;
+            }
+
+            const sim = similaridade(ruaPje, ruaNova);
+            const matchRua = sim >= 0.68 || ruaPje.includes(ruaNova) || ruaNova.includes(ruaPje);
+            if (!matchRua) return false;
+
+            // Se ambos tiverem complemento com número (ex: Apto 201 vs Apto 305), evita falso positivo
+            const compPje = partesPje.length >= 4 ? normalizar(partesPje[2] || '') : '';
+            const compNovo = normalizar(endCand.complemento || '');
+            if (compPje && compNovo) {
+                const numsPje = (compPje.match(/\d+/g) || []).join('-');
+                const numsNovo = (compNovo.match(/\d+/g) || []).join('-');
+                if (numsPje && numsNovo && numsPje !== numsNovo) {
+                    return false;
+                }
+            }
+
+            return (cepPje.length === 8 && cepPje === cepNovo) || sim >= 0.85;
+        }
+
+        function enderecosIguaisPjeInfojud(endPjeTexto, d) {
+            if (!endPjeTexto || !d) return false;
+            const candidatos = [];
+            if (d.cep || d.rua || d.endRaw) {
+                candidatos.push({
+                    cep: d.cep || '',
+                    rua: d.rua || d.endRaw || '',
+                    numero: d.numero || '',
+                    complemento: d.complemento || ''
+                });
+            }
+            if (d.empresaEndereco || d.empresaEnderecoRaw || d.empresaCep) {
+                const empEnd = d.empresaEndereco || parseEndereco(d.empresaEnderecoRaw || '');
+                candidatos.push({
+                    cep: d.empresaCep || empEnd.cep || '',
+                    rua: empEnd.rua || d.empresaEnderecoRaw || '',
+                    numero: empEnd.numero || '',
+                    complemento: empEnd.complemento || ''
+                });
+            }
+            return candidatos.some(c => _compararUnicoEndereco(endPjeTexto, c));
+        }
+
+        async function excluirLinhaExpediente(tr) {
+            if (!tr || !document.body.contains(tr)) return false;
+            const btnExcluir = tr.querySelector('button[aria-label="Excluir expediente."], button[mattooltip="Excluir expediente."]') ||
+                               tr.querySelector('.fa-trash-alt')?.closest('button');
+            if (!btnExcluir) return false;
+            btnExcluir.click();
+            await wait(350);
+            const dialog = document.querySelector('mat-dialog-container');
+            if (dialog) {
+                const btnSim = Array.from(dialog.querySelectorAll('button')).find(b =>
+                    /^(sim|confirmar|excluir|ok)$/i.test((b.textContent || '').trim())
+                );
+                if (btnSim) {
+                    btnSim.click();
+                    await wait(400);
+                }
+            }
+            for (let i = 0; i < 15; i++) {
+                if (!document.body.contains(tr)) break;
+                await wait(150);
+            }
+            return true;
+        }
 
         function criarBotoesInfojud() {
             if (document.getElementById('god-btn-wrapper')) return;
@@ -501,256 +629,353 @@
             }
         }
 
-        function iniciarTrabalho(modo) {
-            MODO_EXECUCAO = modo;
-            const spans = Array.from(document.querySelectorAll('span.pec-formatacao-padrao-dados-parte'));
-            filaDocs = [...new Set(spans.map(s => apenasNumeros(s.textContent)).filter(n => n.length === 11 || n.length === 14))];
-            
-            if (!filaDocs.length) return alert('Nenhum documento encontrado na página!');
-            
-            const oldR = document.getElementById('god-relatorio-panel');
-            if(oldR) oldR.remove();
-
-            rodando = true; atual = 0; ultimoProcessado = ''; dadosRelatorio = []; dadosRelatorioKeys = new Set();
-            _gmSet('GOD_STATUS', 'STANDBY');
-            
-            mostrarNotificacao(`Iniciando Modo: ${MODO_EXECUCAO}`, '#0288d1');
-            if (MODO_EXECUCAO === 'DADOS') monitorarSinais();
-            processarProximo();
-        }
-
-        async function processarProximo() {
-            // marca que esta aba PJe está pronta para recebimento de foco
-            _gmSet('GOD_PJE_PRONTA', '1');
-            if (atual >= filaDocs.length) {
-                if (MODO_EXECUCAO !== 'DADOS') salvarGeralFinal();
-                exibirRelatorioFinal();
-                rodando = false; 
+        async function iniciarTrabalho(modo) {
+            if (rodando) {
+                mostrarNotificacao('Infojud já está em execução...', '#f57c00');
                 return;
             }
+            MODO_EXECUCAO = modo;
+            const mapaLinhas = listarLinhasPorDoc();
+            const todosDocs = Array.from(mapaLinhas.keys());
 
-            const doc = filaDocs[atual];
-            const linha = encontrarLinhaPorDoc(doc);
-            if (linha) {
-                linha.style.backgroundColor = '#fff9c4';
-                linha.scrollIntoView({block: 'center', behavior: 'smooth'});
+            if (!todosDocs.length) return alert('Nenhum documento encontrado na página!');
+
+            if (modo === 'DADOS') {
+                // No modo DADOS, prioriza consultar todos os documentos únicos presentes na tabela
+                filaDocs = todosDocs;
+            } else {
+                // Em DIRETO / COMPLETO, atua APENAS nos destinatários que têm 2 ou mais linhas
+                // (destinatário com apenas 1 linha já está com o endereço correto)
+                filaDocs = todosDocs.filter(doc => (mapaLinhas.get(doc) || []).length >= 2);
+                if (!filaDocs.length) {
+                    mostrarNotificacao('Nenhum destinatário com 2 linhas pendente de ajuste (endereços OK).', '#2e7d32');
+                    return;
+                }
             }
 
-            if (MODO_EXECUCAO === 'DADOS') {
-                // Jitter moderado para evitar rajadas na Receita
-                const jitter = 400 + Math.floor(Math.random() * 500);
-                await wait(jitter);
+            if (modo === 'DADOS') {
+                const oldR = document.getElementById('god-relatorio-panel');
+                if (oldR) oldR.remove();
+                dadosRelatorio = [];
+                dadosRelatorioKeys = new Set();
+                itensCertidaoMinutas = [];
+            }
 
-                const httpRes = await _consultarInfojudViaHttp(doc);
-                if (httpRes.ok && httpRes.dados) {
-                    console.log('[Infojud Minutas] Dados via HTTP direto (sem aba):', doc);
-                    _gmSet('GOD_DADOS_CAPTURA', JSON.stringify(httpRes.dados));
-                    _gmSet('GOD_STATUS', 'DADOS_PRONTOS_' + Date.now());
-                    return;
-                }
-                if (httpRes.motivo === 'nenhum_registro') {
-                    console.log('[Infojud Minutas] Nenhum registro via HTTP:', doc);
-                    _gmSet('GOD_STATUS', 'PULAR_' + Date.now());
-                    return;
-                }
+            rodando = true;
+            atual = 0;
+            _gmSet('GOD_STATUS', 'STANDBY');
 
-                if (httpRes.motivo === 'nao_autenticado') {
-                    mostrarNotificacao('e-CAC não logado no HTTP direto — tentando via aba...', '#f57c00');
-                }
-                if (doc.length === 11) {
-                    _gmSet('GOD_TIPO_ORIGEM', 'CPF_DIRETO');
-                    _gmOpenTab(URL_BASE_CPF + doc, { active: false, insert: true });
-                } else {
-                    _gmSet('GOD_TIPO_ORIGEM', 'CNPJ_NORMAL');
-                    _gmOpenTab(URL_BASE_CNPJ + doc, { active: false, insert: true });
-                }
-                // marca timestamp da última abertura para o watchdog
-                try { window.__ultimaAberturaAba = Date.now(); } catch (e) {}
+            const labelModo = modo === 'DADOS' ? 'Extrair Infojud (API)' : (modo === 'COMPLETO' ? 'Infojud Correção' : 'Infojud Direto');
+            mostrarNotificacao(`Iniciando ${labelModo} (${filaDocs.length} destinatário(s))...`, '#0288d1', true);
+
+            if (modo === 'DADOS') {
+                await executarExtracaoMinutasApi();
             } else {
-                // DIRETO / COMPLETO: usa cache gerado pelo modo DADOS, sem tocar no e-CAC
-                const cached = _gmGet('GOD_DADOS_' + doc, null);
-                if (cached) {
-                    setTimeout(() => aplicarLogicaMaster(), 300);
-                } else {
-                    mostrarNotificacao('Sem dados para ' + doc + '. Execute "Extrair Infojud" primeiro.', '#f57c00');
-                    const linhaSem = encontrarLinhaPorDoc(doc);
-                    if (linhaSem) linhaSem.style.backgroundColor = '#ffccbc';
-                    atual++;
-                    setTimeout(processarProximo, 1000);
+                await processarFilaAjuste();
+            }
+        }
+
+        async function executarExtracaoMinutasApi() {
+            let pendentesAjuste = 0;
+            try {
+                for (let i = 0; i < filaDocs.length; i++) {
+                    atual = i;
+                    const doc = filaDocs[i];
+                    const mapaAtual = listarLinhasPorDoc();
+                    const linhasDoc = mapaAtual.get(doc) || [];
+                    const linhaPrincipal = linhasDoc[0] || null;
+
+                    if (linhaPrincipal) {
+                        linhaPrincipal.style.backgroundColor = '#fff9c4';
+                        linhaPrincipal.scrollIntoView({ block: 'center', behavior: 'smooth' });
+                    }
+
+                    mostrarNotificacao(`Infojud API (${i + 1}/${filaDocs.length}): Consultando ${formatarDocumento(doc)}...`, '#0288d1', true);
+
+                    if (i > 0) {
+                        const jitter = 400 + Math.floor(Math.random() * 500);
+                        await wait(jitter);
+                    }
+
+                    // 1. Consulta direta via camada API/HTTP (com fallback automático por aba só se deslogado)
+                    const res = await consultarDocInfojud(doc, '');
+
+                    if (!res.sucesso || !res.dados) {
+                        console.warn('[Infojud Minutas] Sem retorno para', doc, res.motivo);
+                        if (linhaPrincipal) linhaPrincipal.style.backgroundColor = '#ffccbc';
+                        continue;
+                    }
+
+                    const d = res.dados;
+                    try { _gmSet('GOD_DADOS_' + doc, JSON.stringify(d)); } catch (e) {}
+
+                    // 2. Compara endereço já registrado no expediente (aria-label da linha) com o retorno do Infojud
+                    const endPje = obterEnderecoLinha(linhaPrincipal);
+                    const igualPje = enderecosIguaisPjeInfojud(endPje, d);
+
+                    const tipoOrigem = (d && d.tipoOrigem) ? d.tipoOrigem : (doc.length === 11 ? 'CPF_DIRETO' : 'CNPJ_NORMAL');
+                    const nomeExib = (tipoOrigem === 'CPF_DIRETO')
+                        ? (d.nome || '')
+                        : (d.empresaNome || d.nome || '');
+
+                    if (igualPje) {
+                        console.log('[Infojud Minutas] Endereço API = INFOJUD para', doc, '| linhas:', linhasDoc.length);
+                        // Se houver 2+ linhas para esse destinatário, apaga a linha excedente automaticamente
+                        if (linhasDoc.length >= 2) {
+                            await excluirLinhaExpediente(linhasDoc[1]);
+                        }
+                        if (linhaPrincipal) linhaPrincipal.style.backgroundColor = '#c8e6c9';
+
+                        if (!dadosRelatorioKeys.has(doc)) {
+                            dadosRelatorioKeys.add(doc);
+                            if (tipoOrigem === 'CPF_DIRETO') {
+                                dadosRelatorio.push(
+                                    `Nome: ${nomeExib || 'Parte'}\nCPF: ${formatarDocumento(d.cpf || doc)}\nEndereço: Endereço API = INFOJUD`
+                                );
+                                itensCertidaoMinutas.push({
+                                    tipo: 'PF', tipoDoc: 'CPF',
+                                    nome: (nomeExib || 'Parte').trim(),
+                                    documento: formatarDocumento(d.cpf || doc),
+                                    cpf: formatarDocumento(d.cpf || doc),
+                                    endereco: formatarEnderecoCertidao(d),
+                                    socio: null
+                                });
+                            } else {
+                                dadosRelatorio.push(
+                                    `Empresa: ${nomeExib || 'Empresa'}\nCNPJ: ${formatarDocumento(d.cnpj || doc)}\nEndereço: Endereço API = INFOJUD`
+                                );
+                                itensCertidaoMinutas.push({
+                                    tipo: 'EMPRESA', tipoDoc: 'CNPJ',
+                                    nome: (nomeExib || 'Empresa').trim(),
+                                    documento: formatarDocumento(d.cnpj || doc),
+                                    cnpj: formatarDocumento(d.cnpj || doc),
+                                    endereco: formatarEnderecoCertidaoEmpresa(d),
+                                    socio: (d.nome && d.cpf) ? {
+                                        nome: d.nome.trim(),
+                                        cpf: formatarDocumento(d.cpf),
+                                        endereco: formatarEnderecoCertidao(d)
+                                    } : null
+                                });
+                            }
+                        }
+                    } else {
+                        if (linhasDoc.length >= 2) pendentesAjuste++;
+                        if (linhaPrincipal) linhaPrincipal.style.backgroundColor = '#ffe082';
+
+                        if (!dadosRelatorioKeys.has(doc)) {
+                            dadosRelatorioKeys.add(doc);
+                            if (tipoOrigem === 'CPF_DIRETO') {
+                                const pf = {
+                                    nome: d.nome || '',
+                                    cpf: d.cpf || doc,
+                                    rua: d.rua || '',
+                                    numero: d.numero || '',
+                                    complemento: d.complemento || '',
+                                    bairro: d.bairro || '',
+                                    municipio: d.municipio || '',
+                                    uf: d.uf || '',
+                                    cep: d.cep || ''
+                                };
+                                dadosRelatorio.push(montarRelatorio(pf));
+                                itensCertidaoMinutas.push({
+                                    tipo: 'PF', tipoDoc: 'CPF',
+                                    nome: (pf.nome || 'Parte').trim(),
+                                    documento: formatarDocumento(pf.cpf),
+                                    cpf: formatarDocumento(pf.cpf),
+                                    endereco: formatarEnderecoCertidao(pf),
+                                    socio: null
+                                });
+                            } else {
+                                const empresaEntry = {
+                                    empresaNome: d.empresaNome || '',
+                                    cnpj: d.cnpj || doc,
+                                    empresaEnderecoRaw: d.empresaEnderecoRaw || '',
+                                    empresaEndereco: d.empresaEndereco || null,
+                                    empresaCep: d.empresaCep || '',
+                                    nome: d.nome || d.cpfResponsavel || '',
+                                    cpf: d.cpf || d.cpfResponsavel || '',
+                                    rua: d.rua || '',
+                                    numero: d.numero || '',
+                                    complemento: d.complemento || '',
+                                    bairro: d.bairro || '',
+                                    municipio: d.municipio || '',
+                                    uf: d.uf || '',
+                                    cep: d.cep || ''
+                                };
+                                dadosRelatorio.push(montarRelatorio(empresaEntry));
+                                itensCertidaoMinutas.push({
+                                    tipo: 'EMPRESA', tipoDoc: 'CNPJ',
+                                    nome: (empresaEntry.empresaNome || 'Empresa').trim(),
+                                    documento: formatarDocumento(empresaEntry.cnpj),
+                                    cnpj: formatarDocumento(empresaEntry.cnpj),
+                                    endereco: formatarEnderecoCertidaoEmpresa(empresaEntry),
+                                    socio: (d.nome && d.cpf) ? {
+                                        nome: d.nome.trim(),
+                                        cpf: formatarDocumento(d.cpf),
+                                        endereco: formatarEnderecoCertidao(d)
+                                    } : null
+                                });
+                            }
+                        }
+                    }
                 }
+
+                const msgFinal = pendentesAjuste > 0
+                    ? `Infojud concluído! ${pendentesAjuste} destinatário(s) com endereço diferente — pronto para Infojud Correção.`
+                    : 'Infojud concluído! Todos os endereços coincidem (API = INFOJUD).';
+                mostrarNotificacao(msgFinal, '#2e7d32', false);
+                exibirRelatorioFinal();
+            } finally {
+                rodando = false;
+            }
+        }
+
+        async function processarFilaAjuste() {
+            try {
+                for (let i = 0; i < filaDocs.length; i++) {
+                    atual = i;
+                    const doc = filaDocs[i];
+                    const mapaAtual = listarLinhasPorDoc();
+                    const linhasDoc = mapaAtual.get(doc) || [];
+
+                    // Confirma novamente que o destinatário ainda tem 2+ linhas
+                    if (linhasDoc.length < 2) {
+                        console.log('[Infojud] Pulando', doc, '— apenas', linhasDoc.length, 'linha(s) na tabela.');
+                        continue;
+                    }
+
+                    const cached = _gmGet('GOD_DADOS_' + doc, null);
+                    if (!cached) {
+                        mostrarNotificacao('Sem dados para ' + formatarDocumento(doc) + '. Execute "Extrair Infojud" primeiro.', '#f57c00');
+                        if (linhasDoc[0]) linhasDoc[0].style.backgroundColor = '#ffccbc';
+                        continue;
+                    }
+
+                    const linha = linhasDoc[0];
+                    linha.style.backgroundColor = '#fff9c4';
+                    linha.scrollIntoView({ block: 'center', behavior: 'smooth' });
+                    mostrarNotificacao(`Ajustando (${i + 1}/${filaDocs.length}): ${formatarDocumento(doc)}...`, '#0288d1', true);
+
+                    // Executa 100% da troca de endereço (e minuta no COMPLETO) antes de passar para a próxima pessoa
+                    await aplicarAjusteDestinatario(doc, linha, JSON.parse(cached));
+                    await wait(600);
+                }
+
+                await salvarGeralFinal();
+                mostrarNotificacao('Ajuste de endereços finalizado!', '#2e7d32', false);
+            } finally {
+                rodando = false;
             }
         }
 
         function encontrarLinhaPorDoc(docNumerico) {
-            const spans = Array.from(document.querySelectorAll('span.pec-formatacao-padrao-dados-parte'));
-            for (let s of spans) {
-                if (s.textContent.replace(/\D/g, '') === docNumerico) return s.closest('tr');
-            }
-            return null;
-        }
-
-        function monitorarSinais() {
-            if (!rodando) return;
-            const status = _gmGet('GOD_STATUS', '') || '';
-            const agora = Date.now();
-
-            // Watchdog: se passou muito tempo desde a última abertura de aba sem resposta, pula
-            if (!window.__ultimaAberturaAba) window.__ultimaAberturaAba = 0;
-            if (status === 'STANDBY' && window.__ultimaAberturaAba && (agora - window.__ultimaAberturaAba) > 30000) {
-                console.warn('[Infojud] Watchdog: timeout aguardando e-CAC. Pulando.');
-                _gmSet('GOD_STATUS', 'PULAR_' + agora);
-                window.__ultimaAberturaAba = agora;
-            }
-
-            if (status.startsWith('DADOS_PRONTOS_')) {
-                const id = status.split('_')[2];
-                if (id !== ultimoProcessado) {
-                    ultimoProcessado = id;
-                    // limpa sinal imediatamente para evitar reentrância
-                    _gmSet('GOD_STATUS', 'PROCESSANDO');
-                    try { window.focus(); } catch (e) {}
-                    setTimeout(() => aplicarLogicaMaster(), 300);
-                }
-            } else if (status.startsWith('PULAR_')) {
-                const id = status.split('_')[1];
-                if (id !== ultimoProcessado) {
-                    ultimoProcessado = id;
-                    try { window.focus(); } catch (e) {}
-                    const linha = encontrarLinhaPorDoc(filaDocs[atual]);
-                    if (linha) linha.style.backgroundColor = '#ffccbc';
-                    atual++;
-                    setTimeout(processarProximo, 1000);
-                }
-            }
-            setTimeout(monitorarSinais, 500);
+            const mapa = listarLinhasPorDoc();
+            const arr = mapa.get(docNumerico);
+            return arr && arr.length ? arr[0] : null;
         }
 
         async function verificarExistenciaNaTabela(d) {
-            const tabela = document.querySelector('pje-data-table[nametabela="Endereços do destinatário no sistema"] table') ||
-                           document.querySelector('table[name="Endereços do destinatário no sistema"]');
-            if (!tabela) return false;
+            const _buscarNaPaginaAtual = () => {
+                const tabela = document.querySelector('pje-data-table[nametabela="Endereços do destinatário no sistema"] table') ||
+                               document.querySelector('table[name="Endereços do destinatário no sistema"]');
+                if (!tabela) return null;
 
-            const linhas = Array.from(tabela.querySelectorAll('tbody tr'));
-            for (let tr of linhas) {
-                const colunas = tr.querySelectorAll('td');
-                if (colunas.length < 5) continue;
+                const linhas = Array.from(tabela.querySelectorAll('tbody tr'));
+                for (const tr of linhas) {
+                    const colunas = tr.querySelectorAll('td');
+                    if (colunas.length < 5) continue;
 
-                const cepTabela = apenasNumeros(colunas[1].textContent);
-                const ruaTabela = normalizar(colunas[2].textContent);
-                const numTabela = normalizar(colunas[3].textContent);
+                    const cepTabela = apenasNumeros(colunas[1].textContent);
+                    const ruaTabela = _limparLogradouroComparacao(colunas[2].textContent);
+                    const numTabela = _normalizarNumeroComparacao(colunas[3].textContent);
 
-                const cepNovo = d.cep;
-                const ruaNova = normalizar(d.rua || d.endRaw);
-                const numNovo = normalizar(d.numero);
+                    const cepNovo = apenasNumeros(d.cep || d.empresaCep || '');
+                    const ruaNova = _limparLogradouroComparacao(d.rua || d.endRaw || d.logradouro || d.empresaEnderecoRaw || '');
+                    const numNovo = _normalizarNumeroComparacao(d.numero);
 
-                const matchCep = cepTabela === cepNovo;
-                const matchNum = numTabela === numNovo || (numNovo === 'SN' && numTabela === 'S/N');
-                const simRua = similaridade(ruaTabela, ruaNova);
-                const matchRua = simRua > 0.8 || ruaTabela.includes(ruaNova) || ruaNova.includes(ruaTabela);
+                    const matchCep = cepTabela && cepNovo && cepTabela === cepNovo;
+                    const matchNum = numTabela === numNovo;
+                    const simRua = (ruaTabela && ruaNova) ? similaridade(ruaTabela, ruaNova) : 0;
+                    const matchRua = simRua >= 0.72 || (ruaTabela && ruaNova && (ruaTabela.includes(ruaNova) || ruaNova.includes(ruaTabela)));
 
-                if (matchCep && matchNum && matchRua) {
-                    const btnSeta = colunas[0].querySelector('.fa-arrow-up');
-                    if (btnSeta) {
-                        (btnSeta.closest('button') || btnSeta).click();
-                        return true;
+                    if (matchCep && matchNum && matchRua) {
+                        const btnSel = colunas[0].querySelector('button[mattooltip="Selecionar endereço"], button[aria-label="Selecionar endereço"]') ||
+                                       colunas[0].querySelector('.fa-arrow-up')?.closest('button') ||
+                                       colunas[0].querySelector('.fa-arrow-up');
+                        if (btnSel) return btnSel;
                     }
                 }
+                return null;
+            };
+
+            // Percorre páginas do paginador do modal (até 10 páginas)
+            for (let pag = 0; pag < 10; pag++) {
+                const btnSel = _buscarNaPaginaAtual();
+                if (btnSel) {
+                    btnSel.click();
+                    await wait(600);
+                    // Se o botão "Substituir o endereço no processo por este endereço" estiver visível no modal, clica
+                    const modal = document.querySelector('mat-dialog-container');
+                    const btnSubst = modal && modal.querySelector('button[mattooltip="Substituir o endereço no processo por este endereço"]');
+                    if (btnSubst && !btnSubst.disabled) {
+                        btnSubst.click();
+                        await wait(500);
+                    }
+                    return true;
+                }
+                const modal = document.querySelector('mat-dialog-container');
+                const btnProx = modal && modal.querySelector('button[aria-label="Próximo"]');
+                if (!btnProx || btnProx.disabled || btnProx.getAttribute('aria-disabled') === 'true') {
+                    break;
+                }
+                btnProx.click();
+                await wait(700);
             }
             return false;
         }
 
-        async function aplicarLogicaMaster() {
+        async function aplicarAjusteDestinatario(docAtual, linha, d) {
             try {
-                const docAtual = filaDocs[atual];
-                    // DADOS lê de CAPTURA (fresh da sessão); DIRETO/COMPLETO lê do cache por-doc
-                    const d = JSON.parse(
-                        MODO_EXECUCAO === 'DADOS'
-                            ? (_gmGet('GOD_DADOS_CAPTURA', '{}') || '{}')
-                            : (_gmGet('GOD_DADOS_' + docAtual, '{}') || '{}')
-                    );
-                    console.log('[Infojud] dados lidos', docAtual, d, 'MODO', MODO_EXECUCAO);
+                console.log('[Infojud] aplicando ajuste', docAtual, d, 'MODO', MODO_EXECUCAO);
+                if (!linha || !document.body.contains(linha)) throw new Error('Linha não encontrada');
 
-                    if (MODO_EXECUCAO === 'DADOS') {
-                        const buscaDoc = docAtual || filaDocs[atual] || '';
-                        const tipoOrigem = (d && d.tipoOrigem) ? d.tipoOrigem : (buscaDoc && buscaDoc.length === 11 ? 'CPF_DIRETO' : 'CNPJ_NORMAL');
-
-                        if (tipoOrigem === 'CPF_DIRETO') {
-                            const pf = {
-                                nome: d.nome || '',
-                                cpf: d.cpf || buscaDoc,
-                                rua: d.rua || '',
-                                numero: d.numero || '',
-                                complemento: d.complemento || '',
-                                cep: d.cep || ''
-                            };
-                            if (!dadosRelatorioKeys.has(buscaDoc)) {
-                                dadosRelatorioKeys.add(buscaDoc);
-                                dadosRelatorio.push(montarRelatorio(pf));
-                            }
-                        } else {
-                            const empresaEntry = {
-                                empresaNome: d.empresaNome || '',
-                                empresaEnderecoRaw: d.empresaEnderecoRaw || '',
-                                empresaEndereco: d.empresaEndereco || null,
-                                empresaCep: d.empresaCep || '',
-                                nome: d.nome || d.cpfResponsavel || '',
-                                cpf: d.cpf || d.cpfResponsavel || '',
-                                rua: d.rua || '',
-                                numero: d.numero || '',
-                                complemento: d.complemento || '',
-                                cep: d.cep || ''
-                            };
-                            if (!dadosRelatorioKeys.has(buscaDoc)) {
-                                dadosRelatorioKeys.add(buscaDoc);
-                                dadosRelatorio.push(montarRelatorio(empresaEntry));
-                            }
-                        }
-
-                        // salvar por-doc para que DIRETO/COMPLETO reutilizem sem ir ao e-CAC
-                        try { _gmSet('GOD_DADOS_' + buscaDoc, JSON.stringify(d)); } catch (e) {}
-                        const l = encontrarLinhaPorDoc(buscaDoc);
-                        if (l) l.style.backgroundColor = '#c8e6c9';
-                        atual++;
-                        setTimeout(processarProximo, 800);
-                        return;
-                    }
-
-                    const linha = encontrarLinhaPorDoc(docAtual);
-                    if (!linha) throw new Error(`Linha não encontrada`);
-
-                    const btnEnvelope = linha.querySelector('.fa-envelope');
-                    if (!btnEnvelope) throw new Error('Envelope sumiu');
+                const btnEnvelope = linha.querySelector('button[aria-label="Alterar endereço"], button[mattooltip="Alterar endereço"]') ||
+                                    linha.querySelector('.fa-envelope')?.closest('button') ||
+                                    linha.querySelector('.fa-envelope');
+                if (!btnEnvelope) throw new Error('Botão Alterar endereço não encontrado');
 
                 btnEnvelope.click();
                 await esperarModal('mat-dialog-container');
-                await wait(1500); 
+                await wait(1200);
 
                 const jaExiste = await verificarExistenciaNaTabela(d);
 
                 if (jaExiste) {
-                    await wait(1000);
+                    await wait(600);
                     const btnSalvar = document.querySelector('.botao-salvar') || document.querySelector('button[mattooltip="Salva as alterações"]');
-                    if (btnSalvar && document.body.contains(btnSalvar)) btnSalvar.click();
+                    if (btnSalvar && !btnSalvar.disabled && document.body.contains(btnSalvar)) btnSalvar.click();
                 } else {
+                    const cepAlvo = apenasNumeros(d.cep || d.empresaCep || '');
                     let cep = document.querySelector('#inputCep');
-                    if (cep) {
-                        const cVal = d.cep;
+                    if (cep && cepAlvo) {
                         cep.value = ''; cep.click(); cep.focus();
-                        for (let i = 0; i < cVal.length; i++) {
+                        for (let i = 0; i < cepAlvo.length; i++) {
                             await wait(50);
-                            cep.value += cVal[i];
+                            cep.value += cepAlvo[i];
                             cep.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true }));
-                            cep.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: cVal[i] }));
+                            cep.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: cepAlvo[i] }));
                             cep.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true }));
                         }
                     }
 
                     await wait(1500);
-                    let cepFmt = d.cep.substring(0, 5) + '-' + d.cep.substring(5);
-                    let opt = Array.from(document.querySelectorAll('mat-option')).find(o => o.textContent.includes(cepFmt));
-                    if (opt) opt.click();
+                    if (cepAlvo.length === 8) {
+                        let cepFmt = cepAlvo.substring(0, 5) + '-' + cepAlvo.substring(5);
+                        let opt = Array.from(document.querySelectorAll('mat-option')).find(o => o.textContent.includes(cepFmt));
+                        if (opt) opt.click();
+                    }
 
-                    await wait(2000);
+                    await wait(1800);
                     let complFinal = d.complemento || '';
                     const inputBairro = document.querySelector('#inputBairro');
                     if (inputBairro && inputBairro.value) complFinal = limparBairroFuzzy(complFinal, inputBairro.value);
@@ -768,36 +993,27 @@
 
                     await wait(500);
                     const btnSalvar = document.querySelector('.botao-salvar') || document.querySelector('button[mattooltip="Salva as alterações"]');
-                    if (btnSalvar) btnSalvar.click();
+                    if (btnSalvar && !btnSalvar.disabled) btnSalvar.click();
                 }
-               
-                await wait(1500);
-                const btnFechar = document.querySelector('.fa-window-close') || document.querySelector('.btn-fechar');
+
+                await wait(1200);
+                const btnFechar = document.querySelector('mat-dialog-container a[mattooltip="Fechar"]') ||
+                                  document.querySelector('mat-dialog-container .fa-window-close') ||
+                                  document.querySelector('mat-dialog-container .btn-fechar');
                 if (btnFechar && document.querySelector('mat-dialog-container')) btnFechar.click();
 
-                for(let i=0; i<30; i++) {
-                    if(!document.querySelector('mat-dialog-container')) break;
+                for (let i = 0; i < 30; i++) {
+                    if (!document.querySelector('mat-dialog-container')) break;
                     await wait(300);
                 }
                 await wait(500);
 
-                // --- TROCA DE ENDEREÇO NA TABELA PRINCIPAL (Para ambos MODO DIRETO e COMPLETO) ---
-                let endAlvoRaw = d.rua || d.endRaw || d.logradouro || d.empresaEnderecoRaw || '';
-                let ruaAlvo = normalizar(endAlvoRaw).split(',')[0].trim();
-                if (ruaAlvo) {
-                    const icones = Array.from(document.querySelectorAll('.pec-icone-verde-endereco-tabela-destinatarios'));
-                    const alvo = icones.find(icone => normalizar(icone.getAttribute('aria-label') || '').includes(ruaAlvo));
-                    if (alvo) {
-                        const tr = alvo.closest('tr');
-                        const btnEdit = tr.querySelector('.fa-edit');
-                        if (btnEdit) { (btnEdit.closest('button') || btnEdit).click(); await wait(800); }
-                    }
-                }
-
+                // Em MODO COMPLETO (Infojud Correção), confecciona e finaliza a minuta DESTA linha específica
                 if (MODO_EXECUCAO === 'COMPLETO') {
-                    const btnConfec = document.querySelector('button[aria-label="Confeccionar ato"]');
+                    const btnConfec = linha.querySelector('button[aria-label="Confeccionar ato"], button[mattooltip="Confeccionar ato"]') ||
+                                      linha.querySelector('.fa-edit')?.closest('button');
                     if (btnConfec) {
-                        console.log('[Infojud] Abrindo minuta (Confeccionar ato)...');
+                        console.log('[Infojud] Abrindo minuta (Confeccionar ato) da linha de', docAtual);
                         btnConfec.click();
 
                         let editor = null;
@@ -809,8 +1025,8 @@
                             await wait(200);
                             editor = document.querySelector('.ck-editor__editable[contenteditable="true"], .ck-editor__editable, [contenteditable="true"]');
                             if (editor) {
-                                ckInstance = editor.ckeditorInstance 
-                                    || editor.closest('.ck-editor')?.ckeditorInstance 
+                                ckInstance = editor.ckeditorInstance
+                                    || editor.closest('.ck-editor')?.ckeditorInstance
                                     || Array.from(document.querySelectorAll('.ck-editor__editable, [contenteditable="true"]')).find(x => x.ckeditorInstance)?.ckeditorInstance
                                     || (window.CKEDITOR?.instances ? Object.values(window.CKEDITOR.instances)[0] : null);
 
@@ -828,7 +1044,6 @@
                             }
 
                             const variavelPJe = '#{processo.comunicacaoProcessual.enderecoDestinatario}';
-
                             let novoHtml = null;
 
                             // 1. Estratégia Principal: Parágrafo imediatamente abaixo de DESTINATÁRIO
@@ -844,7 +1059,6 @@
                                     if (/ENDERE[ÇC]O/i.test(pContent)) {
                                         val = `ENDEREÇO: ${variavelPJe}`;
                                     } else {
-                                        // Substitui toda a linha de CEP ou endereço antigo diretamente pela variável
                                         val = variavelPJe;
                                     }
 
@@ -895,12 +1109,12 @@
                                 await wait(600);
                             }
 
-                            // Finalizar minuta (pena)
+                            // Finalizar minuta (pena) e aguardar fechar completamente antes da próxima pessoa
                             const btnPena = document.querySelector('button[aria-label="Finalizar minuta"]') || document.querySelector('.fa-pen-nib')?.closest('button');
                             if (btnPena) {
                                 console.log('[Infojud] Finalizando minuta...');
                                 btnPena.click();
-                                for (let j = 0; j < 30; j++) {
+                                for (let j = 0; j < 40; j++) {
                                     await wait(200);
                                     if (!document.querySelector('.ck-editor__editable') && !document.querySelector('button[aria-label="Finalizar minuta"]')) {
                                         break;
@@ -915,15 +1129,9 @@
                 }
 
                 linha.style.backgroundColor = '#c8e6c9';
-                atual++;
-                setTimeout(processarProximo, 800);
-
             } catch (e) {
                 console.error('[Infojud Error]', e);
-                const l = encontrarLinhaPorDoc(filaDocs[atual]);
-                if (l) l.style.backgroundColor = '#ef5350';
-                atual++;
-                setTimeout(processarProximo, 1500);
+                if (linha && document.body.contains(linha)) linha.style.backgroundColor = '#ef5350';
             }
         }
 
@@ -935,6 +1143,7 @@
         function exibirRelatorioFinal() {
             renderizarPainelRelatorio(dadosRelatorio, {
                 isMinutas: true,
+                itensCertidao: itensCertidaoMinutas,
                 onDireto: () => iniciarTrabalho('DIRETO'),
                 onCorrecao: () => iniciarTrabalho('COMPLETO')
             });
@@ -1307,6 +1516,9 @@
                     }
                     if (l.startsWith('Endereço:')) {
                         const val = l.replace(/^Endereço:\s*/, '');
+                        if (val.trim() === 'Endereço API = INFOJUD') {
+                            return `<div style="margin-top:4px;display:inline-block;padding:3px 8px;border-radius:4px;background:#e8f5e9;border:1px solid #66bb6a;color:#1b5e20;font-size:13px;font-weight:700;">✅ Endereço API = INFOJUD</div>`;
+                        }
                         if (ctx === 'socio') return `<div style="${S.endSocio}">Endereço: ${escapeHtml(val)}</div>`;
                         if (ctx === 'empresa') return `<div style="${S.endEmp}">Endereço: ${escapeHtml(val)}</div>`;
                         return `<div style="${S.endPf}">Endereço: ${escapeHtml(val)}</div>`;
@@ -1414,17 +1626,17 @@
         if (opts.isMinutas && (opts.onDireto || opts.onCorrecao)) {
             const wrapper = document.getElementById('god-btn-wrapper');
             const btnStyle = 'padding:8px 14px;color:white;font-weight:700;cursor:pointer;border-radius:6px;border:none;box-shadow:0 2px 6px rgba(0,0,0,0.18);font-size:13px;';
-            const mkBtn = (txt, cb) => { const b = document.createElement('button'); b.textContent = txt; b.style.cssText = btnStyle + 'background:#0288d1;'; b.onclick = cb; return b; };
+            const mkBtn = (txt, bg, cb) => { const b = document.createElement('button'); b.textContent = txt; b.style.cssText = btnStyle + 'background:' + bg + ';'; b.onclick = cb; return b; };
             if (wrapper) {
                 wrapper.innerHTML = '';
-                if (opts.onDireto) wrapper.appendChild(mkBtn('Infojud Direto', opts.onDireto));
-                if (opts.onCorrecao) wrapper.appendChild(mkBtn('Infojud Correção', opts.onCorrecao));
+                if (opts.onCorrecao) wrapper.appendChild(mkBtn('Infojud Correção', '#2e7d32', opts.onCorrecao));
+                if (opts.onDireto) wrapper.appendChild(mkBtn('Infojud Direto', '#0288d1', opts.onDireto));
             } else {
                 const fallback = document.createElement('div');
                 fallback.id = 'god-btn-wrapper';
                 fallback.style.cssText = 'position:fixed;top:100px;right:20px;display:flex;gap:8px;z-index:9999;';
-                if (opts.onDireto) fallback.appendChild(mkBtn('Infojud Direto', opts.onDireto));
-                if (opts.onCorrecao) fallback.appendChild(mkBtn('Infojud Correção', opts.onCorrecao));
+                if (opts.onCorrecao) fallback.appendChild(mkBtn('Infojud Correção', '#2e7d32', opts.onCorrecao));
+                if (opts.onDireto) fallback.appendChild(mkBtn('Infojud Direto', '#0288d1', opts.onDireto));
                 document.body.appendChild(fallback);
             }
         }

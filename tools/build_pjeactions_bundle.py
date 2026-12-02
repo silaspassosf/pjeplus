@@ -19,6 +19,7 @@ SOURCES: list[str] = [
     "Script/pjeactions/config_default.js",
     "Script/pjeactions/api_engine.js",
     "Script/pjeactions/ui_dock.js",
+    "Script/pjeactions/robo_pje.js",
     # ── PJe Tools Pro
     "Script/core/utils.js",
     "Script/core/state.js",

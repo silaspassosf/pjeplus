@@ -2020,7 +2020,98 @@
             }
             secHcalc.card.appendChild(uidRow);
 
-            // 3) PJe Probe
+            // 3) Robô PJe (acima do Probe)
+            const btnCriarRegra = document.createElement('button');
+            btnCriarRegra.id = 'pjeactions-robo-criar';
+            btnCriarRegra.type = 'button';
+            btnCriarRegra.textContent = '➕ Criar Regra';
+            btnCriarRegra.title = 'Criar nova regra automática ao abrir processo';
+            btnCriarRegra.style.cssText = 'padding:4px 9px;border:none;border-radius:6px;background:#1d4ed8;' +
+                'color:#fff;font:700 11px system-ui;cursor:pointer;';
+            btnCriarRegra.onclick = () => {
+                if (window.PjeRobo && typeof window.PjeRobo.abrirModalRegra === 'function') {
+                    window.PjeRobo.abrirModalRegra(null, () => render());
+                } else {
+                    mostrarToast('⚠️ Motor Robô PJe não carregado.', '#b45309', 3500);
+                }
+            };
+            const secRobo = mkSecao('🤖 Robô PJe', btnCriarRegra);
+            secRobo.grid.style.cssText = 'display:flex;flex-direction:column;gap:5px;width:100%;';
+
+            const regrasRobo = (window.PjeRobo && typeof window.PjeRobo.carregarRegras === 'function')
+                ? window.PjeRobo.carregarRegras()
+                : [];
+            if (!regrasRobo.length) {
+                const vazioRobo = document.createElement('div');
+                vazioRobo.textContent = 'Nenhuma regra criada. Clique em "➕ Criar Regra" para automatizar ações ao abrir processos.';
+                vazioRobo.style.cssText = 'font:11px system-ui;color:#64748b;';
+                secRobo.grid.appendChild(vazioRobo);
+            } else {
+                const lblEt2 = Object.fromEntries((window.PjeRobo.OPCOES_ETAPA2 || []).map(o => [o.value, o.label]));
+                regrasRobo.forEach((reg, rIdx) => {
+                    const row = document.createElement('div');
+                    row.style.cssText = 'display:flex;align-items:center;gap:6px;padding:5px 7px;background:#fff;border:1px solid #e2e8f0;border-radius:6px;';
+                    const cb = document.createElement('input');
+                    cb.type = 'checkbox';
+                    cb.checked = reg.ativa !== false;
+                    cb.title = 'Ativar/desativar execução automática ao abrir processo';
+                    cb.style.cssText = 'cursor:pointer;';
+                    cb.onchange = () => {
+                        const todas = window.PjeRobo.carregarRegras();
+                        if (todas[rIdx]) {
+                            todas[rIdx].ativa = cb.checked;
+                            window.PjeRobo.salvarRegras(todas);
+                        }
+                    };
+
+                    const info = document.createElement('div');
+                    info.style.cssText = 'flex:1;min-width:0;';
+                    const nm = document.createElement('div');
+                    nm.textContent = reg.nome || `Regra #${rIdx + 1}`;
+                    nm.style.cssText = 'font:700 11.5px system-ui;color:#0f172a;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;';
+                    const sub = document.createElement('div');
+                    const et2Txt = lblEt2[reg.etapa2 && reg.etapa2.tipo] || 'Leitura';
+                    const acsTxt = (reg.acoes && reg.acoes.length) ? ` → ${reg.acoes.length} ação(ões)` : '';
+                    sub.textContent = `Ao abrir → ${et2Txt}${acsTxt}`;
+                    sub.style.cssText = 'font:10.5px system-ui;color:#64748b;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;';
+                    info.append(nm, sub);
+
+                    const btnRun = document.createElement('button');
+                    btnRun.type = 'button';
+                    btnRun.textContent = '▶';
+                    btnRun.title = 'Executar esta regra agora neste processo';
+                    btnRun.style.cssText = 'padding:3px 7px;border:none;border-radius:5px;background:#15803d;color:#fff;font:700 11px system-ui;cursor:pointer;';
+                    btnRun.onclick = async () => {
+                        btnRun.disabled = true;
+                        try { await window.PjeRobo.executarRegra(reg, { manual: true }); }
+                        finally { btnRun.disabled = false; }
+                    };
+
+                    const btnEd = document.createElement('button');
+                    btnEd.type = 'button';
+                    btnEd.textContent = '✏️';
+                    btnEd.title = 'Editar regra';
+                    btnEd.style.cssText = 'padding:3px 6px;border:1px solid #cbd5e1;border-radius:5px;background:#fff;font:11px system-ui;cursor:pointer;';
+                    btnEd.onclick = () => window.PjeRobo.abrirModalRegra(reg, () => render());
+
+                    const btnDel = document.createElement('button');
+                    btnDel.type = 'button';
+                    btnDel.textContent = '🗑️';
+                    btnDel.title = 'Excluir regra';
+                    btnDel.style.cssText = 'padding:3px 6px;border:1px solid #fecaca;border-radius:5px;background:#fff5f5;font:11px system-ui;cursor:pointer;';
+                    btnDel.onclick = () => {
+                        if (!confirm(`Excluir a regra "${reg.nome}"?`)) return;
+                        const todas = window.PjeRobo.carregarRegras().filter(x => x.id !== reg.id);
+                        window.PjeRobo.salvarRegras(todas);
+                        render();
+                    };
+
+                    row.append(cb, info, btnRun, btnEd, btnDel);
+                    secRobo.grid.appendChild(row);
+                });
+            }
+
+            // 4) PJe Probe
             const stProbe = typeof window.PjeProbeStatus === 'function' ? window.PjeProbeStatus() : null;
             const secProbe = mkSecao('● PJe Probe v2.3');
             const probeAction = acoes.find(a => a.id === 'mod_probe');
@@ -2033,7 +2124,7 @@
             });
             secProbe.grid.appendChild(bProbe);
 
-            wrap.append(secTools.card, secHcalc.card, secProbe.card);
+            wrap.append(secTools.card, secHcalc.card, secRobo.card, secProbe.card);
             body.appendChild(wrap);
         }
 

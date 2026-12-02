@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PJe Tools Pro
 // @namespace    http://tampermonkey.net/
-// @version      2.6.106
+// @version      2.6.107
 // @description  Suite de ferramentas para PJe
 // @author       Silas
 // @updateURL    https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/pjetools.user.js
@@ -119,7 +119,7 @@
 // @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/modules/simba/simba.js?v=2.1.74
 // @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/modules/debito/registrar_debito.js?v=2.1.71
 // @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/modules/argos/argos_poupa.js?v=1.6.0
-// @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/modules/argos/argos.js?v=2.3.2
+// @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/ca3cdb01a080/Script/modules/argos/argos.js?v=2.4.0
 // ── AUD modularizado: DADOS (textos jurídicos) carregados ANTES da LÓGICA;
 // Aud.js original permanece no repo como fallback, mas não é mais carregado.
 // @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/modules/Aud/Aud.data.js?v=1.1.0
@@ -130,8 +130,8 @@
 // ==/UserScript==
 (async function () {
     'use strict';
-    window.__pjeToolsVersion = '2.6.106';
-    console.log('[Loader] PJe Tools Pro v2.6.106 loaded');
+    window.__pjeToolsVersion = '2.6.107';
+    console.log('[Loader] PJe Tools Pro v2.6.107 loaded');
 
     const url = window.location.href;
 

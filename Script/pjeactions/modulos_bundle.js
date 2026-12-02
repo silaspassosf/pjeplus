@@ -27384,200 +27384,131 @@ async function preencherMonetario(input, valorBR) {
         return false;
     }
 
-    // Marca o polo ativo na dialog "Visibilidade de Sigilo de Documento".
-    // O checkbox tem aria-label="Selecionar {NOME}" (o label visual fica vazio);
-    // fallback: linha da tabela cuja coluna Nome (3ª td) contém o nome.
-    async function _marcarPoloAtivoDialog(ativoNome, timeout) {
-        timeout = timeout || 10000;
-        const alvo = normalize(ativoNome);
-        const inicio = Date.now();
-        while (Date.now() - inicio < timeout) {
-            const escopo = document.querySelector('pje-doc-visibilidade-sigilo');
-            if (escopo) {
-                let cb = Array.from(escopo.querySelectorAll('mat-checkbox[aria-label^="Selecionar"]'))
-                    .find(function (el) {
-                        return normalize(el.getAttribute('aria-label')).includes(alvo);
-                    });
-                if (!cb) {
-                    const rows = escopo.querySelectorAll('table.t-class tbody tr, pje-doc-visibilidade-sigilo-table tbody tr');
-                    for (const row of Array.from(rows)) {
-                        const nomeEl = row.querySelectorAll('td')[2];
-                        if (nomeEl && normalize(nomeEl.textContent).includes(alvo)) {
-                            cb = row.querySelector('mat-checkbox');
-                            if (cb) break;
-                        }
-                    }
-                }
-                if (cb) {
-                    const input = cb.querySelector('input[type="checkbox"]');
-                    if (input) {
-                        if (input.checked) return true;
-                        try { input.scrollIntoView({ block: 'nearest' }); } catch (e) { /* ignore */ }
-                        input.click();
-                        await sleep(300);
-                        return !!input.checked;
-                    }
-                }
-            }
-            await sleep(150);
+    // ── Finalização no /detalhe 100% API (sem F5 e sem cliques DOM) ─────────
+    async function _atribuirVisibilidadePoloApi(idProc, idDoc, polo) {
+        polo = polo || 'ATIVO';
+        if (window.PjeActionsApi && typeof window.PjeActionsApi.atribuirVisibilidadePolo === 'function') {
+            await window.PjeActionsApi.atribuirVisibilidadePolo(idProc, [idDoc], polo);
+            return true;
         }
-        console.warn('[Argos] checkbox do polo ativo não encontrado na dialog de visibilidade');
-        return false;
+        const partes = await _getJson(window.location.origin + '/pje-comum-api/api/processos/id/' + idProc + '/partes');
+        const lista = (partes && partes[String(polo).toUpperCase()]) || [];
+        const pessoas = new Set();
+        for (const p of lista) {
+            if (p.idPessoa || p.id) pessoas.add(Number(p.idPessoa || p.id));
+            for (const rep of (p.representantes || [])) {
+                if (rep.idPessoa || rep.id) pessoas.add(Number(rep.idPessoa || rep.id));
+            }
+        }
+        if (!pessoas.size) return false;
+        const payload = Array.from(pessoas).map(idPessoa => ({
+            terceiro: false,
+            visibilidade: true,
+            idPessoa,
+            idDocumento: Number(idDoc),
+        }));
+        const url = window.location.origin + '/pje-comum-api/api/processos/id/' + idProc +
+            '/documentos/0/sigilo/0/visibilidadesigilo?apenasPessoaComParteENaoParte=true&armazenarHistorico=true';
+        const r = await fetch(url, {
+            method: 'POST',
+            credentials: 'include',
+            headers: _headers(),
+            body: JSON.stringify(payload),
+        });
+        if (!r.ok) throw new Error('HTTP ' + r.status + ' ao atribuir visibilidade de sigilo');
+        return true;
     }
 
-    // Abre a dialog "Visibilidade de Sigilo de Documento" do documento mais recente
-    // (primeiro item da timeline, que é DESC) e retorna true se a dialog abriu.
-    // O clique correto é no botão button[name="Visibilidade para Sigilo"] (ícone
-    // fa-plus); o [id^="doc_"] é o mat-card do título e NÃO abre a dialog.
-    async function _abrirSigiloDocumentoMaisRecente(timeout) {
-        timeout = timeout || 20000;
-        const SEL = 'button[name="Visibilidade para Sigilo"], button[aria-label^="Visibilidade para Sigilo"], button[mattooltip^="Visibilidade para Sigilo"]';
-        const inicio = Date.now();
-        while (Date.now() - inicio < timeout) {
-            let alvo = null;
-            const primeiroItem = document.querySelector('li.tl-item-container');
-            if (primeiroItem) alvo = primeiroItem.querySelector(SEL);
-            if (!alvo) alvo = document.querySelector(SEL);
-            if (alvo) {
-                const elem = alvo.closest('button') || alvo;
-                try { elem.scrollIntoView({ block: 'nearest' }); } catch (e) { /* ignore */ }
-                // espera curta p/ garantir o handler Angular pronto (clique único)
-                await sleep(150);
-                try { elem.click(); } catch (e) { console.warn('[Argos] falha no click do sigilo:', e.message); }
-                const dialog = await _esperarElemento('pje-doc-visibilidade-sigilo', 8000);
-                if (dialog) return true;
-            }
-            await sleep(300);
-        }
-        return false;
-    }
-
-    // Finalização no /detalhe após o fluxo ARGOS (roda no boot, após o F5):
-    // 1) estabiliza, 2) "+ mais recente", 3) visibilidade/sigilo do doc mais
-    // recente marcando o polo ativo e salvando, 4) limpa GIGS ARGOS/convênios.
-    async function _fluxoFinalizacaoDetalhe(dados) {
-        console.log('[Argos] finalização no /detalhe iniciada');
-        showToast('Argos: finalização no processo — aguarde', '#6f42c1', 5000);
-
-        // 1. estabilizar a página após o F5 (timeline ou documento visível)
-        const alvoSel = 'li.tl-item-container, [id^="doc_"], app-processo-detalhe, pje-timeline, #documento';
-        const timeline = await _esperarElemento(alvoSel, 30000);
-        if (!timeline) {
-            console.warn('[Argos] timeline do processo não carregou');
-            showToast('Argos: timeline do processo não carregou', '#dc3545', 5000);
-            return;
-        }
-        console.log('[Argos] página do processo estável (timeline presente)');
-        // "+ mais recente" é OPCIONAL — tenta rápido e segue sem esperar timeout
-        await _clicarTextoRapido('button, a, mat-button-toggle, .mat-button-toggle', 'mais recente', 4);
-
-        // 2. abrir visibilidade/sigilo do documento mais recente
-        const dialogOk = await _abrirSigiloDocumentoMaisRecente(20000);
-        if (!dialogOk) {
-            console.warn('[Argos] dialog de visibilidade não abriu');
-            showToast('Argos: dialog de visibilidade/sigilo não abriu', '#ff9800', 5000);
-            return;
-        }
-        // aguarda a tabela da dialog renderizar antes de marcar
-        await _esperarElemento('pje-doc-visibilidade-sigilo-table, table.t-class', 8000);
-        await sleep(400);
-
-        // 3. marcar o polo ativo na dialog e salvar
-        const ativoNome = dados && dados.ativo && dados.ativo[0] ? dados.ativo[0].nome : null;
-        let marcado = false;
-        if (ativoNome) {
-            marcado = await _marcarPoloAtivoDialog(ativoNome, 10000);
-            console.log('[Argos] polo ativo marcado na dialog de visibilidade?', marcado);
+    async function _obterDocumentoMaisRecenteApi(idProc) {
+        let tl = null;
+        if (window.PjeActionsApi && typeof window.PjeActionsApi.getTimelineCacheada === 'function') {
+            tl = await window.PjeActionsApi.getTimelineCacheada(idProc, { forcar: true });
         } else {
-            console.warn('[Argos] polo ativo não disponível para marcar na dialog');
+            const qs = new URLSearchParams({
+                somenteDocumentosAssinados: 'false',
+                buscarMovimentos: 'false',
+                buscarDocumentos: 'true',
+            });
+            tl = await _getJson(window.location.origin + '/pje-comum-api/api/processos/id/' + idProc + '/timeline?' + qs.toString());
         }
-        if (marcado) {
-            await sleep(400);
-            if (await _clicarTexto('button', 'salvar', 10000)) {
-                console.log('[Argos] "Salvar" clicado na dialog de visibilidade');
-            }
-        } else {
-            console.warn('[Argos] polo ativo NÃO marcado — não clicou em Salvar');
-        }
-        await sleep(800);
-
-        // 4. limpeza GIGS (ARGOS/convênios) se a página tiver atividades GIGS
-        if (document.querySelector('pje-gigs-atividades')) {
-            await _limparGigsArgos();
-        } else {
-            console.log('[Argos] sem pje-gigs-atividades nesta página — rode window.limparGigsArgos() na página do GIGS');
-        }
-
-        // limpa o checkpoint de finalização (sucesso)
-        _gmDel(FLUXO_KEY);
-        console.log('[Argos] finalização no /detalhe concluída');
-        showToast('Argos: finalização concluída', '#28a745', 4000);
+        const lista = Array.isArray(tl) ? tl : [];
+        return lista.find(d => d && (d.id || d.idDocumento)) || null;
     }
 
-    // Worker de finalização no /detalhe: disparado após o F5 (o reload recria a
-    // página). Aguarda readyState=complete + render do Angular + timeline estável
-    // e então executa o fluxo de visibilidade/sigilo.
-    async function _iniciarWorkerFinalizacao(dados) {
-        console.log('[Argos] worker de finalização disparado após o F5');
-        try {
-            // Aguarda a timeline/processo aparecer via MutationObserver (evento,
-            // sem sleep/polling fixo) — resolve no instante em que a página render.
-            const alvoSel = 'li.tl-item-container, [id^="doc_"], app-processo-detalhe, pje-timeline, #documento';
-            const pronto = await _esperarElemento(alvoSel, 60000);
-            if (!pronto) {
-                console.warn('[Argos] worker: página do processo não estabilizou em 60s');
-                showToast('Argos: página não estabilizou — finalização não executada', '#dc3545', 5000);
-                return;
-            }
-            console.log('[Argos] worker: página estabilizada — executando finalização');
-            await _fluxoFinalizacaoDetalhe(dados);
-        } catch (e) {
-            console.error('[Argos] worker de finalização erro:', e);
-            showToast('Argos: erro na finalização — ' + e.message, '#dc3545', 5000);
+    // Limpa atividades GIGS cuja descrição contenha ARGOS ou convênio(s) via API REST.
+    async function _limparGigsArgos(idProcParam) {
+        const idProc = idProcParam || _idProcesso();
+        if (!idProc) {
+            showToast('Argos: ID do processo não encontrado para limpar GIGS', '#dc3545', 3500);
+            return 0;
         }
-    }
-
-    // Limpa atividades GIGS cuja descrição contenha ARGOS ou convênio(s),
-    // vencidas ou não — seguindo o padrão do bookmarklet GIGS_CLEANUP.
-    // Usar na página de atividades do GIGS (onde existe pje-gigs-atividades).
-    async function _limparGigsArgos() {
         let removidas = 0;
-        const clicarSim = async function () {
-            await sleep(800);
-            for (const b of document.querySelectorAll('button[color="primary"]')) {
-                const s = b.querySelector('span.mat-button-wrapper');
-                if (s && s.textContent.trim() === 'Sim') { b.click(); await sleep(1000); return true; }
-            }
-            return false;
-        };
-        let temMais = true;
-        while (temMais) {
-            temMais = false;
-            const rows = Array.from(document.querySelectorAll('pje-gigs-atividades table tbody tr'));
-            for (const row of rows) {
+        try {
+            const atividades = await _getJson(window.location.origin + '/pje-gigs-api/api/atividade/processo/' + idProc);
+            const lista = Array.isArray(atividades) ? atividades : [];
+            const alvos = lista.filter(a => {
+                if (!a || !a.id) return false;
+                const desc = String(a.descricao || a.observacao || '').trim().toLowerCase();
+                return desc.includes('argos') || desc.includes('convênio') || desc.includes('convenio');
+            });
+            await Promise.all(alvos.map(async a => {
                 try {
-                    if (row.style.display === 'none') continue;
-                    const descEl = row.querySelector('td .descricao');
-                    if (!descEl) continue;
-                    const desc = descEl.textContent.trim().toLowerCase();
-                    const ehAlvo = desc.includes('argos') || desc.includes('convênio') || desc.includes('convenio');
-                    if (!ehAlvo) continue;
-                    const btnEx = row.querySelector('button[mattooltip="Excluir Atividade"]');
-                    if (!btnEx) continue;
-                    btnEx.click();
-                    if (await clicarSim()) {
-                        removidas++;
-                        temMais = true;
-                        break;
-                    }
+                    const r = await fetch(window.location.origin + '/pje-gigs-api/api/atividade/' + a.id, {
+                        method: 'DELETE',
+                        credentials: 'include',
+                        headers: _headers(),
+                    });
+                    if (r.ok) removidas++;
                 } catch (e) {
-                    console.warn('[Argos] GIGS limpeza erro:', e.message);
+                    console.warn('[Argos] erro ao excluir atividade GIGS', a.id, e.message);
                 }
+            }));
+            console.log('[Argos] GIGS limpeza API concluída — removidas:', removidas);
+            if (removidas > 0) {
+                showToast('Argos: ' + removidas + ' atividade(s) GIGS removida(s) via API', '#28a745', 3500);
             }
+        } catch (e) {
+            console.warn('[Argos] GIGS limpeza API erro:', e.message);
         }
-        console.log('[Argos] GIGS limpeza concluída — removidas:', removidas);
-        showToast('Argos: ' + removidas + ' atividade(s) GIGS removida(s)', removidas ? '#28a745' : '#dc3545', 4000);
         return removidas;
+    }
+
+    // Finalização 100% API no /detalhe após o fechamento da aba ARGOS (sem F5):
+    // 1) busca o documento mais recente na timeline, 2) atribui visibilidade de
+    // sigilo ao polo ativo via API, 3) remove GIGS ARGOS/convênios via API,
+    // 4) atualiza timeline/GIGS parcialmente na tela.
+    async function _finalizarDetalheViaApi(idProc) {
+        console.log('[Argos] finalização API no /detalhe iniciada (processo ' + idProc + ')');
+        showToast('Argos: finalizando via API (sigilo + GIGS)...', '#6f42c1', 4000);
+        let visOk = false;
+        let docMaisRecente = null;
+        try {
+            // Breve espera para o backend do PJe concluir a juntada da certidão/ordem do Argos
+            await sleep(1200);
+            docMaisRecente = await _obterDocumentoMaisRecenteApi(idProc);
+            const idDoc = docMaisRecente && (docMaisRecente.id || docMaisRecente.idDocumento);
+            if (idDoc) {
+                visOk = await _atribuirVisibilidadePoloApi(idProc, idDoc, 'ATIVO');
+                console.log('[Argos] visibilidade polo ATIVO aplicada via API no doc', idDoc, '→', visOk);
+            } else {
+                console.warn('[Argos] nenhum documento encontrado na timeline para aplicar sigilo');
+            }
+        } catch (e) {
+            console.warn('[Argos] falha ao aplicar visibilidade via API:', e.message);
+        }
+
+        const removidas = await _limparGigsArgos(idProc);
+
+        try {
+            window.PjeActionsApi?.invalidarCacheTimeline?.(idProc);
+            await window.PjeActionsApi?.atualizarDomParcial?.(['timeline', 'gigs'], idProc);
+        } catch (_) {}
+
+        _gmDel(FLUXO_KEY);
+        const resumo = `Argos finalizado via API (${visOk ? 'sigilo OK' : 'sigilo não aplicado'} · ${removidas} GIGS removido(s))`;
+        console.log('[Argos]', resumo);
+        showToast(resumo, '#28a745', 4500);
+        return { ok: true, visOk, idDoc: docMaisRecente ? (docMaisRecente.id || docMaisRecente.idDocumento) : null, removidas };
     }
 
     // ── Botão (na página /detalhe) ─────────────────────────────────────────
@@ -27660,21 +27591,12 @@ async function preencherMonetario(input, valorBR) {
                 return;
             }
 
-            // Aguarda a aba ARGOS concluir o fluxo (inclui os cliques manuais em
-            // "Prosseguir" e "Encaminhar ordem de pesquisa") e fechar; então
-            // finaliza no /detalhe.
+            // Aguarda a aba ARGOS concluir o fluxo e fechar; então finaliza no /detalhe 100% via API (sem F5).
             await _aguardarAbaFechar(win, 15 * 60 * 1000);
-            console.log('[Argos] aba ARGOS fechada — gravando checkpoint e recarregando');
-            // Checkpoint persistente (GM): sobrevive ao reload. A próxima execução
-            // lê e retoma a finalização (etapa 'finalizar').
-            _gmSet(FLUXO_KEY, {
-                etapa: 'finalizar',
-                dados: { numero: numero, ativo: partes.ativo, passivo: partes.passivo, valor: valorFinal },
-                path: window.location.pathname,
-                ts: Date.now()
-            });
-            // F5: a página recarrega e o script reinicia, retomando do checkpoint
-            window.location.reload();
+            const idProcAtual = _idProcesso();
+            if (idProcAtual) {
+                await _finalizarDetalheViaApi(idProcAtual);
+            }
         } catch (e) {
             console.error('[Argos] erro ao obter dados:', e);
             showToast('Argos: erro ao obter dados — ' + e.message, '#dc3545', 5000);
@@ -27687,6 +27609,7 @@ async function preencherMonetario(input, valorBR) {
     window.PjeArgos = {
         executar: window.executarArgos,
         fluxo: executarFluxoArgos,
+        finalizarViaApi: _finalizarDetalheViaApi,
         _decidirSelecao: _decidirSelecaoExecutados, // helper de teste/debug
         temCpfSelecionado: function () {
             try { return sessionStorage.getItem(FLAG_CPF_KEY) === '1'; } catch (e) { return false; }
@@ -27694,23 +27617,10 @@ async function preencherMonetario(input, valorBR) {
         limparGigs: _limparGigsArgos,
     };
 
-    // ── Boot: na página /argos, executa o fluxo se houver dados pendentes;
-    //    no /detalhe, roda a finalização se o fluxo Argos a deixou pendente ──
+    // ── Boot: na página /argos, executa o fluxo se houver dados pendentes ──
     async function _boot() {
-        // Finalização no /detalhe após fluxo ARGOS (flag persiste pelo F5)
         if (/\/processo\/\d+\/detalhe/.test(window.location.href)) {
-            const fluxo = _gmGet(FLUXO_KEY);
-            if (fluxo && fluxo.etapa === 'finalizar' &&
-                Date.now() - (fluxo.ts || 0) < 30 * 60 * 1000 &&
-                (!fluxo.path || fluxo.path === window.location.pathname)) {
-                console.log('[Argos] checkpoint de finalização encontrado — retomando após o reload');
-                // Dispara o worker pós-F5 (fire-and-forget) — ele aguarda a
-                // página estabilizar antes de prosseguir com a visibilidade.
-                _iniciarWorkerFinalizacao(fluxo.dados || {});
-            } else if (fluxo) {
-                // estado ausente, velho ou de outro processo — limpa
-                _gmDel(FLUXO_KEY);
-            }
+            _gmDel(FLUXO_KEY);
             return;
         }
         if (!/\/argos\//.test(window.location.href)) return;

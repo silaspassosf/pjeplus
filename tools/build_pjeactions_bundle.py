@@ -21,6 +21,7 @@ SOURCES: list[str] = [
     "Script/pjeactions/ui_dock.js",
     "Script/pjeactions/robo_peticao_regras.js",
     "Script/pjeactions/robo_pje.js",
+    "Script/pjeactions/triagem_rotina.js",
     # ── PJe Tools Pro
     "Script/core/utils.js",
     "Script/core/state.js",

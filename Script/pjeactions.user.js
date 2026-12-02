@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PJe Actions API
 // @namespace    http://tampermonkey.net/
-// @version      1.3.0
+// @version      1.3.1
 // @description  Ações automatizadas do PJe via API REST + integração sob demanda de PJeTools, HCalc e PJe Probe
 // @author       Silas
 // @updateURL    https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/pjeactions.user.js
@@ -101,7 +101,7 @@
 // @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/modules/Aud/marcar.js?v=1.3.8
 // @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/modules/Aud/Aud.detalhe.js?v=1.0.1
 // @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/modules/pdf/pdf.compress.js?v=2.1.0
-// ── Módulo 2: Homologação de Cálculos — HCalc (v3.1.92)
+// ── Módulo 2: Homologação de Cálculos — HCalc (v3.1.93)
 // @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/calc/BASE/hcalc-core.js?v=3187&t=202611231715
 // @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/calc/BASE/hcalc-pdf.js?v=3180&t=202608290040
 // @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/calc/BASE/hcalc-prep.js?v=3190&t=202611292020
@@ -110,7 +110,7 @@
 // @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/calc/BASE/hcalc-overlay-responsabilidades.js?v=3179&t=202608290040
 // @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/calc/BASE/hcalc-overlay-partes.js?v=3186&t=202610221600
 // @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/calc/BASE/hcalc-overlay-decisao.js?v=3188&t=202611251650
-// @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/c60181570660/Script/calc/BASE/hcalc-overlay.js?v=3192
+// @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/2bbfb06e8340/Script/calc/BASE/hcalc-overlay.js?v=3193
 // ── Módulo 3: PJe Probe (v2.3)
 // @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/c60181570660/tools/pje_probe.user.js?v=2.3
 // @run-at       document-idle
@@ -142,7 +142,7 @@
     if (document.documentElement.getAttribute('data-pjeactions-boot')) return;
     document.documentElement.setAttribute('data-pjeactions-boot', '1');
 
-    console.log('[PJeActions] v1.3.0 iniciado (módulos integrados: PJeTools v2.6.106, HCalc v3.1.92, Probe v2.3)');
+    console.log('[PJeActions] v1.3.1 iniciado (módulos integrados: PJeTools v2.6.106, HCalc v3.1.93, Probe v2.3)');
 
     // ── AUD (pode rodar em iframe) ──
     if (isAud) {

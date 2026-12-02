@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PJe Actions API
 // @namespace    http://tampermonkey.net/
-// @version      1.3.2
+// @version      1.3.3
 // @description  Ações automatizadas do PJe via API REST + integração sob demanda de PJeTools, HCalc e PJe Probe
 // @author       Silas
 // @updateURL    https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/pjeactions.user.js
@@ -39,7 +39,7 @@
 // @require      https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.16.105/pdf.min.js
 // @require      https://unpkg.com/pdf-lib@1.17.1/dist/pdf-lib.min.js
 // @require      https://unpkg.com/tesseract.js@5.1.1/dist/tesseract.min.js
-// @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/f0c1eeb8abb2/Script/pjeactions/modulos_bundle.js?v=1.3.2
+// @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/84b807fcfdac/Script/pjeactions/modulos_bundle.js?v=1.3.3
 // @run-at       document-idle
 // ==/UserScript==
 
@@ -69,7 +69,7 @@
     if (document.documentElement.getAttribute('data-pjeactions-boot')) return;
     document.documentElement.setAttribute('data-pjeactions-boot', '1');
 
-    console.log('[PJeActions] v1.3.2 iniciado (bundle único: PJeTools v2.6.106, HCalc v3.1.93, Probe v2.3)');
+    console.log('[PJeActions] v1.3.3 iniciado (bundle único: PJeTools v2.6.106, HCalc v3.1.94, Probe v2.3)');
 
     // ── AUD (pode rodar em iframe) ──
     if (isAud) {
@@ -174,31 +174,33 @@
         }
     }
 
-    function carregarPjeTools() {
+    function garantirBasePjeTools() {
         if (!/\/processo\/\d+\/detalhe/.test(window.location.href)) return false;
         try {
             if (window.PjeMarcarAud && window.PjeMarcarAud.checarConfirmacao) {
                 window.PjeMarcarAud.checarConfirmacao();
             }
-            const jaTemPainel = !!document.getElementById('pjetools-painel');
-            if (!jaTemPainel) {
-                if (window.PJeState) {
-                    window.PJeState._iniciado = true;
-                }
-                if (typeof window.inicializarPainel === 'function') {
-                    window.inicializarPainel();
-                }
-                if (typeof window.initAtalhos === 'function') {
-                    window.initAtalhos();
-                }
-                if (window.PjeAudDetalhe && typeof window.PjeAudDetalhe.iniciar === 'function') {
-                    window.PjeAudDetalhe.iniciar();
-                }
+            if (window.PJeState && !window.PJeState._iniciado) {
+                window.PJeState._iniciado = true;
+                if (typeof window.initAtalhos === 'function') window.initAtalhos();
+                if (window.PjeAudDetalhe && typeof window.PjeAudDetalhe.iniciar === 'function') window.PjeAudDetalhe.iniciar();
                 window.__pjeAudFechadoManualmente = false;
                 const audApi = window.PJeAud || W.PJeAud;
-                if (typeof audApi?.init === 'function') {
-                    audApi.init();
-                }
+                if (typeof audApi?.init === 'function') audApi.init();
+            }
+            return true;
+        } catch (err) {
+            console.error('[PJeActions] Erro em garantirBasePjeTools:', err);
+            return false;
+        }
+    }
+
+    function carregarPjeTools() {
+        if (!/\/processo\/\d+\/detalhe/.test(window.location.href)) return false;
+        try {
+            garantirBasePjeTools();
+            if (!document.getElementById('pjetools-painel') && typeof window.inicializarPainel === 'function') {
+                window.inicializarPainel();
             }
             return !!document.getElementById('pjetools-painel');
         } catch (err) {
@@ -254,6 +256,7 @@
     }
 
     window.PjeActionsModulos = {
+        garantirBasePjeTools,
         carregarTodos,
         alinharModulosVerticais,
         estaCarregado,
@@ -336,7 +339,9 @@
         lastPath = path;
 
         if (mudouPath) {
-            // Ao trocar de processo/rota, limpa instâncias anteriores do PJeTools se houver
+            // Ao trocar de processo/rota, limpa cache compartilhado e instâncias anteriores
+            try { window.PjeActionsApi?.invalidarCacheTimeline?.(); } catch (_) {}
+            try { if (typeof window.invalidarCacheTimeline === 'function') window.invalidarCacheTimeline(); } catch (_) {}
             if (window.PJeState && window.PJeState.dispose) {
                 window.PJeState.dispose();
             }
@@ -344,6 +349,11 @@
             if (hcalcPrev) {
                 hcalcPrev.remove();
                 window.__hcalcBotaoInitialized = false;
+            }
+            const hcalcOvPrev = document.getElementById('homologacao-overlay');
+            if (hcalcOvPrev) {
+                hcalcOvPrev.remove();
+                window.__hcalcOverlayInitialized = false;
             }
         }
 

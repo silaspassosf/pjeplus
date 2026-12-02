@@ -2741,9 +2741,35 @@
         }
     }
 
+    const _timelineCache = new Map();
+    const _TIMELINE_TTL_MS = 30000;
+
+    async function getTimelineCacheada(idProc, { forcar = false } = {}) {
+        const key = String(idProc || getIdProcesso() || '');
+        if (!key) throw new Error('ID do processo não encontrado');
+        const agora = Date.now();
+        const hit = _timelineCache.get(key);
+        if (!forcar && hit && (agora - hit.ts) < _TIMELINE_TTL_MS) {
+            return hit.data;
+        }
+        const r = await pjeFetch(`/pje-comum-api/api/processos/id/${key}/timeline`, {
+            params: { somenteDocumentosAssinados: 'false', buscarMovimentos: 'false', buscarDocumentos: 'true' },
+        });
+        const data = Array.isArray(r.data) ? r.data : [];
+        _timelineCache.set(key, { ts: agora, data });
+        return data;
+    }
+
+    function invalidarCacheTimeline(idProc) {
+        if (idProc) _timelineCache.delete(String(idProc));
+        else _timelineCache.clear();
+    }
+
     window.PjeActionsApi = {
         getIdProcesso,
         getFaseProcesso,
+        getTimelineCacheada,
+        invalidarCacheTimeline,
         pjeFetch,
         buscarModelo,
         obterCorpoModelo,

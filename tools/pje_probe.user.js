@@ -813,6 +813,20 @@
     else pararGravacao();
   });
 
+  window.PjeProbeToggle = function () {
+    if (!state.recording) iniciarGravacao(null);
+    else pararGravacao();
+    return state.recording;
+  };
+  window.PjeProbeStatus = function () {
+    return {
+      recording: !!state.recording,
+      sel: state.selectors.length,
+      ep: Object.keys(state.endpoints).length,
+      hov: Object.keys(state.hovers).length,
+    };
+  };
+
   var salvo = carregarEstadoSalvo();
   if (salvo && salvo.recording) {
     iniciarGravacao(salvo);

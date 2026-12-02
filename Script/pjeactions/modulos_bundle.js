@@ -3135,9 +3135,35 @@
         }
     }
 
+    const _timelineCache = new Map();
+    const _TIMELINE_TTL_MS = 30000;
+
+    async function getTimelineCacheada(idProc, { forcar = false } = {}) {
+        const key = String(idProc || getIdProcesso() || '');
+        if (!key) throw new Error('ID do processo não encontrado');
+        const agora = Date.now();
+        const hit = _timelineCache.get(key);
+        if (!forcar && hit && (agora - hit.ts) < _TIMELINE_TTL_MS) {
+            return hit.data;
+        }
+        const r = await pjeFetch(`/pje-comum-api/api/processos/id/${key}/timeline`, {
+            params: { somenteDocumentosAssinados: 'false', buscarMovimentos: 'false', buscarDocumentos: 'true' },
+        });
+        const data = Array.isArray(r.data) ? r.data : [];
+        _timelineCache.set(key, { ts: agora, data });
+        return data;
+    }
+
+    function invalidarCacheTimeline(idProc) {
+        if (idProc) _timelineCache.delete(String(idProc));
+        else _timelineCache.clear();
+    }
+
     window.PjeActionsApi = {
         getIdProcesso,
         getFaseProcesso,
+        getTimelineCacheada,
+        invalidarCacheTimeline,
         pjeFetch,
         buscarModelo,
         obterCorpoModelo,
@@ -4716,33 +4742,176 @@
             }
         });
 
+        const MODULOS_TAB_ID = '__modulos_integrados__';
+
+        function _obterAcoesModulosIntegrados() {
+            const toast = (msg, cor = '#0f172a', ms = 3200) => {
+                if (typeof window.showToast === 'function') window.showToast(msg, cor, ms);
+                else mostrarToast(msg, cor, ms);
+            };
+            const prepBase = () => {
+                if (window.PjeActionsModulos && typeof window.PjeActionsModulos.garantirBasePjeTools === 'function') {
+                    window.PjeActionsModulos.garantirBasePjeTools();
+                }
+            };
+            return [
+                {
+                    secao: 'pjetools', id: 'mod_check', label: '🔎 Check', bg: '#007bff',
+                    titulo: 'Relatório de Medidas (PJeTools)',
+                    fn: () => { prepBase(); typeof window.executarCheck === 'function' ? window.executarCheck() : toast('Módulo Check não carregado', '#dc3545'); },
+                },
+                {
+                    secao: 'pjetools', id: 'mod_edital', label: '📣 Edital', bg: '#28a745',
+                    titulo: 'Relatório de Editais (PJeTools)',
+                    fn: () => { prepBase(); typeof window.executarEdital === 'function' ? window.executarEdital() : toast('Módulo Edital não carregado', '#dc3545'); },
+                },
+                {
+                    secao: 'pjetools', id: 'mod_simba', label: '⚖️ Simba', bg: '#ff9800',
+                    titulo: 'Salvar dados e pesquisar Iniciada execução (PJeTools)',
+                    fn: () => { prepBase(); typeof window.executarSimba === 'function' ? window.executarSimba() : toast('Módulo Simba não carregado', '#dc3545'); },
+                },
+                {
+                    secao: 'pjetools', id: 'mod_infojud', label: '🏛️ Infojud', bg: '#c62828',
+                    titulo: 'Consultar Infojud das partes do processo (PJeTools)',
+                    fn: () => { prepBase(); typeof window.executarInfojudDetalhe === 'function' ? window.executarInfojudDetalhe() : toast('Módulo Infojud não carregado', '#dc3545'); },
+                },
+                {
+                    secao: 'pjetools', id: 'mod_sisb_extrair', label: '💸 Sisb: Extrair', bg: '#1e88e5',
+                    titulo: 'Extrair resultado Sisbajud do PDF ativo',
+                    fn: () => { prepBase(); typeof window.executarSisbajudPJe === 'function' ? window.executarSisbajudPJe() : toast('Módulo Sisbajud não carregado', '#dc3545'); },
+                },
+                {
+                    secao: 'pjetools', id: 'mod_sisb_minuta', label: '💸 Sisb: Minuta', bg: '#1976d2',
+                    titulo: 'Extrair e completar dados do processo para Teimosinha e Endereço',
+                    fn: () => { prepBase(); (window.PjeSisbajudAuto && typeof window.PjeSisbajudAuto.iniciarMinuta === 'function') ? window.PjeSisbajudAuto.iniciarMinuta() : toast('Módulo Sisbajud não carregado', '#dc3545'); },
+                },
+                {
+                    secao: 'pjetools', id: 'mod_sisb_series', label: '💸 Sisb: Séries', bg: '#1565c0',
+                    titulo: 'Consultar séries da Teimosinha via API e copiar relatório',
+                    fn: () => { prepBase(); (window.SisbSeries && typeof window.SisbSeries.consultar === 'function') ? window.SisbSeries.consultar() : toast('Módulo Séries não carregado', '#dc3545'); },
+                },
+                {
+                    secao: 'pjetools', id: 'mod_debito', label: '💰 Débito', bg: '#17a2b8',
+                    titulo: 'Registrar débito (PJeTools)',
+                    fn: () => { prepBase(); (window.PjeRegistrarDebito && typeof window.PjeRegistrarDebito.executar === 'function') ? window.PjeRegistrarDebito.executar() : toast('Módulo Débito não carregado', '#dc3545'); },
+                },
+                {
+                    secao: 'pjetools', id: 'mod_saldo', label: '🏦 Saldo Alvará', bg: '#1a7f37',
+                    titulo: 'Consultar saldo da conta judicial no Alvará e copiar resumo',
+                    fn: (ev) => {
+                        prepBase();
+                        const b = ev && ev.currentTarget;
+                        const api = window.Alv && window.Alv.siscondj;
+                        if (!api || typeof api.copiarSaldoProcesso !== 'function') { toast('Módulo Alvará não carregado', '#dc3545'); return; }
+                        const numProc = typeof api.numeroProcessoDaPagina === 'function' ? api.numeroProcessoDaPagina() : null;
+                        if (!numProc) { toast('Número do processo não encontrado na página', '#dc3545'); return; }
+                        const orig = b ? b.textContent : '';
+                        if (b) { b.textContent = '⏳ Consultando'; b.disabled = true; }
+                        api.copiarSaldoProcesso(numProc)
+                            .then(res => {
+                                if (res && res.copiado) {
+                                    if (b) b.textContent = '✅ Saldo copiado';
+                                    if (window.maisPje && typeof window.maisPje.hover === 'function') {
+                                        window.maisPje.hover('anexar').clicar('siscon').catch(() => {});
+                                    }
+                                } else if (res && res.semSaldo) {
+                                    if (b) b.textContent = 'Sem saldo';
+                                    if (window.maisPje && typeof window.maisPje.hover === 'function') {
+                                        window.maisPje.hover('concluso').clicar('parcela').catch(() => {});
+                                    }
+                                } else if (b) { b.textContent = 'Falha ao copiar'; }
+                            })
+                            .catch(err => { toast('Saldo: ' + (err && err.message ? err.message : err), '#dc3545', 4500); })
+                            .finally(() => { setTimeout(() => { if (b) { b.textContent = orig; b.disabled = false; } }, 2500); });
+                    },
+                },
+                {
+                    secao: 'pjetools', id: 'mod_argos_nova', label: '⚖️ Argos: Nova', bg: '#6f42c1',
+                    titulo: 'Nova ordem de pesquisa no ARGOS (verifica Poupa antes)',
+                    fn: () => { prepBase(); typeof window.executarArgos === 'function' ? window.executarArgos() : toast('Módulo Argos não carregado', '#dc3545'); },
+                },
+                {
+                    secao: 'pjetools', id: 'mod_argos_poupa', label: '⚖️ Argos: Poupa', bg: '#5a32a3',
+                    titulo: 'Consultar pesquisas reaproveitáveis (Art. 131 CNC) e gerar PDFs',
+                    fn: () => { prepBase(); typeof window.executarArgosPoupa === 'function' ? window.executarArgosPoupa() : toast('Módulo Argos Poupa não carregado', '#dc3545'); },
+                },
+                {
+                    secao: 'pjetools', id: 'mod_pdf', label: '📎 Ajustar PDF', bg: '#e67e22',
+                    titulo: 'Comprimir/Dividir PDF para envio no PJe',
+                    fn: () => { prepBase(); typeof window.executarAjustarPDF === 'function' ? window.executarAjustarPDF() : toast('Módulo PDF não carregado', '#dc3545'); },
+                },
+                {
+                    secao: 'pjetools', id: 'mod_aud_nova', label: '📅 Aud: Nova', bg: '#1565c0',
+                    titulo: 'Agendar nova audiência',
+                    fn: () => { prepBase(); (window.PjeMarcarAud && typeof window.PjeMarcarAud.executarNova === 'function') ? window.PjeMarcarAud.executarNova() : toast('Módulo Aud não carregado', '#dc3545'); },
+                },
+                {
+                    secao: 'pjetools', id: 'mod_aud_ata', label: '📅 Aud: Ata', bg: '#0d47a1',
+                    titulo: 'Ata de audiência',
+                    fn: () => { prepBase(); (window.PjeMarcarAud && typeof window.PjeMarcarAud.executarAta === 'function') ? window.PjeMarcarAud.executarAta() : toast('Módulo Aud não carregado', '#dc3545'); },
+                },
+                {
+                    secao: 'pjetools', id: 'mod_cache', label: '🔄 Limpar Cache', bg: '#64748b',
+                    titulo: 'Limpa o cache compartilhado da timeline (PJeActions + PJeTools)',
+                    fn: () => {
+                        try { if (typeof window.invalidarCacheTimeline === 'function') window.invalidarCacheTimeline(); } catch (_) {}
+                        try { window.PjeActionsApi?.invalidarCacheTimeline?.(); } catch (_) {}
+                        mostrarToast('🔄 Cache compartilhado da timeline limpo.', '#475569', 2200);
+                    },
+                },
+                {
+                    secao: 'hcalc', id: 'mod_hcalc', label: '🧮 Homologação de Cálculos', bg: '#00509e',
+                    titulo: 'Lê a planilha ativa na tela via API e abre a homologação (ou dialog para carregar PDF)',
+                    fn: () => {
+                        if (typeof window.hcalcExecutarIntegrado === 'function') {
+                            window.hcalcExecutarIntegrado({ ocultarFlutuante: true });
+                        } else if (typeof window.hcalcInitBotao === 'function') {
+                            window.hcalcInitBotao();
+                            document.getElementById('btn-abrir-homologacao')?.click();
+                        } else {
+                            toast('Módulo HCalc não carregado', '#dc3545');
+                        }
+                    },
+                },
+                {
+                    secao: 'probe', id: 'mod_probe', label: '● PJe Probe', bg: '#313244',
+                    titulo: 'Iniciar/parar gravação de seletores, endpoints API e hovers',
+                    fn: () => {
+                        if (typeof window.PjeProbeToggle !== 'function' && typeof window.PjeProbeInit === 'function') {
+                            window.PjeProbeInit();
+                        }
+                        if (typeof window.PjeProbeToggle === 'function') {
+                            const gravando = window.PjeProbeToggle();
+                            mostrarToast(gravando ? '🔴 PJe Probe gravando (clique novamente para parar e copiar)' : '✅ Relatório PJe Probe copiado para a área de transferência', gravando ? '#be123c' : '#15803d', 3000);
+                            if (grupoAtivoId === MODULOS_TAB_ID) render();
+                        } else {
+                            toast('Módulo Probe não carregado', '#dc3545');
+                        }
+                    },
+                },
+            ];
+        }
+
         function atualizarEstadoBtnModulos() {
-            const apiMod = window.PjeActionsModulos;
-            const ativo = !!(apiMod && typeof apiMod.estaCarregado === 'function' && apiMod.estaCarregado());
-            btnModulos.textContent = ativo ? '🧩 Módulos ✓' : '🧩 Módulos';
-            btnModulos.style.background = ativo ? '#dcfce7' : '#eef2ff';
-            btnModulos.style.borderColor = ativo ? '#86efac' : '#c7d2fe';
-            btnModulos.style.color = ativo ? '#166534' : '#3730a3';
+            const naAba = grupoAtivoId === MODULOS_TAB_ID && !filtroTexto;
+            btnModulos.textContent = naAba ? '🧩 Módulos ●' : '🧩 Módulos';
+            btnModulos.style.background = naAba ? '#dbeafe' : '#eef2ff';
+            btnModulos.style.borderColor = naAba ? '#60a5fa' : '#c7d2fe';
+            btnModulos.style.color = naAba ? '#1d4ed8' : '#3730a3';
         }
         atualizarEstadoBtnModulos();
 
         btnModulos.addEventListener('click', () => {
-            const apiMod = window.PjeActionsModulos;
-            if (!apiMod || typeof apiMod.carregarTodos !== 'function') {
-                mostrarToast('⚠️ Integrador de módulos indisponível. Atualize o userscript PJe Actions API.', '#b45309', 4500);
-                return;
-            }
-            const res = apiMod.carregarTodos();
-            atualizarEstadoBtnModulos();
-            const carregados = [];
-            if (res.pjetools) carregados.push('PJeTools');
-            if (res.hcalc) carregados.push('HCalc');
-            if (res.probe) carregados.push('Probe');
-            if (carregados.length) {
-                mostrarToast(`🧩 Módulos carregados: ${carregados.join(' · ')}`, '#166534', 3200);
+            if (grupoAtivoId === MODULOS_TAB_ID && !filtroTexto) {
+                const primeiro = (fullCfg.grupos && fullCfg.grupos[0] && fullCfg.grupos[0].id) || 'despacho';
+                grupoAtivoId = primeiro;
             } else {
-                mostrarToast('⚠️ Nenhum módulo respondeu ao carregamento.', '#b45309', 4000);
+                grupoAtivoId = MODULOS_TAB_ID;
+                filtroTexto = '';
+                inpBusca.value = '';
             }
+            atualizarEstadoBtnModulos();
+            render();
         });
 
         btnTodos.addEventListener('click', () => {
@@ -4922,11 +5091,143 @@
             });
         }
 
+        function renderAbaModulos() {
+            if (window.PjeActionsModulos && typeof window.PjeActionsModulos.garantirBasePjeTools === 'function') {
+                window.PjeActionsModulos.garantirBasePjeTools();
+            }
+            const acoes = _obterAcoesModulosIntegrados();
+            const wrap = document.createElement('div');
+            wrap.id = 'pjeactions-modulos-pane';
+            wrap.style.cssText = 'width:100%;display:flex;flex-direction:column;gap:10px;';
+
+            const mkSecao = (tituloTxt, extraRightEl) => {
+                const card = document.createElement('div');
+                card.style.cssText = 'border:1px solid #e2e8f0;border-radius:8px;padding:8px;background:#f8fafc;display:flex;flex-direction:column;gap:7px;';
+                const top = document.createElement('div');
+                top.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:6px;';
+                const tit = document.createElement('div');
+                tit.textContent = tituloTxt;
+                tit.style.cssText = 'font:700 11.5px system-ui;color:#1e293b;';
+                top.appendChild(tit);
+                if (extraRightEl) top.appendChild(extraRightEl);
+                const grid = document.createElement('div');
+                grid.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px;';
+                card.append(top, grid);
+                return { card, grid };
+            };
+
+            const mkBtnMod = (a) => {
+                const b = document.createElement('button');
+                b.type = 'button';
+                b.dataset.pjeModId = a.id;
+                b.textContent = a.label;
+                b.title = a.titulo || a.label;
+                b.style.cssText = `background:${a.bg};color:#fff;border:none;border-radius:6px;padding:6px 9px;` +
+                    'font:600 11.5px/1.2 system-ui,sans-serif;cursor:pointer;box-shadow:0 1px 2px rgba(0,0,0,.18);';
+                b.onclick = (ev) => a.fn(ev);
+                return b;
+            };
+
+            // 1) PJeTools
+            const btnFlut = document.createElement('button');
+            btnFlut.type = 'button';
+            btnFlut.textContent = '↗️ Flutuantes';
+            btnFlut.title = 'Abrir também os botões/painel flutuantes clássicos no canto inferior direito';
+            btnFlut.style.cssText = 'padding:2px 7px;border:1px solid #cbd5e1;border-radius:5px;background:#fff;' +
+                'color:#475569;font:600 10.5px system-ui;cursor:pointer;';
+            btnFlut.onclick = () => {
+                if (window.PjeActionsModulos && typeof window.PjeActionsModulos.carregarTodos === 'function') {
+                    window.PjeActionsModulos.carregarTodos();
+                    mostrarToast('🧩 Painéis flutuantes abertos no canto inferior direito.', '#166534', 2500);
+                }
+            };
+            const secTools = mkSecao(`🛠️ PJeTools v${window.__pjeToolsVersion || '2.6.106'}`, btnFlut);
+            acoes.filter(a => a.secao === 'pjetools').forEach(a => secTools.grid.appendChild(mkBtnMod(a)));
+
+            // 2) HCalc
+            const secHcalc = mkSecao('🧮 Homologação de Cálculos (HCalc)');
+            acoes.filter(a => a.secao === 'hcalc').forEach(a => secHcalc.grid.appendChild(mkBtnMod(a)));
+
+            // Linha rápida de UID + Limpar rascunho se existir
+            const uidRow = document.createElement('div');
+            uidRow.style.cssText = 'display:flex;gap:5px;align-items:center;width:100%;margin-top:2px;';
+            const inpUid = document.createElement('input');
+            inpUid.type = 'text';
+            inpUid.placeholder = 'UID específico (opcional — vazio lê peça ativa)';
+            inpUid.style.cssText = 'flex:1;min-width:120px;padding:4px 7px;border:1px solid #cbd5e1;border-radius:5px;font-size:11px;background:#fff;';
+            const btnUidApi = document.createElement('button');
+            btnUidApi.type = 'button';
+            btnUidApi.textContent = 'API ⇒';
+            btnUidApi.style.cssText = 'padding:4px 9px;border:none;border-radius:5px;background:#374151;color:#fff;font:600 11px system-ui;cursor:pointer;white-space:nowrap;';
+            btnUidApi.onclick = async () => {
+                const uid = inpUid.value.trim();
+                if (!uid) {
+                    acoes.find(a => a.id === 'mod_hcalc')?.fn();
+                    return;
+                }
+                if (typeof window.carregarPlanilhaPorUidBotao !== 'function' && typeof window.hcalcInitBotao === 'function') {
+                    window.hcalcInitBotao();
+                    const w = document.getElementById('hcalc-floating-wrap');
+                    if (w) w.style.display = 'none';
+                }
+                btnUidApi.disabled = true;
+                btnUidApi.textContent = '⏳';
+                try {
+                    const dados = await window.carregarPlanilhaPorUidBotao(uid);
+                    if (!dados || !dados.sucesso) throw new Error(dados && dados.erro ? dados.erro : 'Falha na extração');
+                    window.hcalcState = window.hcalcState || {};
+                    window.hcalcState.planilhaExtracaoData = dados;
+                    window.hcalcState.planilhaCarregada = true;
+                    inpUid.value = '';
+                    window.hcalcExecutarIntegrado?.({ ocultarFlutuante: true });
+                } catch (e) {
+                    mostrarToast('❌ HCalc API: ' + (e && e.message ? e.message : e), '#b91c1c', 4500);
+                } finally {
+                    btnUidApi.disabled = false;
+                    btnUidApi.textContent = 'API ⇒';
+                }
+            };
+            uidRow.append(inpUid, btnUidApi);
+            if (idProc && localStorage.getItem(`hcalc-overlay-draft:${idProc}`)) {
+                const btnClr = document.createElement('button');
+                btnClr.type = 'button';
+                btnClr.textContent = '🧹 Limpar';
+                btnClr.title = 'Limpar rascunho salvo do HCalc para este processo';
+                btnClr.style.cssText = 'padding:4px 8px;border:none;border-radius:5px;background:#ef4444;color:#fff;font:600 11px system-ui;cursor:pointer;';
+                btnClr.onclick = () => {
+                    if (!confirm('Limpar dados salvos do HCalc para este processo?')) return;
+                    localStorage.removeItem(`hcalc-overlay-draft:${idProc}`);
+                    if (window.hcalcState) window.hcalcState.planilhaCarregada = false;
+                    mostrarToast('🧹 Rascunho do HCalc limpo.', '#475569', 2500);
+                    render();
+                };
+                uidRow.appendChild(btnClr);
+            }
+            secHcalc.card.appendChild(uidRow);
+
+            // 3) PJe Probe
+            const stProbe = typeof window.PjeProbeStatus === 'function' ? window.PjeProbeStatus() : null;
+            const secProbe = mkSecao('● PJe Probe v2.3');
+            const probeAction = acoes.find(a => a.id === 'mod_probe');
+            const bProbe = mkBtnMod({
+                ...probeAction,
+                label: (stProbe && stProbe.recording)
+                    ? `🔴 GRAVANDO (${stProbe.sel} sel / ${stProbe.ep} ep) — Parar e copiar`
+                    : '● Iniciar PROBE',
+                bg: (stProbe && stProbe.recording) ? '#be123c' : '#313244',
+            });
+            secProbe.grid.appendChild(bProbe);
+
+            wrap.append(secTools.card, secHcalc.card, secProbe.card);
+            body.appendChild(wrap);
+        }
+
         function render() {
             const grupos = fullCfg.grupos || [];
-            if (!grupos.some(g => g.id === grupoAtivoId) && grupos.length) {
+            if (grupoAtivoId !== MODULOS_TAB_ID && !grupos.some(g => g.id === grupoAtivoId) && grupos.length) {
                 grupoAtivoId = grupos[0].id;
             }
+            atualizarEstadoBtnModulos();
 
             tabsBar.innerHTML = '';
             grupos.forEach((g, gIdx) => {
@@ -4943,14 +5244,51 @@
                 tabsBar.appendChild(b);
             });
 
+            // Aba fixa "🧩 Módulos"
+            const bTabMod = document.createElement('button');
+            bTabMod.id = 'pjeactions-tab-modulos';
+            bTabMod.type = 'button';
+            bTabMod.textContent = '🧩 Módulos';
+            const modActive = !filtroTexto && grupoAtivoId === MODULOS_TAB_ID;
+            bTabMod.style.cssText = `padding:7px 8px;border:none;white-space:nowrap;background:${modActive ? '#fff' : 'transparent'};` +
+                `border-bottom:2px solid ${modActive ? '#4338ca' : 'transparent'};font-size:11px;` +
+                `font-weight:${modActive ? '700' : '600'};color:${modActive ? '#4338ca' : '#4f46e5'};cursor:pointer;transition:background .1s;`;
+            bTabMod.onclick = () => { grupoAtivoId = MODULOS_TAB_ID; filtroTexto = ''; inpBusca.value = ''; render(); };
+            tabsBar.appendChild(bTabMod);
+
             body.innerHTML = '';
+
+            if (!filtroTexto && grupoAtivoId === MODULOS_TAB_ID) {
+                renderAbaModulos();
+                return;
+            }
+
             const lista = obterListaFiltrada();
-            if (!lista.length) {
+            const qMod = _norm(filtroTexto);
+            const modsFiltrados = qMod
+                ? _obterAcoesModulosIntegrados().filter(a => _norm(`${a.label} ${a.titulo} ${a.secao}`).includes(qMod))
+                : [];
+
+            if (!lista.length && !modsFiltrados.length) {
                 const vazio = document.createElement('div');
                 vazio.textContent = 'Nenhuma ação encontrada para este filtro/fase.';
                 vazio.style.cssText = 'color:#64748b;font-size:12px;padding:12px 4px;';
                 body.appendChild(vazio);
                 return;
+            }
+
+            if (modsFiltrados.length) {
+                for (const a of modsFiltrados) {
+                    const bm = document.createElement('button');
+                    bm.type = 'button';
+                    bm.dataset.pjeModId = a.id;
+                    bm.textContent = a.label;
+                    bm.title = `${a.titulo} [Módulo integrado]`;
+                    bm.style.cssText = `background:${a.bg};color:#fff;border:none;border-radius:6px;padding:6px 10px;` +
+                        'font:600 11.5px/1.2 system-ui,sans-serif;cursor:pointer;box-shadow:0 1px 3px rgba(0,0,0,.18);';
+                    bm.onclick = (ev) => a.fn(ev);
+                    body.appendChild(bm);
+                }
             }
 
             for (const { grpIdx, itemIdx, item } of lista) {
@@ -35823,12 +36161,20 @@ var diaDaSemana = new Date().getDay(); // 0 = Dom, 1 = Seg, 2 = Ter, 3 = Qua, 4 
             const baseHeaders = { 'Accept': 'application/json', 'X-Grau-Instancia': '1' };
             if (xsrf) baseHeaders['X-XSRF-TOKEN'] = xsrf;
 
-            // 1. Resolver uid -> id numérico via timeline
-            const docUrl = `${location.origin}/pje-comum-api/api/processos/id/${idProcesso}/timeline?` +
-                new URLSearchParams({ somenteDocumentosAssinados: 'false', buscarMovimentos: 'false', buscarDocumentos: 'true' });
-            const docResp = await fetch(docUrl, { method: 'GET', credentials: 'include', headers: baseHeaders });
-            if (!docResp.ok) throw new Error(`HTTP ${docResp.status} ao buscar timeline para uid=${uid}`);
-            const timelineData = await docResp.json();
+            // 1. Resolver uid -> id numérico via timeline (reaproveita cache compartilhado do PJeActions se disponível)
+            let timelineData = null;
+            if (window.PjeActionsApi && typeof window.PjeActionsApi.getTimelineCacheada === 'function') {
+                try {
+                    timelineData = await window.PjeActionsApi.getTimelineCacheada(idProcesso);
+                } catch (_) { timelineData = null; }
+            }
+            if (!Array.isArray(timelineData)) {
+                const docUrl = `${location.origin}/pje-comum-api/api/processos/id/${idProcesso}/timeline?` +
+                    new URLSearchParams({ somenteDocumentosAssinados: 'false', buscarMovimentos: 'false', buscarDocumentos: 'true' });
+                const docResp = await fetch(docUrl, { method: 'GET', credentials: 'include', headers: baseHeaders });
+                if (!docResp.ok) throw new Error(`HTTP ${docResp.status} ao buscar timeline para uid=${uid}`);
+                timelineData = await docResp.json();
+            }
             
             let allDocs = [];
             if (Array.isArray(timelineData)) {
@@ -38238,6 +38584,20 @@ var diaDaSemana = new Date().getDay(); // 0 = Dom, 1 = Seg, 2 = Ter, 3 = Qua, 4 
 
     // Expor API pública para o userscript loader
     window.hcalcInitBotao = initializeBotao;
+    window.hcalcExecutarIntegrado = function (opts = {}) {
+        if (!window.__hcalcBotaoInitialized || !document.getElementById('btn-abrir-homologacao')) {
+            window.__hcalcBotaoInitialized = false;
+            initializeBotao();
+        }
+        const wrap = document.getElementById('hcalc-floating-wrap');
+        if (wrap && opts.ocultarFlutuante) {
+            wrap.style.display = 'none';
+        }
+        const btn = document.getElementById('btn-abrir-homologacao');
+        if (btn && typeof btn.onclick === 'function') {
+            return btn.onclick();
+        }
+    };
 })();
 ;
 
@@ -39039,6 +39399,20 @@ var diaDaSemana = new Date().getDay(); // 0 = Dom, 1 = Seg, 2 = Ter, 3 = Qua, 4 
     if (!state.recording) iniciarGravacao(null);
     else pararGravacao();
   });
+
+  window.PjeProbeToggle = function () {
+    if (!state.recording) iniciarGravacao(null);
+    else pararGravacao();
+    return state.recording;
+  };
+  window.PjeProbeStatus = function () {
+    return {
+      recording: !!state.recording,
+      sel: state.selectors.length,
+      ep: Object.keys(state.endpoints).length,
+      hov: Object.keys(state.hovers).length,
+    };
+  };
 
   var salvo = carregarEstadoSalvo();
   if (salvo && salvo.recording) {

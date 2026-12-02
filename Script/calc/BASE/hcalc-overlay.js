@@ -359,12 +359,20 @@
             const baseHeaders = { 'Accept': 'application/json', 'X-Grau-Instancia': '1' };
             if (xsrf) baseHeaders['X-XSRF-TOKEN'] = xsrf;
 
-            // 1. Resolver uid -> id numérico via timeline
-            const docUrl = `${location.origin}/pje-comum-api/api/processos/id/${idProcesso}/timeline?` +
-                new URLSearchParams({ somenteDocumentosAssinados: 'false', buscarMovimentos: 'false', buscarDocumentos: 'true' });
-            const docResp = await fetch(docUrl, { method: 'GET', credentials: 'include', headers: baseHeaders });
-            if (!docResp.ok) throw new Error(`HTTP ${docResp.status} ao buscar timeline para uid=${uid}`);
-            const timelineData = await docResp.json();
+            // 1. Resolver uid -> id numérico via timeline (reaproveita cache compartilhado do PJeActions se disponível)
+            let timelineData = null;
+            if (window.PjeActionsApi && typeof window.PjeActionsApi.getTimelineCacheada === 'function') {
+                try {
+                    timelineData = await window.PjeActionsApi.getTimelineCacheada(idProcesso);
+                } catch (_) { timelineData = null; }
+            }
+            if (!Array.isArray(timelineData)) {
+                const docUrl = `${location.origin}/pje-comum-api/api/processos/id/${idProcesso}/timeline?` +
+                    new URLSearchParams({ somenteDocumentosAssinados: 'false', buscarMovimentos: 'false', buscarDocumentos: 'true' });
+                const docResp = await fetch(docUrl, { method: 'GET', credentials: 'include', headers: baseHeaders });
+                if (!docResp.ok) throw new Error(`HTTP ${docResp.status} ao buscar timeline para uid=${uid}`);
+                timelineData = await docResp.json();
+            }
             
             let allDocs = [];
             if (Array.isArray(timelineData)) {
@@ -2774,4 +2782,18 @@
 
     // Expor API pública para o userscript loader
     window.hcalcInitBotao = initializeBotao;
+    window.hcalcExecutarIntegrado = function (opts = {}) {
+        if (!window.__hcalcBotaoInitialized || !document.getElementById('btn-abrir-homologacao')) {
+            window.__hcalcBotaoInitialized = false;
+            initializeBotao();
+        }
+        const wrap = document.getElementById('hcalc-floating-wrap');
+        if (wrap && opts.ocultarFlutuante) {
+            wrap.style.display = 'none';
+        }
+        const btn = document.getElementById('btn-abrir-homologacao');
+        if (btn && typeof btn.onclick === 'function') {
+            return btn.onclick();
+        }
+    };
 })();

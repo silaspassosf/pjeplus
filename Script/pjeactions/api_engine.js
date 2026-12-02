@@ -92,7 +92,7 @@
             const msg = (data && (data.mensagem || data.message)) || text.slice(0, 240) || `HTTP ${resp.status}`;
             throw new Error(`${method} ${path} -> HTTP ${resp.status}: ${msg}`);
         }
-        return { status: resp.status, data };
+        return { ok: true, status: resp.status, data };
     }
 
     function _sim(v) {

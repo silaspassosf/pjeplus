@@ -542,7 +542,7 @@
             const msg = (data && (data.mensagem || data.message)) || text.slice(0, 240) || `HTTP ${resp.status}`;
             throw new Error(`${method} ${path} -> HTTP ${resp.status}: ${msg}`);
         }
-        return { status: resp.status, data };
+        return { ok: true, status: resp.status, data };
     }
 
     function _sim(v) {
@@ -9801,7 +9801,7 @@
             if (!idAlvo) continue;
             try {
                 const r = await api.pjeFetch(`/pje-comum-api/api/pessoas/id/${idAlvo}/domicilio-eletronico`);
-                if (r && r.ok && r.data !== undefined && r.data !== null) {
+                if (r && (r.ok || (r.status >= 200 && r.status < 300)) && r.data !== undefined && r.data !== null) {
                     if (typeof r.data === 'boolean') return r.data;
                     if (typeof r.data === 'object') {
                         const fl = r.data.habilitado ?? r.data.ativo ?? r.data.domicilioEletronico ?? r.data.possuiDomicilioEletronico;
@@ -9862,7 +9862,7 @@
     // ── Helpers de execução via PJeActionsApi / PjeMarcarAud ─────────────────
     async function _criarComentarioGigs(idProc, texto) {
         const r = await window.PjeActionsApi.criarComentarioGigs(idProc, texto, 0);
-        if (!r || !r.ok) {
+        if (!r || !(r.ok || (r.status >= 200 && r.status < 300))) {
             throw new Error(`Falha ao gravar comentário GIGS "${texto}" (HTTP ${r ? r.status : '?'})`);
         }
         return r;
@@ -9928,13 +9928,21 @@
     }
 
     async function _marcarAudienciaSeNecessario(idProc) {
+        const jaTem = await _obterAudienciaAtivaApi(idProc);
+        if (jaTem) return jaTem;
+        if (window.PjeMarcarAud && typeof window.PjeMarcarAud.marcarAudienciaApi === 'function') {
+            const rAud = await window.PjeMarcarAud.marcarAudienciaApi(idProc, { silencioso: true });
+            if (rAud && rAud.ok && rAud.diaIso) {
+                return { dataInicio: rAud.diaIso, _marcarRes: rAud };
+            }
+            return _obterAudienciaAtivaApi(idProc);
+        }
         if (window.PjeMarcarAud && typeof window.PjeMarcarAud.executarNova === 'function') {
             await window.PjeMarcarAud.executarNova();
-            // Aguarda breve assentamento e reconsulta a data da audiência recém-designada
             await new Promise(r => setTimeout(r, 1500));
             return _obterAudienciaAtivaApi(idProc);
         }
-        throw new Error('PjeMarcarAud.executarNova indisponível');
+        throw new Error('PjeMarcarAud indisponível');
     }
 
     // ── Coleta + Análise Geral (Bianca/Triagem via API) ──────────────────────
@@ -35031,6 +35039,7 @@ var diaDaSemana = new Date().getDay(); // 0 = Dom, 1 = Seg, 2 = Ter, 3 = Qua, 4 
     // ── API Pública ────────────────────────────────────────────────────────────
 
     window.PjeMarcarAud = {
+        marcarAudienciaApi,
         executarNova: function() {
             dispararProcesso(null);
         },

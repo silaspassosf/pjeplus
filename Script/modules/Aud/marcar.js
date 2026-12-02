@@ -1184,6 +1184,7 @@
     // ── API Pública ────────────────────────────────────────────────────────────
 
     window.PjeMarcarAud = {
+        marcarAudienciaApi,
         executarNova: function() {
             dispararProcesso(null);
         },

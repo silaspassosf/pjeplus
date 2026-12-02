@@ -9900,26 +9900,21 @@
     }
 
     // ── def_citacao via API (paridade 1:1 com bianca/triagem/citacao.py + Fix/variaveis.py) ──
-    async function _checarDomicilioParteApi(idParte, idPessoa) {
+    async function _checarDomicilioParteApi(idPessoa, idParte) {
         const api = window.PjeActionsApi;
-        const ids = [idParte, idPessoa].map(v => String(v || '').trim()).filter((v, i, arr) => v && v !== '0' && arr.indexOf(v) === i);
-        for (const idAlvo of ids) {
-            for (const path of [
-                `/pje-comum-api/api/pessoajuridicadomicilioeletronico/${idAlvo}`,
-                `/pje-comum-api/api/partes/${idAlvo}/domicilio`,
-            ]) {
-                try {
-                    const r = await api.pjeFetch(path);
-                    if (r && (r.ok || (r.status >= 200 && r.status < 300)) && r.data !== undefined && r.data !== null) {
-                        if (typeof r.data === 'boolean') return r.data;
-                        if (typeof r.data === 'object') {
-                            const fl = r.data.habilitada ?? r.data.habilitado ?? r.data.ativo ?? r.data.domicilioEletronico ?? r.data.possuiDomicilioEletronico;
-                            if (typeof fl === 'boolean') return fl;
-                        }
-                    }
-                } catch (_) {}
+        // Endpoint oficial espera idPessoa (PJ); só recorre a idParte se idPessoa estiver ausente
+        const idAlvo = String(idPessoa || idParte || '').trim();
+        if (!idAlvo || idAlvo === '0') return false;
+        try {
+            const r = await api.pjeFetch(`/pje-comum-api/api/pessoajuridicadomicilioeletronico/${idAlvo}`);
+            if (r && (r.ok || (r.status >= 200 && r.status < 300)) && r.data !== undefined && r.data !== null) {
+                if (typeof r.data === 'boolean') return r.data;
+                if (typeof r.data === 'object') {
+                    const fl = r.data.habilitada ?? r.data.habilitado ?? r.data.ativo ?? r.data.domicilioEletronico ?? r.data.possuiDomicilioEletronico;
+                    if (typeof fl === 'boolean') return fl;
+                }
             }
-        }
+        } catch (_) {}
         return false;
     }
 
@@ -9937,9 +9932,15 @@
                 comDom++;
                 continue;
             }
-            const idParte = parte.id || parte.idParte || parte.idParticipante || '';
+            // Pessoa física (CPF 11 dígitos) não possui Domicílio Judicial Eletrônico PJ
+            const docParte = _extrairDocParte(parte);
+            if (docParte.length === 11) {
+                semDom++;
+                continue;
+            }
             const idPessoa = parte.idPessoa || '';
-            const hab = await _checarDomicilioParteApi(idParte, idPessoa);
+            const idParte = parte.id || parte.idParte || parte.idParticipante || '';
+            const hab = await _checarDomicilioParteApi(idPessoa, idParte);
             if (hab) comDom++;
             else semDom++;
         }
@@ -10089,12 +10090,11 @@
             return hit.resultado;
         }
 
-        const [resProc, resPartes, tlRaw, resAud, resAssoc] = await Promise.all([
+        const [resProc, resPartes, tlRaw, resAud] = await Promise.all([
             api.pjeFetch(`/pje-comum-api/api/processos/id/${idProc}`).catch(() => ({ data: {} })),
             api.pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/partes`, { params: { retornaEndereco: 'true' } }).catch(() => ({ data: {} })),
             api.getTimelineCacheada(idProc).catch(() => []),
             api.pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/audiencias`).catch(() => ({ data: [] })),
-            api.pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/processosAssociados`).catch(() => ({ data: [] })),
         ]);
 
         const proc = (resProc && resProc.data && typeof resProc.data === 'object') ? resProc.data : {};
@@ -10230,8 +10230,36 @@
             flags.add('b2_incompetencia');
         }
 
-        // B3_PARTES
+        // B12_ENDERECO (endereço / CEP do reclamante)
         const rec1 = ativos[0] || {};
+        const endRecObj = rec1.endereco || (Array.isArray(rec1.enderecos) ? rec1.enderecos[0] : null) || {};
+        const ufRec = endRecObj.uf
+            || (endRecObj.estado && typeof endRecObj.estado === 'object'
+                ? (endRecObj.estado.sigla || endRecObj.estado.nome || '')
+                : (endRecObj.estado || ''));
+        const endRecPartes = [
+            endRecObj.logradouro,
+            endRecObj.numero,
+            endRecObj.bairro,
+            endRecObj.municipio || endRecObj.cidade,
+            ufRec,
+        ].map(v => String(v || '').trim()).filter(Boolean);
+        if (cepAutor) {
+            okItens.push(`Endereço do reclamante: ${endRecPartes.length ? `${endRecPartes.join(', ')} - ` : ''}CEP ${cepAutor.cep} (${cepAutor.foro})`);
+        } else if (endRecPartes.length) {
+            okItens.push(`Endereço do reclamante: ${endRecPartes.join(', ')}`);
+        } else {
+            okItens.push('Endereço do reclamante: não identificado na capa');
+        }
+
+        // B3_PARTES
+        const rec1Nome = String(rec1.nome || '').trim();
+        const rec1Doc = _extrairDocParte(rec1);
+        if (rec1Nome) {
+            okItens.push(`Partes: reclamante: ${rec1Nome}${rec1Doc ? ` | CPF/Doc: ${rec1Doc}` : ''}`);
+        } else {
+            okItens.push('Partes: reclamante não identificado na capa');
+        }
         const idadeAutor = _idadeAnos(rec1.dataNascimento || rec1.nascimento);
         const menorNoTexto = /\b(menor de idade|menor impubere|menor pubere|assistido por sua mae|representado por sua mae|estatuto da crianca)\b/.test(textoNorm);
         if ((idadeAutor !== null && idadeAutor < 18) || menorNoTexto) {
@@ -10242,6 +10270,8 @@
         if (pjdps.length) {
             alertas.push(`Partes: PJDP no polo passivo (${pjdps.map(p => p.nome).join(', ')})`);
             flags.add('pjdp');
+        } else {
+            okItens.push('Partes: sem PJDP ou menor de idade no polo');
         }
 
         // B4_SEGREDO
@@ -10250,6 +10280,28 @@
         if (segredoCapa || segredoTexto) {
             alertas.push(`Segredo de justiça: ${segredoCapa ? 'ativo na capa' : 'requerido na inicial'}`);
             flags.add('segredo');
+        } else {
+            okItens.push('Segredo de justiça: não requerido / inativo');
+        }
+
+        // B5_RECLAMADAS
+        if (passivos.length) {
+            const listaRec = passivos.map(p => {
+                const nm = String(p.nome || '').trim() || '(sem nome)';
+                const dc = _extrairDocParte(p);
+                return dc ? `${nm} (${dc})` : nm;
+            }).join('; ');
+            okItens.push(`Reclamadas: ${passivos.length} no polo passivo: ${listaRec}`);
+        } else {
+            alertas.push('Reclamadas: nenhuma reclamada identificada no polo passivo');
+        }
+
+        // B11_RESPONSABILIDADE (posicionada como no service.py)
+        if (/\b(responsabilidade subsidiaria|responsabilidade solidaria|grupo economico|tomadora de servicos)\b/.test(textoNorm)) {
+            okItens.push('Responsabilidade subsidiária / solidária: mencionada na inicial');
+            flags.add('responsabilidade');
+        } else {
+            okItens.push('Responsabilidade subsidiária / solidária: não mencionada');
         }
 
         // B6_TUTELA (paridade com bianca/triagem/regras.py: busca apenas na seção de pedidos e no cabeçalho)
@@ -10265,6 +10317,8 @@
         if (reTutela.test(secPedidosTut) || reTutela.test(cabecalhoTut)) {
             alertas.push('Tutela provisória: pedido de tutela provisória / liminar detectado; encaminhar para despacho');
             flags.add('b6_tutela');
+        } else {
+            okItens.push('Tutela provisória: não requerida');
         }
 
         // B7_DIGITAL
@@ -10304,25 +10358,26 @@
         if (pfPassivo.length) {
             okItens.push(`Pessoa física no polo passivo: ${pfPassivo.map(p => p.nome).join(', ')}`);
             flags.add('pessoa_fisica');
+        } else {
+            okItens.push('Pessoa física no polo passivo: nenhuma pessoa física no polo passivo');
         }
 
         // B10_LITISPENDENCIA
-        const assocArr = Array.isArray(resAssoc && resAssoc.data) ? resAssoc.data : [];
+        const assocArr = Array.isArray(proc.processosAssociados) ? proc.processosAssociados
+            : (Array.isArray(proc.associados) ? proc.associados : []);
         if (assocArr.length || /\b(prevencao|distribuicao por dependencia|conexao|continencia)\b/.test(textoNorm)) {
             alertas.push(`Litispendência / prevenção: ${assocArr.length ? `${assocArr.length} associado(s) no sistema` : 'menção na inicial'}`);
             flags.add('litispendencia');
-        }
-
-        // B11_RESPONSABILIDADE
-        if (/\b(responsabilidade subsidiaria|responsabilidade solidaria|grupo economico|tomadora de servicos)\b/.test(textoNorm)) {
-            okItens.push('Responsabilidade subsidiária / solidária mencionada');
-            flags.add('responsabilidade');
+        } else {
+            okItens.push('Litispendência / prevenção: sem processos associados ou menção');
         }
 
         // B12_AUD_VIRTUAL
         if (/\b(audiencia telepresencial|audiencia virtual|videoconferencia|balcao virtual)\b/.test(textoNorm)) {
             alertas.push('Audiência virtual / telepresencial: pedido detectado na inicial');
             flags.add('aud_virtual');
+        } else {
+            okItens.push('Audiência virtual / telepresencial: não requerida');
         }
 
         // B13_RITO / Classe
@@ -10332,22 +10387,29 @@
         const ehHTE = classeSigla.includes('HTE') || classeSigla.includes('HOMOLOGACAO DE TRANSACAO');
         if (ehCP) {
             flags.add('carta_precatoria');
+            okItens.push(`Rito processual: Carta Precatória (${classeSigla || 'CP'})`);
         } else if (ehHTE) {
             flags.add('bucket_d');
+            okItens.push(`Rito processual: Homologação de Transação Extrajudicial (${classeSigla || 'HTE'}) | Valor da causa: R$ ${valorCausa.toFixed(2)}`);
         } else if (classeSigla.includes('ATSUM')) {
             flags.add('rito_sumarissimo');
             if (pjdps.length || (valorCausa > RITO_SUMARISSIMO_MAX)) {
                 alertas.push(`Rito processual: ATSum incompatível (${pjdps.length ? 'PJDP no polo passivo' : `valor R$ ${valorCausa.toFixed(2)} > 40 SM`})`);
                 flags.add('rito_incompativel');
+            } else {
+                okItens.push(`Rito processual: ${classeSigla} (Sumaríssimo) | Valor da causa: R$ ${valorCausa.toFixed(2)} (compatível, <= 40 SM)`);
             }
         } else {
             flags.add('rito_ordinario');
+            okItens.push(`Rito processual: ${classeSigla || 'ATOrd'} (Ordinário) | Valor da causa: R$ ${valorCausa.toFixed(2)}`);
         }
 
         // B14_ART611B
         if (/\b611[\s-]*b\b/.test(textoNorm)) {
             alertas.push('Art. 611-B CLT: menção ao art. 611-B CLT - colocar lembrete no processo');
             flags.add('art611b');
+        } else {
+            okItens.push('Art. 611-B CLT: sem menção');
         }
 
         // Audiência ativa
@@ -10357,6 +10419,7 @@
         const temAud = Boolean(audAtiva || dataAudiencia);
         flags.add(temAud ? 'com_audiencia' : 'sem_audiencia');
         if (juizo100) flags.add('juizo_100_digital');
+        okItens.push(`Audiência: ${temAud ? (String(dataAudiencia).slice(0, 10) || 'designada') : 'não designada'}`);
 
         // Sub-bucket normal (paridade 1:1 com bianca/triagem/acoes.py)
         let bucketNormal = 'bucket_c';
@@ -10380,18 +10443,17 @@
         flags.add(fluxoPrincipal);
 
         const fluxoExplicito = _descreverFluxoExplicito(fluxoPrincipal, { juizo100, temAud });
+        okItens.push(`Fluxo: ${fluxoExplicito} (${fluxoPrincipal})`);
 
         const relatorioLinhas = [
             '[COMPETENCIA]',
             competenciaLinha,
             '',
             '[Alertas]',
-            ...(alertas.length ? alertas.map(a => `- ${a}`) : ['- Nenhum alerta impeditivo']),
+            ...(alertas.length ? alertas.map(a => `- ${a}`) : ['- nenhum alerta identificado']),
             '',
-            '[Resumo]',
-            `- Fluxo: ${fluxoExplicito} (${fluxoPrincipal})`,
-            `- Classe: ${classeSigla || '-'} | Valor da causa: R$ ${valorCausa.toFixed(2)} | 100% digital: ${juizo100 ? 'sim' : 'não'} | Audiência: ${temAud ? (String(dataAudiencia).slice(0, 10) || 'designada') : 'não designada'}`,
-            ...okItens.map(o => `- ${o}`),
+            '[ITENS OK]',
+            ...(okItens.length ? okItens.map(o => `- ${o}`) : ['- nenhum item concluído com OK/INFO']),
         ];
 
         const resultado = {

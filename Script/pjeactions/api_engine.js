@@ -2156,6 +2156,114 @@
             await atualizarDomParcial(['tarefa', 'timeline'], idProc);
             return { ok: true, acao: 'Encerrar Sobrestamento', aviso: 'Sobrestamento encerrado → Análise (500)' };
         }
+        if (n.includes('limpar gigs silas')) {
+            const hojeLocal = new Date();
+            const hojeIso = `${hojeLocal.getFullYear()}-${String(hojeLocal.getMonth() + 1).padStart(2, '0')}-${String(hojeLocal.getDate()).padStart(2, '0')}`;
+
+            const [respRes, atvsRes, comsRes, etsRes] = await Promise.all([
+                pjeFetch(`/pje-comum-api/api/processos/usuariosresponsaveis/processo/${idProc}`).catch(() => ({ data: null })),
+                pjeFetch(`/pje-gigs-api/api/atividade/processo/${idProc}`).catch(() => ({ data: [] })),
+                pjeFetch(`/pje-gigs-api/api/comentario/processo/${idProc}`).catch(() => ({ data: [] })),
+                pjeFetch(`/pje-etiquetas-api/api/processos/${idProc}/etiquetas`).catch(() => ({ data: [] })),
+            ]);
+
+            // 1) Limpar responsável do processo (se houver)
+            let respLimpo = false;
+            const respAtual = respRes && respRes.data;
+            const respLista = Array.isArray(respAtual)
+                ? respAtual.filter(Boolean)
+                : (respAtual && typeof respAtual === 'object' && (respAtual.id || respAtual.idUsuario || respAtual.usuario) ? [respAtual] : []);
+            const limparRespProm = (async () => {
+                if (!respLista.length) return;
+                const idsResp = respLista.map(r => r.id).filter(Boolean);
+                const payloads = [
+                    respLista,
+                    idsResp.length ? idsResp : null,
+                    { idProcesso: Number(idProc) },
+                    [Number(idProc)],
+                ].filter(Boolean);
+                for (const body of payloads) {
+                    try {
+                        await pjeFetch('/pje-comum-api/api/processos/usuariosresponsaveis', { method: 'PATCH', body });
+                        respLimpo = true;
+                        break;
+                    } catch (_) {}
+                }
+            })();
+
+            // 2) Atividades GIGS (mesma regra do bookmarklet GIGS_CLEANUP)
+            const atvs = Array.isArray(atvsRes.data) ? atvsRes.data : [];
+            const atvsAlvo = atvs.filter(a => {
+                if (!a || !a.id) return false;
+                const desc = String(a.descricao || a.observacao || '').trim();
+                if (!desc) return false;
+                const dl = desc.toLowerCase();
+                const isXs1 = dl.includes('xs1');
+                const dp = String(a.dataPrazo || '').slice(0, 10);
+                const isSemPrazo = !dp;
+                const st = _norm(a.statusAtividade || '');
+                const isVencida = !isSemPrazo && (st.includes('vencid') || dp < hojeIso);
+                const isVerde = !isSemPrazo && !isVencida;
+                if (isVerde && !isXs1) return false;
+                const hasXsOrSilas = dl.includes('xs') || dl.includes('silas');
+                const hasDomE = desc.includes('Dom.E');
+                return isXs1 || (isVencida && hasXsOrSilas) || (isSemPrazo && (hasXsOrSilas || hasDomE));
+            });
+
+            // 3) Comentários GIGS (xs, silas, [com, bianca)
+            const coms = Array.isArray(comsRes.data) ? comsRes.data : [];
+            const comsAlvo = coms.filter(c => {
+                if (!c || !c.id) return false;
+                const txt = String(c.descricao || c.observacao || '').trim().toLowerCase();
+                return txt.includes('xs') || txt.includes('silas') || txt.includes('[com') || txt.includes('bianca');
+            });
+
+            // 4) Chips Domicílio Eletrônico
+            const ets = Array.isArray(etsRes.data) ? etsRes.data : [];
+            const etsAlvo = ets.filter(e => {
+                const nm = _norm((e && (e.nome || e.nomeEtiqueta || (e.etiqueta && e.etiqueta.nome))) || '');
+                return nm.includes('domicil') && nm.includes('eletr');
+            });
+
+            let removedAtiv = 0, removedComent = 0, removedChips = 0;
+            await Promise.all([
+                limparRespProm,
+                ...atvsAlvo.map(a =>
+                    pjeFetch(`/pje-gigs-api/api/atividade/${a.id}`, { method: 'DELETE' })
+                        .then(() => { removedAtiv++; })
+                        .catch(() => {})
+                ),
+                ...comsAlvo.map(c =>
+                    pjeFetch(`/pje-gigs-api/api/comentario/${c.id}`, { method: 'DELETE' })
+                        .then(() => { removedComent++; })
+                        .catch(() => {})
+                ),
+                ...etsAlvo.map(e => {
+                    const idEt = e.id || e.idEtiqueta || (e.etiqueta && e.etiqueta.id);
+                    if (!idEt) return Promise.resolve();
+                    return pjeFetch(`/pje-etiquetas-api/api/processos/${idProc}/etiquetas/${idEt}`, { method: 'DELETE' })
+                        .then(() => { removedChips++; })
+                        .catch(() => {});
+                }),
+            ]);
+
+            await atualizarDomParcial(['gigsAtividades', 'gigsComentarios', 'cabecalho'], idProc);
+            const partesAviso = [
+                `GIGS: ${removedAtiv}`,
+                `Coment: ${removedComent}`,
+                `Chips DOM: ${removedChips}`,
+            ];
+            if (respLista.length) partesAviso.unshift(`Resp: ${respLimpo ? 'limpo' : 'falhou'}`);
+            return {
+                ok: true,
+                acao: 'Limpar Gigs Silas',
+                respLimpo,
+                removedAtiv,
+                removedComent,
+                removedChips,
+                aviso: partesAviso.join(' · '),
+            };
+        }
         if (n.includes('limpar gigs vencidos') || n.includes('excluir gigs vencidos')) {
             const atvs = (await pjeFetch(`/pje-gigs-api/api/atividade/processo/${idProc}`)).data || [];
             const hojeIso = new Date().toISOString().slice(0, 10);

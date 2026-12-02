@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PJe Actions API
 // @namespace    http://tampermonkey.net/
-// @version      1.3.20
+// @version      1.3.21
 // @description  Ações automatizadas do PJe via API REST + integração sob demanda de PJeTools, HCalc e PJe Probe
 // @author       Silas
 // @updateURL    https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/pjeactions.user.js
@@ -39,7 +39,7 @@
 // @require      https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.16.105/pdf.min.js
 // @require      https://unpkg.com/pdf-lib@1.17.1/dist/pdf-lib.min.js
 // @require      https://unpkg.com/tesseract.js@5.1.1/dist/tesseract.min.js
-// @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/b3e5c16064f1/Script/pjeactions/modulos_bundle.js?v=1.3.20
+// @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/44d4ffe6602e/Script/pjeactions/modulos_bundle.js?v=1.3.21
 // @run-at       document-idle
 // ==/UserScript==
 
@@ -69,7 +69,7 @@
     if (document.documentElement.getAttribute('data-pjeactions-boot')) return;
     document.documentElement.setAttribute('data-pjeactions-boot', '1');
 
-    console.log('[PJeActions] v1.3.18 iniciado (bundle único: PJeTools v2.6.108, HCalc v3.1.94, Robô PJe + Petição, Probe v2.3)');
+    console.log('[PJeActions] v1.3.21 iniciado (bundle único: PJeTools v2.6.108, HCalc v3.1.94, Robô PJe + Petição + F1, Probe v2.3)');
 
     // ── AUD (pode rodar em iframe) ──
     if (isAud) {

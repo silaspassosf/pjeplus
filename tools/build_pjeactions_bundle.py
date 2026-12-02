@@ -19,6 +19,7 @@ SOURCES: list[str] = [
     "Script/pjeactions/config_default.js",
     "Script/pjeactions/api_engine.js",
     "Script/pjeactions/ui_dock.js",
+    "Script/pjeactions/pesquisa_f1.js",
     "Script/pjeactions/robo_peticao_regras.js",
     "Script/pjeactions/robo_pje.js",
     "Script/pjeactions/triagem_rotina.js",

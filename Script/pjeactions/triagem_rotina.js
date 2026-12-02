@@ -1227,7 +1227,7 @@
         const hdr = document.createElement('div');
         hdr.style.cssText = 'padding:12px 16px;background:#0f172a;color:#fff;display:flex;align-items:center;justify-content:space-between;gap:8px;';
         const tit = document.createElement('div');
-        tit.innerHTML = '🧭 Rotina Triagem — Fluxos e Ações Configuráveis <span style="font-weight:500;font-size:11px;color:#94a3b8;margin-left:6px;">(só ativa em Triagem Inicial)</span>';
+        tit.innerHTML = '🧭 Rotina Triagem — Fluxos e Ações Configuráveis';
         tit.style.cssText = 'font:700 13.5px system-ui;';
         const btnX = document.createElement('button');
         btnX.type = 'button';

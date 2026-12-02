@@ -2057,29 +2057,6 @@
                 btnToggle.onclick = async () => {
                     if (window.PjeRobo && typeof window.PjeRobo.setRotinaAtiva === 'function') {
                         const novoEstado = !ativo;
-                        if (idRot === 'triagem' && novoEstado) {
-                            const idProcAtual = window.PjeActionsApi && typeof window.PjeActionsApi.getIdProcesso === 'function'
-                                ? window.PjeActionsApi.getIdProcesso()
-                                : null;
-                            if (!idProcAtual) {
-                                mostrarToast('⚠️ Triagem só pode ser ativada em um processo aberto na tarefa "Triagem Inicial".', '#b45309', 4200);
-                                return;
-                            }
-                            btnToggle.disabled = true;
-                            try {
-                                const tInfo = await window.PjeRobo.lerTarefaProcesso(idProcAtual);
-                                const normT = String((tInfo && tInfo.nomeTarefa) || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
-                                if (!normT.includes('triagem inicial')) {
-                                    mostrarToast(`⚠️ Triagem só pode ser ativada na tarefa "Triagem Inicial" (atual: "${(tInfo && tInfo.nomeTarefa) || 'não identificada'}").`, '#b45309', 4500);
-                                    return;
-                                }
-                            } catch (_) {
-                                mostrarToast('⚠️ Não foi possível verificar a tarefa do processo para ativar Triagem.', '#b45309', 4000);
-                                return;
-                            } finally {
-                                btnToggle.disabled = false;
-                            }
-                        }
                         window.PjeRobo.setRotinaAtiva(idRot, novoEstado);
                         if (novoEstado && typeof window.PjeRobo.resetarExecucaoAuto === 'function') {
                             window.PjeRobo.resetarExecucaoAuto();
@@ -2247,7 +2224,7 @@
                 'triagem',
                 '🧭',
                 'Triagem',
-                `${fluxosTriAtivos}/${fluxosTriCfg.length || 11} fluxos ativos — só ativa em Triagem Inicial`,
+                `${fluxosTriAtivos}/${fluxosTriCfg.length || 11} fluxos ativos`,
                 async () => {
                     if (window.PjeRobo && typeof window.PjeRobo.executarRotinaTriagem === 'function') {
                         await window.PjeRobo.executarRotinaTriagem(null, { manual: true });

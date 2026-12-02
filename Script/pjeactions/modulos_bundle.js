@@ -5350,29 +5350,6 @@
                 btnToggle.onclick = async () => {
                     if (window.PjeRobo && typeof window.PjeRobo.setRotinaAtiva === 'function') {
                         const novoEstado = !ativo;
-                        if (idRot === 'triagem' && novoEstado) {
-                            const idProcAtual = window.PjeActionsApi && typeof window.PjeActionsApi.getIdProcesso === 'function'
-                                ? window.PjeActionsApi.getIdProcesso()
-                                : null;
-                            if (!idProcAtual) {
-                                mostrarToast('⚠️ Triagem só pode ser ativada em um processo aberto na tarefa "Triagem Inicial".', '#b45309', 4200);
-                                return;
-                            }
-                            btnToggle.disabled = true;
-                            try {
-                                const tInfo = await window.PjeRobo.lerTarefaProcesso(idProcAtual);
-                                const normT = String((tInfo && tInfo.nomeTarefa) || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
-                                if (!normT.includes('triagem inicial')) {
-                                    mostrarToast(`⚠️ Triagem só pode ser ativada na tarefa "Triagem Inicial" (atual: "${(tInfo && tInfo.nomeTarefa) || 'não identificada'}").`, '#b45309', 4500);
-                                    return;
-                                }
-                            } catch (_) {
-                                mostrarToast('⚠️ Não foi possível verificar a tarefa do processo para ativar Triagem.', '#b45309', 4000);
-                                return;
-                            } finally {
-                                btnToggle.disabled = false;
-                            }
-                        }
                         window.PjeRobo.setRotinaAtiva(idRot, novoEstado);
                         if (novoEstado && typeof window.PjeRobo.resetarExecucaoAuto === 'function') {
                             window.PjeRobo.resetarExecucaoAuto();
@@ -5540,7 +5517,7 @@
                 'triagem',
                 '🧭',
                 'Triagem',
-                `${fluxosTriAtivos}/${fluxosTriCfg.length || 11} fluxos ativos — só ativa em Triagem Inicial`,
+                `${fluxosTriAtivos}/${fluxosTriCfg.length || 11} fluxos ativos`,
                 async () => {
                     if (window.PjeRobo && typeof window.PjeRobo.executarRotinaTriagem === 'function') {
                         await window.PjeRobo.executarRotinaTriagem(null, { manual: true });
@@ -8488,15 +8465,8 @@
             ? window.PjeActionsApi.getIdProcesso()
             : null);
         if (!idProc) {
-            if (manual) _toast('⚠️ Abra um processo (/detalhe) na tarefa "Triagem Inicial" para executar Triagem.', '#b45309', 3500);
+            if (manual) _toast('⚠️ Abra um processo (/detalhe) para executar Triagem.', '#b45309', 3500);
             return { ok: false, erro: 'Processo não detectado em /detalhe' };
-        }
-        const tarefaInfo = await lerTarefaProcesso(idProc).catch(() => ({ nomeTarefa: '' }));
-        if (!_norm(tarefaInfo.nomeTarefa).includes('triagem inicial')) {
-            const msg = `🧭 [Triagem] Ignorado: tarefa atual é "${tarefaInfo.nomeTarefa || 'não identificada'}" (exige "Triagem Inicial").`;
-            console.log('[RoboPJe]', msg);
-            if (manual) _toast(msg, '#b45309', 4200);
-            return { ok: true, executada: false, motivo: 'tarefa_nao_triagem_inicial', tarefa: tarefaInfo.nomeTarefa };
         }
         if (manual) _toast('⏳ [Triagem] Analisando Petição Inicial e executando fluxo...', '#1d4ed8', 2800);
 
@@ -10753,7 +10723,7 @@
         const hdr = document.createElement('div');
         hdr.style.cssText = 'padding:12px 16px;background:#0f172a;color:#fff;display:flex;align-items:center;justify-content:space-between;gap:8px;';
         const tit = document.createElement('div');
-        tit.innerHTML = '🧭 Rotina Triagem — Fluxos e Ações Configuráveis <span style="font-weight:500;font-size:11px;color:#94a3b8;margin-left:6px;">(só ativa em Triagem Inicial)</span>';
+        tit.innerHTML = '🧭 Rotina Triagem — Fluxos e Ações Configuráveis';
         tit.style.cssText = 'font:700 13.5px system-ui;';
         const btnX = document.createElement('button');
         btnX.type = 'button';

@@ -2035,7 +2035,24 @@
                     mostrarToast('⚠️ Motor Robô PJe não carregado.', '#b45309', 3500);
                 }
             };
-            const secRobo = mkSecao('🤖 Robô PJe', btnCriarRegra);
+            const wrapBtnsRobo = document.createElement('div');
+            wrapBtnsRobo.style.cssText = 'display:flex;gap:5px;align-items:center;';
+            const btnPresetTriagem = document.createElement('button');
+            btnPresetTriagem.type = 'button';
+            btnPresetTriagem.textContent = '📥 Triagem';
+            btnPresetTriagem.title = 'Carregar regras pós-triagem (Bianca) como regras separadas';
+            btnPresetTriagem.style.cssText = 'padding:4px 8px;border:1px solid #cbd5e1;border-radius:6px;background:#fff;' +
+                'color:#0f172a;font:700 11px system-ui;cursor:pointer;';
+            btnPresetTriagem.onclick = () => {
+                if (window.PjeTriagem && typeof window.PjeTriagem.instalarRegrasPreset === 'function') {
+                    window.PjeTriagem.instalarRegrasPreset();
+                    render();
+                } else {
+                    mostrarToast('⚠️ Módulo Triagem não carregado.', '#b45309', 3500);
+                }
+            };
+            wrapBtnsRobo.append(btnPresetTriagem, btnCriarRegra);
+            const secRobo = mkSecao('🤖 Robô PJe', wrapBtnsRobo);
             secRobo.grid.style.cssText = 'display:flex;flex-direction:column;gap:5px;width:100%;';
 
             const regrasRobo = (window.PjeRobo && typeof window.PjeRobo.carregarRegras === 'function')
@@ -2072,7 +2089,9 @@
                     const sub = document.createElement('div');
                     const et2Txt = lblEt2[reg.etapa2 && reg.etapa2.tipo] || 'Leitura';
                     const acsTxt = (reg.acoes && reg.acoes.length) ? ` → ${reg.acoes.length} ação(ões)` : '';
-                    sub.textContent = `Ao abrir → ${et2Txt}${acsTxt}`;
+                    sub.textContent = (window.PjeRobo && typeof window.PjeRobo.descreverRegra === 'function')
+                        ? window.PjeRobo.descreverRegra(reg)
+                        : `Ao abrir → ${et2Txt}${acsTxt}`;
                     sub.style.cssText = 'font:10.5px system-ui;color:#64748b;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;';
                     info.append(nm, sub);
 

@@ -1129,12 +1129,15 @@
         const modNorm = _norm(cfg.modelo || '');
         const descNorm = _norm(cfg.descricao || '');
 
+        const modoDestInit = _norm(cmd.destinatarios || '');
         const polosAlvo = [];
         if (_sim(cmd.ativo)) polosAlvo.push('A');
         if (_sim(cmd.passivo)) polosAlvo.push('P');
         if (_sim(cmd.terceiros)) polosAlvo.push('T');
         if (!polosAlvo.length) {
-            if (nmNorm === 'exeq' || modNorm === 'xsexeq' || descNorm.includes('exequente')) {
+            if (modoDestInit === 'escolher') {
+                polosAlvo.push('A', 'P', 'T');
+            } else if (nmNorm === 'exeq' || modNorm === 'xsexeq' || descNorm.includes('exequente')) {
                 polosAlvo.push('A');
             } else {
                 polosAlvo.push('P');
@@ -1218,16 +1221,32 @@
         const tituloDoc = (cfg.descricao || tipoDocObj.nomeTipoProcessoDocumento || cfg.subtipo || 'Expediente').trim();
         const prazoCfg = Number(cfg.prazo !== undefined && cfg.prazo !== '' ? cfg.prazo : 5);
 
-        // Resolução inteligente de destinatários (modos portados do Python + modo padrão por polo)
+        // Resolução inteligente de destinatários (modos portados do Python + modo padrão por polo + ESCOLHER interativo)
         const modoDest = _norm(cmd.destinatarios || '');
         const proxCustom = (cmd.proximidade || '').trim();
-        let alvos = destLista;
+        let alvosComQtd = destLista.map(d => ({ dest: d, qtd: 1 }));
         let avisoModoDest = '';
 
-        if (modoDest === 'ultimas_cartas' || modoDest === 'ultimas cartas') {
+        if (modoDest === 'escolher') {
+            if (typeof window.PjeActionsUiEscolherDestinatarios !== 'function') {
+                throw new Error('Modal de escolha de destinatários indisponível (atualize ui_dock.js).');
+            }
+            const selecionados = await window.PjeActionsUiEscolherDestinatarios(destLista, cfg.nm_botao || tituloDoc);
+            if (!selecionados || !selecionados.length) {
+                const errCanc = new Error('Cancelado pelo usuário');
+                errCanc.cancelado = true;
+                throw errCanc;
+            }
+            alvosComQtd = selecionados.map(s => ({
+                dest: s.dest,
+                qtd: Math.max(1, Math.min(10, Number(s.qtd) || 1)),
+            }));
+            const totalInt = alvosComQtd.reduce((acc, s) => acc + s.qtd, 0);
+            avisoModoDest = `${alvosComQtd.length} parte(s), ${totalInt} intimação(ões)`;
+        } else if (modoDest === 'ultimas_cartas' || modoDest === 'ultimas cartas') {
             const rUc = await _resolverDestinatariosUltimasCartas(idProc, destLista);
             if (rUc.ok && rUc.destinatarios.length) {
-                alvos = rUc.destinatarios;
+                alvosComQtd = rUc.destinatarios.map(d => ({ dest: d, qtd: 1 }));
             } else {
                 avisoModoDest = rUc.aviso || 'Últimas cartas (em breve) — usando destinatários do polo.';
             }
@@ -1245,7 +1264,7 @@
 
             const rDoc = await resolverDestinatariosPorDocumento(idProc, tipoDocBusca, destLista, regexProx);
             if (rDoc.ok && rDoc.destinatarios.length) {
-                alvos = rDoc.destinatarios;
+                alvosComQtd = rDoc.destinatarios.map(d => ({ dest: d, qtd: 1 }));
                 avisoModoDest = `extraído(s) de ${rDoc.tipoDoc} #${rDoc.idDoc}`;
             } else {
                 throw new Error(
@@ -1255,14 +1274,17 @@
                 );
             }
         } else if (_sim(cmd.primeiro) || modoDest === 'primeiro') {
-            alvos = [destLista[0]];
+            alvosComQtd = [{ dest: destLista[0], qtd: 1 }];
         }
 
         const expedientes = [];
         const nomesDest = [];
         const puladosSemEnd = [];
+        const minutasUsadasIdx = new Set();
 
-        for (const dest of alvos) {
+        for (const alvoItem of alvosComQtd) {
+            const dest = alvoItem.dest;
+            const qtdInt = Math.max(1, Number(alvoItem.qtd) || 1);
             const poloDest = dest._poloOrigem || polosAlvo[0] || 'P';
             const idTipoDest = (dest.tipoDestinatario && dest.tipoDestinatario.id) || (poloDest === 'P' ? 2 : 1);
             const idPessoa = dest.idPessoa || 0;
@@ -1299,119 +1321,129 @@
                 continue;
             }
 
-            const existente = minutasExistentes.find(m => {
-                const eppEx = m.expedienteParteProcessual || {};
-                const idPesEx = eppEx.pessoaParte && eppEx.pessoaParte.id;
-                return idPesEx === idPessoa && (m.tipoDocumento && m.tipoDocumento.id) === tipoDocObj.id;
-            }) || null;
+            const usarTrt = _sim(cmd.trt) || _norm(cmd.endereco) === 'trt';
+            const endTrtCache = (ehFisico && usarTrt) ? await _resolverEnderecoTrt(idPessoa) : null;
 
-            const docMinBase = (existente && existente.documentoMinuta) || {};
-            const topicosP = ((docMinBase.topicos && docMinBase.topicos.length ? docMinBase.topicos : tmplP.topicos) || []).map(t => Object.assign({}, t));
-            if (!topicosP.length) {
-                topicosP.push({ tipo: 'TEXTO', titulo: 'Conteúdo principal', exibirTitulo: false, somenteLeitura: false, numerado: false, conteudo: '' });
-            }
-            const alvoTp = topicosP.find(t => !t.somenteLeitura) || topicosP[0];
-            alvoTp.conteudo = html || '<p></p>';
-            alvoTp.dataModificacao = new Date().toISOString();
-
-            const semPrazo = codPrazoBase === 'S' || (materiaObj.tipoPrazo === 'SEM_PRAZO' && Boolean(materiaObj.bloqueiaPrazo)) || prazoCfg <= 0;
-            const codigoTipoPrazo = semPrazo ? 'S' : codPrazoBase;
-            const multAuto = Number(dest.prazoExpedienteAutomatico || 1);
-            const prazoLegal = semPrazo ? 0 : prazoCfg * (multAuto > 0 ? multAuto : 1);
-
-            const resumo = dest.parteProcessualResumo || {};
-            const epp = {
-                codigoTipoPrazo,
-                fechado: false,
-                nomeParte: dest.nome || '',
-                prazoLegal,
-                prazoExpedienteAutomatico: multAuto,
-                pessoaParte: Object.assign({ id: idPessoa }, dest.documento ? { documentoIdentificacaoPrincipal: dest.documento } : {}),
-                idDestinatarioExpedienteDomicilioEletronico: codMeio === 'G' ? Number(dest.idDestinatarioExpedienteDomicilioEletronico || 0) : -1,
-                idDestinatarioExpedienteCorreiosEcarta: codMeio === 'C' ? -1 : 0,
-            };
-            if (codMeio === 'G' && meioObj.idConfiguracaoExpedicaoSistemaExterno !== undefined) {
-                epp.idConfiguracaoExpedicaoSistemaExterno = meioObj.idConfiguracaoExpedicaoSistemaExterno;
-            }
-            const idParteProc = resumo.idProcessoParte || dest.idParteProcesso || dest.id;
-            if (idParteProc !== undefined && idParteProc !== null) epp.idParteProcessual = idParteProc;
-            if (ehFisico) {
-                if (_sim(cmd.trt) || _norm(cmd.endereco) === 'trt') {
-                    const endTrt = await _resolverEnderecoTrt(idPessoa);
-                    if (endTrt) epp.endereco = endTrt;
-                    else if (dest.endereco) epp.endereco = dest.endereco;
-                } else if (dest.endereco) {
-                    epp.endereco = dest.endereco;
+            for (let rep = 0; rep < qtdInt; rep++) {
+                let existente = null;
+                for (let idxM = 0; idxM < minutasExistentes.length; idxM++) {
+                    if (minutasUsadasIdx.has(idxM)) continue;
+                    const m = minutasExistentes[idxM];
+                    const eppEx = m.expedienteParteProcessual || {};
+                    const idPesEx = eppEx.pessoaParte && eppEx.pessoaParte.id;
+                    if (idPesEx === idPessoa && (m.tipoDocumento && m.tipoDocumento.id) === tipoDocObj.id) {
+                        existente = m;
+                        minutasUsadasIdx.add(idxM);
+                        break;
+                    }
                 }
-            }
-            if (dest.email) epp.email = dest.email;
-            if (dest.nomeFantasia) epp.nomeFantasia = dest.nomeFantasia;
-            if (dest.procuradoria) epp.procuradoria = dest.procuradoria;
 
-            if (existente && existente.expedienteParteProcessual) {
-                const eppAnt = existente.expedienteParteProcessual;
-                if (eppAnt.idProcessoParteExpediente) epp.idProcessoParteExpediente = eppAnt.idProcessoParteExpediente;
-                if (ehFisico && eppAnt.idProcessoParteExpedienteEndereco) epp.idProcessoParteExpedienteEndereco = eppAnt.idProcessoParteExpedienteEndereco;
-            }
+                const docMinBase = (existente && existente.documentoMinuta) || {};
+                const topicosP = ((docMinBase.topicos && docMinBase.topicos.length ? docMinBase.topicos : tmplP.topicos) || []).map(t => Object.assign({}, t));
+                if (!topicosP.length) {
+                    topicosP.push({ tipo: 'TEXTO', titulo: 'Conteúdo principal', exibirTitulo: false, somenteLeitura: false, numerado: false, conteudo: '' });
+                }
+                const alvoTp = topicosP.find(t => !t.somenteLeitura) || topicosP[0];
+                alvoTp.conteudo = html || '<p></p>';
+                alvoTp.dataModificacao = new Date().toISOString();
 
-            let docPdf = null;
-            let docMinuta = null;
+                const semPrazo = codPrazoBase === 'S' || (materiaObj.tipoPrazo === 'SEM_PRAZO' && Boolean(materiaObj.bloqueiaPrazo)) || prazoCfg <= 0;
+                const codigoTipoPrazo = semPrazo ? 'S' : codPrazoBase;
+                const multAuto = Number(dest.prazoExpedienteAutomatico || 1);
+                const prazoLegal = semPrazo ? 0 : prazoCfg * (multAuto > 0 ? multAuto : 1);
 
-            // NUNCA pré-criar via POST /documentos/minuta/P/metadados + PUT antes de POST /comunicacoesprocessuais:
-            // isso gera documentos órfãos na timeline sem vínculo de expediente e incrementa version causando HTTP 400.
-            // O próprio POST /comunicacoesprocessuais (exatamente como o Angular do PJe faz) cria e vincula
-            // atomicamente tb_processo_documento + tb_processo_expediente, mantendo a minuta salva e 100% deletável via DOM.
-            if (existente && existente.documentoProcessualPDF && existente.documentoProcessualPDF.id) {
-                docPdf = Object.assign({}, existente.documentoProcessualPDF, {
-                    idTipoDocumento: Number(tipoDocObj.id),
-                    idTipo: Number(tipoDocObj.id),
-                    codigoTipoDocumento: tipoDocObj.codigoDocumento,
-                    tipo: tipoDocObj.nomeTipoProcessoDocumento,
-                    titulo: tituloDoc,
-                    sigiloso: sigiloOn,
-                });
-                docMinuta = Object.assign({}, docMinBase, { topicos: topicosP });
-            } else {
-                docPdf = {
-                    idProcesso: Number(idProc),
-                    tipoArquivo: 'HTML',
-                    sigiloso: sigiloOn,
-                    anexos: [],
-                    responder: true,
-                    numComentariosNaoLidos: 0,
-                    estruturaDocumento: estP,
-                    idTipoDocumento: Number(tipoDocObj.id),
-                    idTipo: Number(tipoDocObj.id),
-                    codigoTipoDocumento: tipoDocObj.codigoDocumento,
-                    tipo: tipoDocObj.nomeTipoProcessoDocumento,
-                    titulo: tituloDoc,
+                const resumo = dest.parteProcessualResumo || {};
+                const epp = {
+                    codigoTipoPrazo,
+                    fechado: false,
+                    nomeParte: dest.nome || '',
+                    prazoLegal,
+                    prazoExpedienteAutomatico: multAuto,
+                    pessoaParte: Object.assign({ id: idPessoa }, dest.documento ? { documentoIdentificacaoPrincipal: dest.documento } : {}),
+                    idDestinatarioExpedienteDomicilioEletronico: codMeio === 'G' ? Number(dest.idDestinatarioExpedienteDomicilioEletronico || 0) : -1,
+                    idDestinatarioExpedienteCorreiosEcarta: codMeio === 'C' ? -1 : 0,
                 };
-                docMinuta = Object.assign({}, docMinBase, { topicos: topicosP });
-            }
-            if (tmplP.conteudoCabecalho && !docMinuta.conteudoCabecalho) {
-                docMinuta.conteudoCabecalho = tmplP.conteudoCabecalho;
-            }
+                if (codMeio === 'G' && meioObj.idConfiguracaoExpedicaoSistemaExterno !== undefined) {
+                    epp.idConfiguracaoExpedicaoSistemaExterno = meioObj.idConfiguracaoExpedicaoSistemaExterno;
+                }
+                const idParteProc = resumo.idProcessoParte || dest.idParteProcesso || dest.id;
+                if (idParteProc !== undefined && idParteProc !== null) epp.idParteProcessual = idParteProc;
+                if (ehFisico) {
+                    if (usarTrt && endTrtCache) {
+                        epp.endereco = endTrtCache;
+                    } else if (dest.endereco) {
+                        epp.endereco = dest.endereco;
+                    }
+                }
+                if (dest.email) epp.email = dest.email;
+                if (dest.nomeFantasia) epp.nomeFantasia = dest.nomeFantasia;
+                if (dest.procuradoria) epp.procuradoria = dest.procuradoria;
 
-            const exp = {
-                processo: { id: Number(idProc) },
-                enviadoParaCentralPje2: false,
-                tipoDocumento: tipoDocObj,
-                temporario: true,
-                origemExpediente: 'PEC_MENU',
-                expedienteMateria: materiaObj,
-                urgencia: false,
-                papelAssinatura: { identificador: papelNome },
-                impresso: false,
-                expedienteParteProcessual: epp,
-                documentoProcessualPDF: docPdf,
-                documentoMinuta: docMinuta,
-                anexosPdf: (existente && existente.anexosPdf) || [],
-            };
-            if (existente && existente.id !== undefined && existente.id !== null) exp.id = existente.id;
-            if (usuarioAssinatura) exp.usuarioAssinatura = usuarioAssinatura;
+                if (existente && existente.expedienteParteProcessual) {
+                    const eppAnt = existente.expedienteParteProcessual;
+                    if (eppAnt.idProcessoParteExpediente) epp.idProcessoParteExpediente = eppAnt.idProcessoParteExpediente;
+                    if (ehFisico && eppAnt.idProcessoParteExpedienteEndereco) epp.idProcessoParteExpedienteEndereco = eppAnt.idProcessoParteExpedienteEndereco;
+                }
 
-            expedientes.push(exp);
-            nomesDest.push(dest.nome || '');
+                let docPdf = null;
+                let docMinuta = null;
+
+                // NUNCA pré-criar via POST /documentos/minuta/P/metadados + PUT antes de POST /comunicacoesprocessuais:
+                // isso gera documentos órfãos na timeline sem vínculo de expediente e incrementa version causando HTTP 400.
+                // O próprio POST /comunicacoesprocessuais (exatamente como o Angular do PJe faz) cria e vincula
+                // atomicamente tb_processo_documento + tb_processo_expediente, mantendo a minuta salva e 100% deletável via DOM.
+                if (existente && existente.documentoProcessualPDF && existente.documentoProcessualPDF.id) {
+                    docPdf = Object.assign({}, existente.documentoProcessualPDF, {
+                        idTipoDocumento: Number(tipoDocObj.id),
+                        idTipo: Number(tipoDocObj.id),
+                        codigoTipoDocumento: tipoDocObj.codigoDocumento,
+                        tipo: tipoDocObj.nomeTipoProcessoDocumento,
+                        titulo: tituloDoc,
+                        sigiloso: sigiloOn,
+                    });
+                    docMinuta = Object.assign({}, docMinBase, { topicos: topicosP });
+                } else {
+                    docPdf = {
+                        idProcesso: Number(idProc),
+                        tipoArquivo: 'HTML',
+                        sigiloso: sigiloOn,
+                        anexos: [],
+                        responder: true,
+                        numComentariosNaoLidos: 0,
+                        estruturaDocumento: estP,
+                        idTipoDocumento: Number(tipoDocObj.id),
+                        idTipo: Number(tipoDocObj.id),
+                        codigoTipoDocumento: tipoDocObj.codigoDocumento,
+                        tipo: tipoDocObj.nomeTipoProcessoDocumento,
+                        titulo: tituloDoc,
+                    };
+                    docMinuta = Object.assign({}, docMinBase, { topicos: topicosP });
+                }
+                if (tmplP.conteudoCabecalho && !docMinuta.conteudoCabecalho) {
+                    docMinuta.conteudoCabecalho = tmplP.conteudoCabecalho;
+                }
+
+                const exp = {
+                    processo: { id: Number(idProc) },
+                    enviadoParaCentralPje2: false,
+                    tipoDocumento: tipoDocObj,
+                    temporario: true,
+                    origemExpediente: 'PEC_MENU',
+                    expedienteMateria: materiaObj,
+                    urgencia: false,
+                    papelAssinatura: { identificador: papelNome },
+                    impresso: false,
+                    expedienteParteProcessual: epp,
+                    documentoProcessualPDF: docPdf,
+                    documentoMinuta: docMinuta,
+                    anexosPdf: (existente && existente.anexosPdf) || [],
+                };
+                if (existente && existente.id !== undefined && existente.id !== null) exp.id = existente.id;
+                if (usuarioAssinatura) exp.usuarioAssinatura = usuarioAssinatura;
+
+                expedientes.push(exp);
+                nomesDest.push(dest.nome || '');
+            }
         }
 
         if (!expedientes.length) {

@@ -599,6 +599,7 @@
                 rowExtrator.style.cssText = 'display:grid;grid-template-columns:1.4fr 1fr;gap:8px;';
                 const selModoDest = _mkSelect(cmdMap.destinatarios || '', [
                     { value: '', label: 'Padrão (todos do(s) polo(s) marcados)' },
+                    { value: 'escolher', label: 'ESCOLHER (lista de partes com checkbox e qtd.)' },
                     { value: 'informado_decisao', label: 'Informado na Decisão (cruza CPF/nome)' },
                     { value: 'informado_despacho', label: 'Informado no Despacho (cruza CPF/nome)' },
                     { value: 'informado_sentenca', label: 'Informado na Sentença (cruza CPF/nome)' },
@@ -1067,6 +1068,10 @@
             renderTudo();
         });
 
+        if (focoInicial && focoInicial.criarNovo) {
+            setTimeout(() => btnNova.click(), 0);
+        }
+
         btnImportFile.addEventListener('click', () => { fileInput.value = ''; fileInput.click(); });
         fileInput.addEventListener('change', () => {
             const file = fileInput.files && fileInput.files[0];
@@ -1183,17 +1188,24 @@
             'overflow:hidden;flex-direction:column;';
 
         const hdr = document.createElement('div');
-        hdr.style.cssText = 'padding:8px 10px;background:#f8fafc;border-bottom:1px solid #e2e8f0;display:flex;align-items:center;gap:6px;';
+        hdr.style.cssText = 'padding:8px 10px;background:#f8fafc;border-bottom:1px solid #e2e8f0;display:flex;align-items:center;gap:5px;';
         const inpBusca = document.createElement('input');
         inpBusca.type = 'search';
-        inpBusca.placeholder = 'Buscar ação (Enter executa a 1ª)...';
-        inpBusca.style.cssText = 'flex:1;padding:5px 8px;border:1px solid #cbd5e1;border-radius:6px;font-size:12px;outline:none;';
+        inpBusca.placeholder = 'Buscar ação...';
+        inpBusca.title = 'Buscar ação (Enter executa a 1ª)';
+        inpBusca.style.cssText = 'flex:1;min-width:95px;max-width:175px;padding:5px 7px;border:1px solid #cbd5e1;border-radius:6px;font-size:12px;outline:none;';
+
+        const btnNovoTop = document.createElement('button');
+        btnNovoTop.type = 'button';
+        btnNovoTop.textContent = '➕ Novo';
+        btnNovoTop.title = 'Criar novo botão na categoria atual';
+        btnNovoTop.style.cssText = 'padding:5px 8px;border:none;border-radius:6px;background:#15803d;color:#fff;font-size:11px;font-weight:700;cursor:pointer;white-space:nowrap;';
 
         const btnTodos = document.createElement('button');
         btnTodos.type = 'button';
         btnTodos.textContent = 'Fase';
         btnTodos.title = 'Alternar entre ações da fase atual e todas as ações (inclusive ocultas)';
-        btnTodos.style.cssText = 'padding:5px 8px;border:1px solid #cbd5e1;border-radius:6px;background:#fff;font-size:11px;font-weight:600;cursor:pointer;';
+        btnTodos.style.cssText = 'padding:5px 7px;border:1px solid #cbd5e1;border-radius:6px;background:#fff;font-size:11px;font-weight:600;cursor:pointer;white-space:nowrap;';
 
         const btnCfg = document.createElement('button');
         btnCfg.type = 'button';
@@ -1203,12 +1215,12 @@
 
         const btnLimpar = document.createElement('button');
         btnLimpar.type = 'button';
-        btnLimpar.textContent = '🧹 Limpar rascunhos';
+        btnLimpar.textContent = '🧹 Limpar';
         btnLimpar.title = 'Apaga os rascunhos deste processo na timeline (órfãos ou vinculados) e os rascunhos locais do ato agrupado';
-        btnLimpar.style.cssText = 'padding:5px 8px;border:1px solid #fecaca;border-radius:6px;background:#fff5f5;color:#b91c1c;' +
+        btnLimpar.style.cssText = 'padding:5px 7px;border:1px solid #fecaca;border-radius:6px;background:#fff5f5;color:#b91c1c;' +
             'font-size:11px;font-weight:600;cursor:pointer;white-space:nowrap;';
 
-        hdr.append(inpBusca, btnTodos, btnLimpar, btnCfg);
+        hdr.append(inpBusca, btnNovoTop, btnTodos, btnLimpar, btnCfg);
 
         const tabsBar = document.createElement('div');
         tabsBar.style.cssText = 'display:flex;border-bottom:1px solid #e2e8f0;background:#f1f5f9;padding:0 6px;gap:2px;overflow-x:auto;';
@@ -1292,6 +1304,16 @@
             }
         });
 
+        btnNovoTop.addEventListener('click', () => {
+            const grpIdx = Math.max(0, fullCfg.grupos.findIndex(g => g.id === grupoAtivoId));
+            abrirModalGerenciador(
+                () => fullCfg,
+                novo => { fullCfg = novo; },
+                novoGrpId => { if (novoGrpId) grupoAtivoId = novoGrpId; render(); },
+                { grpIdx, itemIdx: 0, criarNovo: true }
+            );
+        });
+
         btnCfg.addEventListener('click', () => {
             const grpIdx = Math.max(0, fullCfg.grupos.findIndex(g => g.id === grupoAtivoId));
             abrirModalGerenciador(
@@ -1321,8 +1343,12 @@
                 });
                 mostrarToast('✅ Concluído via API:\n' + logPassos.join('\n'), '#15803d', 5500);
             } catch (err) {
-                console.error('[PjeActions] Erro:', err);
-                mostrarToast('❌ Erro em ' + item.nm_botao + ':\n' + err.message, '#b91c1c', 7000);
+                if (err && err.cancelado) {
+                    mostrarToast('ℹ️ Ação cancelada.', '#475569', 2500);
+                } else {
+                    console.error('[PjeActions] Erro:', err);
+                    mostrarToast('❌ Erro em ' + item.nm_botao + ':\n' + err.message, '#b91c1c', 7000);
+                }
             } finally {
                 executando = false;
             }
@@ -1429,5 +1455,209 @@
         });
     }
 
-    window.PjeActionsUI = { montarDock, mostrarToast };
+    // ═══════════════════════════════════════════════════════════════════════
+    // MODAL ESCOLHER DESTINATÁRIOS (Checkbox + Quantas intimações por parte?)
+    // ═══════════════════════════════════════════════════════════════════════
+    function abrirModalEscolherDestinatarios(destLista, tituloAcao) {
+        return new Promise(resolve => {
+            const ID_ESC = 'pjeactions-escolher-dest-modal';
+            const prev = document.getElementById(ID_ESC);
+            if (prev) prev.remove();
+
+            const overlay = document.createElement('div');
+            overlay.id = ID_ESC;
+            overlay.style.cssText = 'position:fixed;inset:0;z-index:2147483646;background:rgba(15,23,42,.58);' +
+                'display:flex;align-items:center;justify-content:center;font-family:system-ui,-apple-system,sans-serif;padding:16px;';
+
+            const dlg = document.createElement('div');
+            dlg.style.cssText = 'width:640px;max-width:95vw;max-height:82vh;background:#fff;border-radius:12px;' +
+                'box-shadow:0 24px 60px rgba(0,0,0,.42);display:flex;flex-direction:column;overflow:hidden;';
+
+            const hdr = document.createElement('div');
+            hdr.style.cssText = 'padding:11px 14px;background:#0f172a;color:#fff;display:flex;align-items:center;justify-content:space-between;gap:8px;';
+            const tit = document.createElement('div');
+            tit.textContent = `👥 Escolher destinatários — ${tituloAcao || 'Comunicação'}`;
+            tit.style.cssText = 'font:700 13.5px system-ui;';
+            const btnX = document.createElement('button');
+            btnX.type = 'button';
+            btnX.textContent = '✕';
+            btnX.style.cssText = 'background:transparent;border:none;color:#cbd5e1;font-size:16px;cursor:pointer;padding:2px 6px;';
+            hdr.append(tit, btnX);
+
+            const tools = document.createElement('div');
+            tools.style.cssText = 'padding:8px 14px;background:#f8fafc;border-bottom:1px solid #e2e8f0;display:flex;align-items:center;gap:8px;';
+            const inpBuscaParte = document.createElement('input');
+            inpBuscaParte.type = 'search';
+            inpBuscaParte.placeholder = 'Filtrar parte por nome, CPF/CNPJ ou polo...';
+            inpBuscaParte.style.cssText = 'flex:1;padding:5px 8px;border:1px solid #cbd5e1;border-radius:6px;font-size:12px;outline:none;';
+            const lblTodos = document.createElement('label');
+            lblTodos.style.cssText = 'display:inline-flex;align-items:center;gap:5px;font:600 11.5px system-ui;color:#334155;cursor:pointer;white-space:nowrap;';
+            const cbTodos = document.createElement('input');
+            cbTodos.type = 'checkbox';
+            lblTodos.append(cbTodos, 'Todos');
+            tools.append(inpBuscaParte, lblTodos);
+
+            const wrap = document.createElement('div');
+            wrap.style.cssText = 'flex:1;overflow-y:auto;';
+            const tbl = document.createElement('table');
+            tbl.style.cssText = 'width:100%;border-collapse:collapse;font:12px system-ui;color:#0f172a;';
+            const thead = document.createElement('thead');
+            thead.innerHTML =
+                '<tr style="background:#f1f5f9;border-bottom:1px solid #e2e8f0;position:sticky;top:0;z-index:1;">' +
+                '<th style="padding:8px 10px;width:36px;text-align:center;">Sel.</th>' +
+                '<th style="padding:8px 8px;text-align:left;">Parte do processo</th>' +
+                '<th style="padding:8px 12px;width:175px;text-align:center;">Quantas intimações por parte?</th>' +
+                '</tr>';
+            const tbody = document.createElement('tbody');
+            tbl.append(thead, tbody);
+            wrap.appendChild(tbl);
+
+            const BADGE_POLO = {
+                A: { txt: 'Ativo', bg: '#dbeafe', fg: '#1d4ed8' },
+                P: { txt: 'Passivo', bg: '#fee2e2', fg: '#b91c1c' },
+                T: { txt: 'Terceiro', bg: '#fef3c7', fg: '#92400e' },
+            };
+
+            const estado = (destLista || []).map(dest => ({ dest, checked: false, qtd: 1 }));
+            const linhasDom = [];
+
+            const ftr = document.createElement('div');
+            ftr.style.cssText = 'padding:10px 14px;background:#f8fafc;border-top:1px solid #e2e8f0;display:flex;align-items:center;justify-content:space-between;gap:8px;';
+            const resumo = document.createElement('div');
+            resumo.style.cssText = 'font:600 12px system-ui;color:#475569;';
+            const btnsFtr = document.createElement('div');
+            btnsFtr.style.cssText = 'display:flex;gap:8px;';
+            const btnCanc = document.createElement('button');
+            btnCanc.type = 'button';
+            btnCanc.textContent = 'Cancelar';
+            btnCanc.style.cssText = 'padding:7px 14px;border:1px solid #cbd5e1;border-radius:7px;background:#fff;color:#334155;font:600 12px system-ui;cursor:pointer;';
+            const btnConf = document.createElement('button');
+            btnConf.type = 'button';
+            btnConf.textContent = 'Confirmar';
+            btnConf.style.cssText = 'padding:7px 16px;border:none;border-radius:7px;background:#1d4ed8;color:#fff;font:700 12px system-ui;cursor:pointer;';
+            btnsFtr.append(btnCanc, btnConf);
+            ftr.append(resumo, btnsFtr);
+
+            function atualizarResumo() {
+                const sels = estado.filter(e => e.checked);
+                const totalInt = sels.reduce((acc, e) => acc + Math.max(1, Number(e.qtd) || 1), 0);
+                resumo.textContent = sels.length
+                    ? `${sels.length} parte(s) · ${totalInt} intimação(ões)`
+                    : 'Nenhuma parte selecionada';
+                btnConf.disabled = !sels.length;
+                btnConf.style.opacity = sels.length ? '1' : '.5';
+                const visiveis = linhasDom.filter(l => l.tr.style.display !== 'none');
+                cbTodos.checked = visiveis.length > 0 && visiveis.every(l => l.st.checked);
+            }
+
+            estado.forEach(st => {
+                const d = st.dest;
+                const tr = document.createElement('tr');
+                tr.style.cssText = 'border-bottom:1px solid #f1f5f9;';
+
+                const tdCb = document.createElement('td');
+                tdCb.style.cssText = 'padding:8px 10px;text-align:center;';
+                const cb = document.createElement('input');
+                cb.type = 'checkbox';
+                cb.checked = false;
+                cb.style.cssText = 'width:15px;height:15px;cursor:pointer;';
+                tdCb.appendChild(cb);
+
+                const tdNome = document.createElement('td');
+                tdNome.style.cssText = 'padding:8px 8px;cursor:pointer;';
+                const poloKey = d._poloOrigem || 'P';
+                const bp = BADGE_POLO[poloKey] || BADGE_POLO.P;
+                const badge = document.createElement('span');
+                badge.textContent = bp.txt;
+                badge.style.cssText = `display:inline-block;padding:1px 6px;border-radius:999px;font:700 10px system-ui;margin-right:6px;background:${bp.bg};color:${bp.fg};`;
+                const nomeEl = document.createElement('span');
+                nomeEl.textContent = d.nome || '(sem nome)';
+                nomeEl.style.cssText = 'font-weight:600;';
+                tdNome.append(badge, nomeEl);
+                if (d.documento) {
+                    const docEl = document.createElement('div');
+                    docEl.textContent = d.documento;
+                    docEl.style.cssText = 'font:11px system-ui;color:#64748b;margin-top:2px;';
+                    tdNome.appendChild(docEl);
+                }
+
+                const tdQtd = document.createElement('td');
+                tdQtd.style.cssText = 'padding:8px 12px;text-align:center;';
+                const inpQtd = document.createElement('input');
+                inpQtd.type = 'number';
+                inpQtd.min = '1';
+                inpQtd.max = '10';
+                inpQtd.value = '1';
+                inpQtd.style.cssText = 'width:58px;padding:4px 6px;border:1px solid #cbd5e1;border-radius:6px;font:600 12px system-ui;text-align:center;';
+                tdQtd.appendChild(inpQtd);
+
+                const syncRow = () => {
+                    st.checked = cb.checked;
+                    tr.style.background = st.checked ? '#eff6ff' : '';
+                    atualizarResumo();
+                };
+                cb.addEventListener('change', syncRow);
+                tdNome.addEventListener('click', () => { cb.checked = !cb.checked; syncRow(); });
+                inpQtd.addEventListener('input', () => {
+                    const v = Math.max(1, Math.min(10, parseInt(inpQtd.value, 10) || 1));
+                    st.qtd = v;
+                    if (!cb.checked) { cb.checked = true; syncRow(); }
+                    else atualizarResumo();
+                });
+
+                tr.append(tdCb, tdNome, tdQtd);
+                tbody.appendChild(tr);
+                linhasDom.push({ tr, cb, st, textoBusca: _norm(`${d.nome || ''} ${d.documento || ''} ${bp.txt}`) });
+            });
+
+            inpBuscaParte.addEventListener('input', () => {
+                const q = _norm(inpBuscaParte.value);
+                for (const l of linhasDom) {
+                    l.tr.style.display = (!q || l.textoBusca.includes(q)) ? '' : 'none';
+                }
+                atualizarResumo();
+            });
+
+            cbTodos.addEventListener('change', () => {
+                const marcar = cbTodos.checked;
+                for (const l of linhasDom) {
+                    if (l.tr.style.display === 'none') continue;
+                    l.cb.checked = marcar;
+                    l.st.checked = marcar;
+                    l.tr.style.background = marcar ? '#eff6ff' : '';
+                }
+                atualizarResumo();
+            });
+
+            function fechar(resultado) {
+                document.removeEventListener('keydown', onKey);
+                overlay.remove();
+                resolve(resultado);
+            }
+            function onKey(e) {
+                if (e.key === 'Escape') fechar(null);
+            }
+            document.addEventListener('keydown', onKey);
+            btnX.onclick = () => fechar(null);
+            btnCanc.onclick = () => fechar(null);
+            overlay.addEventListener('click', e => { if (e.target === overlay) fechar(null); });
+            btnConf.onclick = () => {
+                const sels = estado.filter(e => e.checked).map(e => ({
+                    dest: e.dest,
+                    qtd: Math.max(1, Math.min(10, Number(e.qtd) || 1)),
+                }));
+                if (!sels.length) return;
+                fechar(sels);
+            };
+
+            atualizarResumo();
+            dlg.append(hdr, tools, wrap, ftr);
+            overlay.append(dlg);
+            document.body.appendChild(overlay);
+            setTimeout(() => inpBuscaParte.focus(), 30);
+        });
+    }
+
+    window.PjeActionsUiEscolherDestinatarios = abrirModalEscolherDestinatarios;
+    window.PjeActionsUI = { montarDock, mostrarToast, abrirModalEscolherDestinatarios };
 })();

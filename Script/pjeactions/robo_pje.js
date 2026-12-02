@@ -722,8 +722,15 @@
             ? window.PjeActionsApi.getIdProcesso()
             : null);
         if (!idProc) {
-            if (manual) _toast('⚠️ Abra um processo (/detalhe) para executar a rotina Triagem.', '#b45309', 3500);
+            if (manual) _toast('⚠️ Abra um processo (/detalhe) na tarefa "Triagem Inicial" para executar Triagem.', '#b45309', 3500);
             return { ok: false, erro: 'Processo não detectado em /detalhe' };
+        }
+        const tarefaInfo = await lerTarefaProcesso(idProc).catch(() => ({ nomeTarefa: '' }));
+        if (!_norm(tarefaInfo.nomeTarefa).includes('triagem inicial')) {
+            const msg = `🧭 [Triagem] Ignorado: tarefa atual é "${tarefaInfo.nomeTarefa || 'não identificada'}" (exige "Triagem Inicial").`;
+            console.log('[RoboPJe]', msg);
+            if (manual) _toast(msg, '#b45309', 4200);
+            return { ok: true, executada: false, motivo: 'tarefa_nao_triagem_inicial', tarefa: tarefaInfo.nomeTarefa };
         }
         if (window.PjeTriagem && typeof window.PjeTriagem.executar === 'function') {
             return window.PjeTriagem.executar(idProc, { manual });

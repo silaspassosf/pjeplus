@@ -2070,9 +2070,32 @@
                 btnToggle.textContent = ativo ? 'ON' : 'OFF';
                 btnToggle.style.cssText = `min-width:40px;padding:3px 7px;border:none;border-radius:999px;font:800 10px system-ui;cursor:pointer;` +
                     `background:${ativo ? '#16a34a' : '#94a3b8'};color:#fff;letter-spacing:.3px;`;
-                btnToggle.onclick = () => {
+                btnToggle.onclick = async () => {
                     if (window.PjeRobo && typeof window.PjeRobo.setRotinaAtiva === 'function') {
                         const novoEstado = !ativo;
+                        if (idRot === 'triagem' && novoEstado) {
+                            const idProcAtual = window.PjeActionsApi && typeof window.PjeActionsApi.getIdProcesso === 'function'
+                                ? window.PjeActionsApi.getIdProcesso()
+                                : null;
+                            if (!idProcAtual) {
+                                mostrarToast('⚠️ Triagem só pode ser ativada em um processo aberto na tarefa "Triagem Inicial".', '#b45309', 4200);
+                                return;
+                            }
+                            btnToggle.disabled = true;
+                            try {
+                                const tInfo = await window.PjeRobo.lerTarefaProcesso(idProcAtual);
+                                const normT = String((tInfo && tInfo.nomeTarefa) || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+                                if (!normT.includes('triagem inicial')) {
+                                    mostrarToast(`⚠️ Triagem só pode ser ativada na tarefa "Triagem Inicial" (atual: "${(tInfo && tInfo.nomeTarefa) || 'não identificada'}").`, '#b45309', 4500);
+                                    return;
+                                }
+                            } catch (_) {
+                                mostrarToast('⚠️ Não foi possível verificar a tarefa do processo para ativar Triagem.', '#b45309', 4000);
+                                return;
+                            } finally {
+                                btnToggle.disabled = false;
+                            }
+                        }
                         window.PjeRobo.setRotinaAtiva(idRot, novoEstado);
                         if (novoEstado && typeof window.PjeRobo.resetarExecucaoAuto === 'function') {
                             window.PjeRobo.resetarExecucaoAuto();

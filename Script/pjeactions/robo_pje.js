@@ -717,6 +717,14 @@
         return { ok: true, executada: true, regra: regraCasada, leitura, acoes: resultadosAcoes };
     }
 
+    function _ehRegraTriagem(reg) {
+        if (!reg) return false;
+        if (/^triagem/i.test(String(reg.nome || '').trim())) return true;
+        if (/triagem/i.test(String(reg.id || ''))) return true;
+        if (reg.etapa2 && /triagem/i.test(String(reg.etapa2.rotinaId || ''))) return true;
+        return false;
+    }
+
     async function executarRotinaTriagem(idProcArg, { manual = false } = {}) {
         const idProc = idProcArg || (window.PjeActionsApi && typeof window.PjeActionsApi.getIdProcesso === 'function'
             ? window.PjeActionsApi.getIdProcesso()
@@ -738,10 +746,9 @@
         if (window.PjeTriagem && typeof window.PjeTriagem.executarNoProcesso === 'function') {
             return window.PjeTriagem.executarNoProcesso(idProc, { manual });
         }
-        // Fallback: executa regras de Triagem já instaladas na lista de regras
-        const regrasTri = carregarRegras().filter(r => r && r.ativa && /triagem/i.test(String(r.nome || '') + ' ' + String(r.id || '')));
+        const regrasTri = carregarRegras().filter(r => r && r.ativa !== false && _ehRegraTriagem(r));
         if (!regrasTri.length) {
-            if (manual) _toast('🧭 [Rotina Triagem] Nenhuma rotina/regra de Triagem instalada.', '#b45309', 3800);
+            if (manual) _toast('🧭 [Rotina Triagem] Nenhuma regra de Triagem ativa.', '#b45309', 3800);
             return { ok: true, executada: false, motivo: 'sem_regras_triagem' };
         }
         const saida = [];
@@ -758,8 +765,8 @@
 
         const rotPetOn = isRotinaAtiva('peticao');
         const rotTriOn = isRotinaAtiva('triagem');
-        const ativas = carregarRegras().filter(r => r && r.ativa);
-        if (!rotPetOn && !rotTriOn && !ativas.length) return [];
+        const ativasExtras = carregarRegras().filter(r => r && r.ativa && !_ehRegraTriagem(r));
+        if (!rotPetOn && !rotTriOn && !ativasExtras.length) return [];
 
         _ultimoProcAuto = chave;
         _executando = true;
@@ -774,7 +781,7 @@
                     saida.push({ id: 'rotina_peticao', nome: 'Rotina Petição', ok: false, erro: String(err) });
                 }
             }
-            if (rotTriOn && window.PjeTriagem && (typeof window.PjeTriagem.executar === 'function' || typeof window.PjeTriagem.executarNoProcesso === 'function')) {
+            if (rotTriOn) {
                 try {
                     const rTri = await executarRotinaTriagem(idProc, { manual: false });
                     saida.push({ id: 'rotina_triagem', nome: 'Rotina Triagem', ...rTri });
@@ -783,7 +790,7 @@
                     saida.push({ id: 'rotina_triagem', nome: 'Rotina Triagem', ok: false, erro: String(err) });
                 }
             }
-            for (const regra of ativas) {
+            for (const regra of ativasExtras) {
                 try {
                     const r = await executarRegra(regra, { manual: false });
                     saida.push({ id: regra.id, nome: regra.nome, ...r });
@@ -1737,6 +1744,7 @@
         lerPartesProcesso,
         lerUltimaPeticao,
         descreverRegra,
+        ehRegraTriagem: _ehRegraTriagem,
         executarRegra,
         executarRotinaPeticao,
         executarRotinaTriagem,

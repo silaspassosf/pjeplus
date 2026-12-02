@@ -5415,11 +5415,89 @@
                 btnConfigPet
             );
 
+            const regrasTodas = (window.PjeRobo && typeof window.PjeRobo.carregarRegras === 'function')
+                ? window.PjeRobo.carregarRegras()
+                : [];
+            const _isRegTri = (reg) => (window.PjeRobo && typeof window.PjeRobo.ehRegraTriagem === 'function')
+                ? window.PjeRobo.ehRegraTriagem(reg)
+                : Boolean(reg && (/^triagem/i.test(String(reg.nome || '')) || /triagem/i.test(String(reg.id || ''))));
+            const regrasTriagem = regrasTodas.filter(_isRegTri);
+            const regrasRobo = regrasTodas.filter(r => !_isRegTri(r));
+            const lblEt2 = Object.fromEntries(((window.PjeRobo && window.PjeRobo.OPCOES_ETAPA2) || []).map(o => [o.value, o.label]));
+
+            const mkRowRegra = (reg) => {
+                const row = document.createElement('div');
+                row.style.cssText = 'display:flex;align-items:center;gap:6px;padding:5px 7px;background:#fff;border:1px solid #e2e8f0;border-radius:6px;';
+                const cb = document.createElement('input');
+                cb.type = 'checkbox';
+                cb.checked = reg.ativa !== false;
+                cb.title = 'Ativar/desativar esta regra';
+                cb.style.cssText = 'cursor:pointer;';
+                cb.onchange = () => {
+                    const todas = window.PjeRobo.carregarRegras();
+                    const alvo = todas.find(x => x.id === reg.id);
+                    if (alvo) {
+                        alvo.ativa = cb.checked;
+                        window.PjeRobo.salvarRegras(todas);
+                    }
+                };
+
+                const info = document.createElement('div');
+                info.style.cssText = 'flex:1;min-width:0;';
+                const nm = document.createElement('div');
+                nm.textContent = reg.nome || reg.id || 'Regra';
+                nm.style.cssText = 'font:700 11.5px system-ui;color:#0f172a;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;';
+                const sub = document.createElement('div');
+                const et2Txt = lblEt2[reg.etapa2 && reg.etapa2.tipo] || 'Leitura';
+                const acsTxt = (reg.acoes && reg.acoes.length) ? ` → ${reg.acoes.length} ação(ões)` : '';
+                sub.textContent = (window.PjeRobo && typeof window.PjeRobo.descreverRegra === 'function')
+                    ? window.PjeRobo.descreverRegra(reg)
+                    : `Ao abrir → ${et2Txt}${acsTxt}`;
+                sub.style.cssText = 'font:10.5px system-ui;color:#64748b;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;';
+                info.append(nm, sub);
+
+                const btnRun = document.createElement('button');
+                btnRun.type = 'button';
+                btnRun.textContent = '▶';
+                btnRun.title = 'Executar esta regra agora neste processo';
+                btnRun.style.cssText = 'padding:3px 7px;border:none;border-radius:5px;background:#15803d;color:#fff;font:700 11px system-ui;cursor:pointer;';
+                btnRun.onclick = async () => {
+                    btnRun.disabled = true;
+                    try { await window.PjeRobo.executarRegra(reg, { manual: true }); }
+                    finally { btnRun.disabled = false; }
+                };
+
+                const btnEd = document.createElement('button');
+                btnEd.type = 'button';
+                btnEd.textContent = '✏️';
+                btnEd.title = 'Editar regra';
+                btnEd.style.cssText = 'padding:3px 6px;border:1px solid #cbd5e1;border-radius:5px;background:#fff;font:11px system-ui;cursor:pointer;';
+                btnEd.onclick = () => window.PjeRobo.abrirModalRegra(reg, () => render());
+
+                const btnDel = document.createElement('button');
+                btnDel.type = 'button';
+                btnDel.textContent = '🗑️';
+                btnDel.title = 'Excluir regra';
+                btnDel.style.cssText = 'padding:3px 6px;border:1px solid #fecaca;border-radius:5px;background:#fff5f5;font:11px system-ui;cursor:pointer;';
+                btnDel.onclick = () => {
+                    if (!confirm(`Excluir a regra "${reg.nome}"?`)) return;
+                    const todas = window.PjeRobo.carregarRegras().filter(x => x.id !== reg.id);
+                    window.PjeRobo.salvarRegras(todas);
+                    render();
+                };
+
+                row.append(cb, info, btnRun, btnEd, btnDel);
+                return row;
+            };
+
+            const triAtivasQtd = regrasTriagem.filter(x => x && x.ativa !== false).length;
+            const wrapCardTri = document.createElement('div');
+            wrapCardTri.style.cssText = 'display:flex;flex-direction:column;gap:0;';
             const cardRotTri = mkToggleRotina(
                 'triagem',
                 '🧭',
                 'Triagem',
-                'Rotina pós-triagem (Bianca) ao abrir processo',
+                `${triAtivasQtd}/${regrasTriagem.length} regras — só ativa em Triagem Inicial`,
                 async () => {
                     if (window.PjeRobo && typeof window.PjeRobo.executarRotinaTriagem === 'function') {
                         await window.PjeRobo.executarRotinaTriagem(null, { manual: true });
@@ -5427,87 +5505,35 @@
                 },
                 null
             );
+            wrapCardTri.appendChild(cardRotTri);
 
-            secRobo.grid.append(cardRotPet, cardRotTri);
+            if (regrasTriagem.length) {
+                const detTri = document.createElement('details');
+                detTri.style.cssText = 'margin-top:3px;padding:4px 6px;border-radius:6px;background:#f8fafc;border:1px solid #e2e8f0;';
+                const sumTri = document.createElement('summary');
+                sumTri.textContent = `Ajustar regras da Triagem (${regrasTriagem.length})`;
+                sumTri.style.cssText = 'font:600 11px system-ui;color:#475569;cursor:pointer;user-select:none;';
+                const listTri = document.createElement('div');
+                listTri.style.cssText = 'display:flex;flex-direction:column;gap:4px;margin-top:6px;';
+                regrasTriagem.forEach(reg => listTri.appendChild(mkRowRegra(reg)));
+                detTri.append(sumTri, listTri);
+                wrapCardTri.appendChild(detTri);
+            }
+
+            secRobo.grid.append(cardRotPet, wrapCardTri);
 
             const sepExtras = document.createElement('div');
             sepExtras.textContent = 'Regras extras';
             sepExtras.style.cssText = 'font:700 10px system-ui;color:#64748b;text-transform:uppercase;letter-spacing:.4px;margin-top:4px;';
             secRobo.grid.appendChild(sepExtras);
 
-            const regrasRobo = (window.PjeRobo && typeof window.PjeRobo.carregarRegras === 'function')
-                ? window.PjeRobo.carregarRegras()
-                : [];
             if (!regrasRobo.length) {
                 const vazioRobo = document.createElement('div');
-                vazioRobo.textContent = 'Nenhuma regra criada. Clique em "➕ Criar Regra" para automatizar ações ao abrir processos.';
+                vazioRobo.textContent = 'Nenhuma regra extra criada. Clique em "➕ Criar Regra" para automatizar ações ao abrir processos.';
                 vazioRobo.style.cssText = 'font:11px system-ui;color:#64748b;';
                 secRobo.grid.appendChild(vazioRobo);
             } else {
-                const lblEt2 = Object.fromEntries((window.PjeRobo.OPCOES_ETAPA2 || []).map(o => [o.value, o.label]));
-                regrasRobo.forEach((reg, rIdx) => {
-                    const row = document.createElement('div');
-                    row.style.cssText = 'display:flex;align-items:center;gap:6px;padding:5px 7px;background:#fff;border:1px solid #e2e8f0;border-radius:6px;';
-                    const cb = document.createElement('input');
-                    cb.type = 'checkbox';
-                    cb.checked = reg.ativa !== false;
-                    cb.title = 'Ativar/desativar execução automática ao abrir processo';
-                    cb.style.cssText = 'cursor:pointer;';
-                    cb.onchange = () => {
-                        const todas = window.PjeRobo.carregarRegras();
-                        if (todas[rIdx]) {
-                            todas[rIdx].ativa = cb.checked;
-                            window.PjeRobo.salvarRegras(todas);
-                        }
-                    };
-
-                    const info = document.createElement('div');
-                    info.style.cssText = 'flex:1;min-width:0;';
-                    const nm = document.createElement('div');
-                    nm.textContent = reg.nome || `Regra #${rIdx + 1}`;
-                    nm.style.cssText = 'font:700 11.5px system-ui;color:#0f172a;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;';
-                    const sub = document.createElement('div');
-                    const et2Txt = lblEt2[reg.etapa2 && reg.etapa2.tipo] || 'Leitura';
-                    const acsTxt = (reg.acoes && reg.acoes.length) ? ` → ${reg.acoes.length} ação(ões)` : '';
-                    sub.textContent = (window.PjeRobo && typeof window.PjeRobo.descreverRegra === 'function')
-                        ? window.PjeRobo.descreverRegra(reg)
-                        : `Ao abrir → ${et2Txt}${acsTxt}`;
-                    sub.style.cssText = 'font:10.5px system-ui;color:#64748b;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;';
-                    info.append(nm, sub);
-
-                    const btnRun = document.createElement('button');
-                    btnRun.type = 'button';
-                    btnRun.textContent = '▶';
-                    btnRun.title = 'Executar esta regra agora neste processo';
-                    btnRun.style.cssText = 'padding:3px 7px;border:none;border-radius:5px;background:#15803d;color:#fff;font:700 11px system-ui;cursor:pointer;';
-                    btnRun.onclick = async () => {
-                        btnRun.disabled = true;
-                        try { await window.PjeRobo.executarRegra(reg, { manual: true }); }
-                        finally { btnRun.disabled = false; }
-                    };
-
-                    const btnEd = document.createElement('button');
-                    btnEd.type = 'button';
-                    btnEd.textContent = '✏️';
-                    btnEd.title = 'Editar regra';
-                    btnEd.style.cssText = 'padding:3px 6px;border:1px solid #cbd5e1;border-radius:5px;background:#fff;font:11px system-ui;cursor:pointer;';
-                    btnEd.onclick = () => window.PjeRobo.abrirModalRegra(reg, () => render());
-
-                    const btnDel = document.createElement('button');
-                    btnDel.type = 'button';
-                    btnDel.textContent = '🗑️';
-                    btnDel.title = 'Excluir regra';
-                    btnDel.style.cssText = 'padding:3px 6px;border:1px solid #fecaca;border-radius:5px;background:#fff5f5;font:11px system-ui;cursor:pointer;';
-                    btnDel.onclick = () => {
-                        if (!confirm(`Excluir a regra "${reg.nome}"?`)) return;
-                        const todas = window.PjeRobo.carregarRegras().filter(x => x.id !== reg.id);
-                        window.PjeRobo.salvarRegras(todas);
-                        render();
-                    };
-
-                    row.append(cb, info, btnRun, btnEd, btnDel);
-                    secRobo.grid.appendChild(row);
-                });
+                regrasRobo.forEach(reg => secRobo.grid.appendChild(mkRowRegra(reg)));
             }
 
             // 4) PJe Probe
@@ -7958,6 +7984,14 @@
         return { ok: true, executada: true, regra: regraCasada, leitura, acoes: resultadosAcoes };
     }
 
+    function _ehRegraTriagem(reg) {
+        if (!reg) return false;
+        if (/^triagem/i.test(String(reg.nome || '').trim())) return true;
+        if (/triagem/i.test(String(reg.id || ''))) return true;
+        if (reg.etapa2 && /triagem/i.test(String(reg.etapa2.rotinaId || ''))) return true;
+        return false;
+    }
+
     async function executarRotinaTriagem(idProcArg, { manual = false } = {}) {
         const idProc = idProcArg || (window.PjeActionsApi && typeof window.PjeActionsApi.getIdProcesso === 'function'
             ? window.PjeActionsApi.getIdProcesso()
@@ -7979,10 +8013,9 @@
         if (window.PjeTriagem && typeof window.PjeTriagem.executarNoProcesso === 'function') {
             return window.PjeTriagem.executarNoProcesso(idProc, { manual });
         }
-        // Fallback: executa regras de Triagem já instaladas na lista de regras
-        const regrasTri = carregarRegras().filter(r => r && r.ativa && /triagem/i.test(String(r.nome || '') + ' ' + String(r.id || '')));
+        const regrasTri = carregarRegras().filter(r => r && r.ativa !== false && _ehRegraTriagem(r));
         if (!regrasTri.length) {
-            if (manual) _toast('🧭 [Rotina Triagem] Nenhuma rotina/regra de Triagem instalada.', '#b45309', 3800);
+            if (manual) _toast('🧭 [Rotina Triagem] Nenhuma regra de Triagem ativa.', '#b45309', 3800);
             return { ok: true, executada: false, motivo: 'sem_regras_triagem' };
         }
         const saida = [];
@@ -7999,8 +8032,8 @@
 
         const rotPetOn = isRotinaAtiva('peticao');
         const rotTriOn = isRotinaAtiva('triagem');
-        const ativas = carregarRegras().filter(r => r && r.ativa);
-        if (!rotPetOn && !rotTriOn && !ativas.length) return [];
+        const ativasExtras = carregarRegras().filter(r => r && r.ativa && !_ehRegraTriagem(r));
+        if (!rotPetOn && !rotTriOn && !ativasExtras.length) return [];
 
         _ultimoProcAuto = chave;
         _executando = true;
@@ -8015,7 +8048,7 @@
                     saida.push({ id: 'rotina_peticao', nome: 'Rotina Petição', ok: false, erro: String(err) });
                 }
             }
-            if (rotTriOn && window.PjeTriagem && (typeof window.PjeTriagem.executar === 'function' || typeof window.PjeTriagem.executarNoProcesso === 'function')) {
+            if (rotTriOn) {
                 try {
                     const rTri = await executarRotinaTriagem(idProc, { manual: false });
                     saida.push({ id: 'rotina_triagem', nome: 'Rotina Triagem', ...rTri });
@@ -8024,7 +8057,7 @@
                     saida.push({ id: 'rotina_triagem', nome: 'Rotina Triagem', ok: false, erro: String(err) });
                 }
             }
-            for (const regra of ativas) {
+            for (const regra of ativasExtras) {
                 try {
                     const r = await executarRegra(regra, { manual: false });
                     saida.push({ id: regra.id, nome: regra.nome, ...r });
@@ -8978,6 +9011,7 @@
         lerPartesProcesso,
         lerUltimaPeticao,
         descreverRegra,
+        ehRegraTriagem: _ehRegraTriagem,
         executarRegra,
         executarRotinaPeticao,
         executarRotinaTriagem,

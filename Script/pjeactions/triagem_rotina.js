@@ -722,6 +722,8 @@
         }
         flags.add(fluxoPrincipal);
 
+        const fluxoExplicito = _descreverFluxoExplicito(fluxoPrincipal, { juizo100, temAud });
+
         const relatorioLinhas = [
             '[COMPETENCIA]',
             competenciaLinha,
@@ -730,7 +732,7 @@
             ...(alertas.length ? alertas.map(a => `- ${a}`) : ['- Nenhum alerta impeditivo']),
             '',
             '[Resumo]',
-            `- Fluxo pós-triagem: ${fluxoPrincipal}`,
+            `- Fluxo: ${fluxoExplicito} (${fluxoPrincipal})`,
             `- Classe: ${classeSigla || '-'} | Valor da causa: R$ ${valorCausa.toFixed(2)} | 100% digital: ${juizo100 ? 'sim' : 'não'} | Audiência: ${temAud ? (String(dataAudiencia).slice(0, 10) || 'designada') : 'não designada'}`,
             ...okItens.map(o => `- ${o}`),
         ];
@@ -745,12 +747,13 @@
             passivos,
             bucketNormal,
             fluxoPrincipal,
+            fluxoExplicito,
             flags: Array.from(flags),
             alertas,
             okItens,
             competencia: competenciaLinha,
             relatorio: relatorioLinhas.join('\n'),
-            resumo: `Fluxo=${fluxoPrincipal} | Alertas=${alertas.length} | ${competenciaLinha.slice(0, 70)}`,
+            resumo: `${fluxoExplicito} | Alertas=${alertas.length}`,
             comentarioSalvo: false,
         };
 
@@ -889,29 +892,473 @@
         },
     };
 
+    const STORAGE_FLUXOS_KEY = 'pjeactions_triagem_fluxos_v1';
+    const MODAL_CONFIG_ID = 'pjeactions-triagem-config-modal';
+
+    function _descreverFluxoExplicito(fluxoId, { juizo100 = false, temAud = false } = {}) {
+        const modDig = juizo100 ? '100% Digital' : 'Presencial/Híbrida';
+        switch (fluxoId) {
+            case 'bucket_a':
+                return `${modDig} - Marcada nova Audiência - Despachado e feita a citação`;
+            case 'bucket_b':
+                return '100% Digital - Audiência já designada - Despachado e feita a citação';
+            case 'bucket_c':
+                return 'Presencial/Híbrida - Audiência já designada - Feita a citação e despacho/movimento';
+            case 'b2_incompetencia':
+                return 'Incompetência Territorial detectada - Relatório salvo em GIGS (sem audiência/citação)';
+            case 'e_menor':
+                return 'Menor de Idade (MPT) - Relatório salvo em GIGS (intimar MPT)';
+            case 'c_pedidos':
+                return 'Pedidos Não Liquidados - Relatório salvo em GIGS';
+            case 'd_docs':
+                return 'Não achou documento essencial (procuração/identidade) - Relatório salvo em GIGS';
+            case 'b6_tutela':
+                return 'Tutela Provisória / Liminar detectada - Relatório salvo em GIGS (encaminhar para despacho)';
+            case 'litispendencia':
+                return 'Constou Litispendência / Prevenção - Relatório salvo em GIGS';
+            case 'carta_precatoria':
+                return 'Carta Precatória - Relatório salvo em GIGS';
+            case 'bucket_d':
+                return 'HTE (Homologação de Transação) - Relatório salvo em GIGS';
+            default:
+                return `${modDig} - ${temAud ? 'Com audiência' : 'Sem audiência'} (${fluxoId})`;
+        }
+    }
+
+    const ETAPAS_NATIVAS_TRIAGEM = [
+        { tipo: 'tri_comentario', label: '📋 Gravar comentário GIGS (Relatório da Triagem)' },
+        { tipo: 'tri_marcar_aud', label: '📅 Checagem 100% + Marcação de Audiência (PjeMarcarAud)' },
+        { tipo: 'tri_citacao', label: '📨 Citação / GIGS (Domicílio→PEC+Bianca assinar | Misto→PEC+correio | Correio→Bianca Citação)' },
+        { tipo: 'tri_despacho_auto', label: '⚖️ Despacho automático (ato_v100 / ato_vpp / ato_100)' },
+        { tipo: 'tri_mov_aud', label: '➡️ Movimento Ag Aud (Aguardando Audiência)' },
+    ];
+
+    function _defaultConfigFluxos() {
+        return [
+            {
+                id: 'bucket_a',
+                titulo: 'Fluxo Normal — Sem Audiência',
+                diferencial: 'Sem alertas impeditivos • Sem audiência designada',
+                cor: '#15803d',
+                ativo: true,
+                estagios: [
+                    { tipo: 'tri_comentario', ativo: true },
+                    { tipo: 'tri_marcar_aud', ativo: true },
+                    { tipo: 'tri_citacao', ativo: true },
+                    { tipo: 'tri_despacho_auto', ativo: true },
+                ],
+            },
+            {
+                id: 'bucket_b',
+                titulo: 'Fluxo Normal — Com Audiência + 100% Digital',
+                diferencial: 'Sem alertas • Audiência já marcada • Juízo 100% Digital',
+                cor: '#0284c7',
+                ativo: true,
+                estagios: [
+                    { tipo: 'tri_comentario', ativo: true },
+                    { tipo: 'tri_citacao', ativo: true },
+                    { tipo: 'tri_despacho_auto', ativo: true },
+                ],
+            },
+            {
+                id: 'bucket_c',
+                titulo: 'Fluxo Normal — Com Audiência (Sem 100% Digital)',
+                diferencial: 'Sem alertas • Audiência já marcada • Presencial/Híbrida',
+                cor: '#0f766e',
+                ativo: true,
+                estagios: [
+                    { tipo: 'tri_comentario', ativo: true },
+                    { tipo: 'tri_citacao', ativo: true },
+                    { tipo: 'tri_despacho_auto', ativo: true },
+                    { tipo: 'tri_mov_aud', ativo: true },
+                ],
+            },
+            {
+                id: 'b2_incompetencia',
+                titulo: 'Incompetência Territorial',
+                diferencial: 'Incompetência detectada (CEP fora da Zona Sul)',
+                cor: '#b91c1c',
+                ativo: true,
+                estagios: [{ tipo: 'tri_comentario', ativo: true }],
+            },
+            {
+                id: 'd_docs',
+                titulo: 'Falta Documentos Essenciais',
+                diferencial: 'Não achou documento (procuração e/ou identidade)',
+                cor: '#b45309',
+                ativo: true,
+                estagios: [{ tipo: 'tri_comentario', ativo: true }],
+            },
+            {
+                id: 'c_pedidos',
+                titulo: 'Pedidos Não Liquidados',
+                diferencial: 'Sem valores em R$ nos pedidos (art. 840 §1º CLT)',
+                cor: '#b45309',
+                ativo: true,
+                estagios: [{ tipo: 'tri_comentario', ativo: true }],
+            },
+            {
+                id: 'e_menor',
+                titulo: 'Menor de Idade (MPT)',
+                diferencial: 'Reclamante menor de 18 anos — intimar MPT',
+                cor: '#7c3aed',
+                ativo: true,
+                estagios: [{ tipo: 'tri_comentario', ativo: true }],
+            },
+            {
+                id: 'b6_tutela',
+                titulo: 'Tutela Provisória / Liminar',
+                diferencial: 'Pedido de tutela/liminar detectado',
+                cor: '#c2410c',
+                ativo: true,
+                estagios: [{ tipo: 'tri_comentario', ativo: true }],
+            },
+            {
+                id: 'litispendencia',
+                titulo: 'Litispendência / Prevenção',
+                diferencial: 'Constou litispendência / processo associado',
+                cor: '#6d28d9',
+                ativo: true,
+                estagios: [{ tipo: 'tri_comentario', ativo: true }],
+            },
+            {
+                id: 'carta_precatoria',
+                titulo: 'Carta Precatória',
+                diferencial: 'Classe Carta Precatória',
+                cor: '#475569',
+                ativo: true,
+                estagios: [{ tipo: 'tri_comentario', ativo: true }],
+            },
+            {
+                id: 'bucket_d',
+                titulo: 'HTE (Homologação de Transação)',
+                diferencial: 'Classe HTE',
+                cor: '#475569',
+                ativo: true,
+                estagios: [{ tipo: 'tri_comentario', ativo: true }],
+            },
+        ];
+    }
+
+    function carregarConfigFluxos() {
+        const padrao = _defaultConfigFluxos();
+        try {
+            const raw = localStorage.getItem(STORAGE_FLUXOS_KEY);
+            if (!raw) return padrao;
+            const salvo = JSON.parse(raw);
+            if (!Array.isArray(salvo) || !salvo.length) return padrao;
+            // Garante que novos fluxos do padrão sempre apareçam
+            const mapSalvo = new Map(salvo.map(f => [f.id, f]));
+            return padrao.map(def => {
+                const s = mapSalvo.get(def.id);
+                if (!s) return def;
+                return {
+                    ...def,
+                    ativo: s.ativo !== false,
+                    estagios: Array.isArray(s.estagios) ? s.estagios : def.estagios,
+                };
+            });
+        } catch (_) {
+            return padrao;
+        }
+    }
+
+    function salvarConfigFluxos(lista) {
+        try {
+            localStorage.setItem(STORAGE_FLUXOS_KEY, JSON.stringify(Array.isArray(lista) ? lista : _defaultConfigFluxos()));
+        } catch (e) {
+            console.warn('[PjeTriagem] Erro ao salvar config de fluxos:', e);
+        }
+    }
+
+    function resetarConfigFluxos() {
+        const padrao = _defaultConfigFluxos();
+        salvarConfigFluxos(padrao);
+        return padrao;
+    }
+
     async function executarFluxoAutomatico(idProc, { fluxoForcado = '', pularComentario = false } = {}) {
         const pid = String(idProc || (window.PjeActionsApi && window.PjeActionsApi.getIdProcesso()) || '');
         if (!pid) throw new Error('Processo não identificado');
 
         const res = await executarTriagemGeral(pid);
-        if (!pularComentario) {
-            await salvarComentarioGigs(pid);
-        }
-
         const chaveFluxo = fluxoForcado || res.fluxoPrincipal;
-        const handler = FLUXOS_TRIAGEM[chaveFluxo];
-        if (!handler) {
-            return { ok: false, fluxo: chaveFluxo, erro: `Fluxo desconhecido: ${chaveFluxo}`, triagem: res };
+        const cfgFluxos = carregarConfigFluxos();
+        const cfg = cfgFluxos.find(f => f.id === chaveFluxo);
+
+        if (cfg && cfg.ativo === false) {
+            _toast(`🧭 Triagem [${cfg.titulo}] está desativado nas configurações.`, '#64748b', 3600);
+            return { ok: true, fluxo: chaveFluxo, acoes: [], triagem: res, desativado: true };
         }
 
-        const execRes = await handler.executar(res);
-        const passosTxt = (execRes.acoes || []).join(' → ');
+        const estagios = (cfg && Array.isArray(cfg.estagios))
+            ? cfg.estagios.filter(e => e && e.ativo !== false)
+            : [{ tipo: 'tri_comentario', ativo: true }];
+
+        const passos = [];
+        let dataAud = res.dataAudiencia;
+        let citacaoInfo = null;
+
+        for (const est of estagios) {
+            if (est.tipo === 'tri_comentario') {
+                if (!pularComentario) {
+                    await salvarComentarioGigs(pid);
+                    passos.push('comentario_gigs');
+                }
+            } else if (est.tipo === 'tri_marcar_aud') {
+                const audNova = await _marcarAudienciaSeNecessario(res.idProc);
+                dataAud = (audNova && (audNova.dataInicio || audNova.data || audNova.dataAudiencia)) || dataAud;
+                passos.push('marcar_audiencia');
+            } else if (est.tipo === 'tri_citacao') {
+                const rCit = await _executarCitacaoPosTriagem(res, dataAud);
+                passos.push(...(rCit.acoes || []));
+                citacaoInfo = rCit.citacao;
+                if (!rCit.ok) {
+                    _toast(`⚠️ Triagem [${chaveFluxo}] interrompida na citação: ${rCit.erro}`, '#b45309', 4800);
+                    return { ok: false, fluxo: chaveFluxo, erro: rCit.erro, acoes: passos, triagem: res };
+                }
+            } else if (est.tipo === 'tri_despacho_auto') {
+                const isSegTerSex = citacaoInfo ? citacaoInfo.is_seg_ter_sex : (() => {
+                    const d = _diaSemanaPython(_parseDataObj(dataAud));
+                    return d === 0 || d === 1 || d === 4;
+                })();
+                if (chaveFluxo === 'bucket_c' && !isSegTerSex) {
+                    continue;
+                }
+                const chaveAto = chaveFluxo === 'bucket_b'
+                    ? (isSegTerSex ? 'ato_v100' : 'ato_100')
+                    : (chaveFluxo === 'bucket_c'
+                        ? 'ato_vpp'
+                        : (isSegTerSex ? (res.juizo100 ? 'ato_v100' : 'ato_vpp') : 'ato_100'));
+                await _executarDespachoTriagem(res.idProc, chaveAto);
+                passos.push(chaveAto);
+            } else if (est.tipo === 'tri_mov_aud') {
+                const deveMov = !citacaoInfo || citacaoInfo.modoCitacao === 'todos_domicilio';
+                if (deveMov) {
+                    await _executarMovAudTriagem(res.idProc);
+                    passos.push('Ag Aud');
+                }
+            } else if (est.tipo === 'pjeaction' && est.acaoNome) {
+                if (window.PjeActionsApi && typeof window.PjeActionsApi.executarPorNome === 'function') {
+                    await window.PjeActionsApi.executarPorNome(est.acaoNome, { toastFn: _toast });
+                    passos.push(est.acaoNome);
+                }
+            }
+        }
+
+        const tituloFl = (cfg && cfg.titulo) || chaveFluxo;
+        const passosTxt = passos.join(' → ');
         _toast(
-            `🤖 Triagem [${chaveFluxo}] concluída${passosTxt ? ': ' + passosTxt : ''}`,
-            execRes.ok ? '#15803d' : '#b45309',
-            5200,
+            `🧭 Triagem [${tituloFl}]\n${res.fluxoExplicito}${passosTxt ? '\nEtapas: ' + passosTxt : ''}`,
+            '#15803d',
+            5600,
         );
-        return { ok: execRes.ok, fluxo: chaveFluxo, acoes: execRes.acoes || [], triagem: res, detalhe: execRes };
+        return { ok: true, fluxo: chaveFluxo, acoes: passos, triagem: res };
+    }
+
+    function _listarAcoesPjeActionsParaSelect() {
+        const out = [];
+        try {
+            const cfg = window.PjeActionsConfig && typeof window.PjeActionsConfig.load === 'function'
+                ? window.PjeActionsConfig.load()
+                : { grupos: [] };
+            for (const g of (cfg.grupos || [])) {
+                const itens = (g.itens || []).filter(i => i && i.nm_botao).map(i => ({
+                    nome: i.nm_botao,
+                    label: `${i.nm_botao}${i.acaoTipo ? ` [${i.acaoTipo}]` : ''}`,
+                }));
+                if (itens.length) out.push({ grupo: `⚡ ${g.nome}`, itens });
+            }
+        } catch (_) {}
+        return out;
+    }
+
+    // ── Modal de Configuração Discriminada dos Fluxos da Triagem (⚙️) ─────────
+    function abrirModalConfig(onChanged) {
+        const prev = document.getElementById(MODAL_CONFIG_ID);
+        if (prev) prev.remove();
+
+        let fluxosState = carregarConfigFluxos();
+        const catalogoActions = _listarAcoesPjeActionsParaSelect();
+
+        const overlay = document.createElement('div');
+        overlay.id = MODAL_CONFIG_ID;
+        overlay.style.cssText = 'position:fixed;inset:0;z-index:2147483646;background:rgba(15,23,42,.58);' +
+            'display:flex;align-items:center;justify-content:center;padding:16px;font-family:system-ui,-apple-system,sans-serif;';
+
+        const dlg = document.createElement('div');
+        dlg.style.cssText = 'width:720px;max-width:96vw;max-height:92vh;background:#fff;border-radius:12px;' +
+            'box-shadow:0 24px 60px rgba(0,0,0,.42);display:flex;flex-direction:column;overflow:hidden;color:#0f172a;';
+
+        const hdr = document.createElement('div');
+        hdr.style.cssText = 'padding:12px 16px;background:#0f172a;color:#fff;display:flex;align-items:center;justify-content:space-between;gap:8px;';
+        const tit = document.createElement('div');
+        tit.innerHTML = '🧭 Rotina Triagem — Fluxos e Ações Configuráveis <span style="font-weight:500;font-size:11px;color:#94a3b8;margin-left:6px;">(só ativa em Triagem Inicial)</span>';
+        tit.style.cssText = 'font:700 13.5px system-ui;';
+        const btnX = document.createElement('button');
+        btnX.type = 'button';
+        btnX.textContent = '✕';
+        btnX.style.cssText = 'background:transparent;border:none;color:#cbd5e1;font-size:16px;cursor:pointer;padding:2px 6px;';
+        hdr.append(tit, btnX);
+
+        const barra = document.createElement('div');
+        barra.style.cssText = 'padding:9px 14px;background:#f8fafc;border-bottom:1px solid #e2e8f0;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;';
+        const infoTop = document.createElement('div');
+        infoTop.textContent = 'Etapa 1 (Leitura da Petição Inicial + Geração do Relatório) é sempre automática. Configure abaixo a caixinha de ações de cada fluxo.';
+        infoTop.style.cssText = 'font:11px system-ui;color:#475569;flex:1;';
+        const btnReset = document.createElement('button');
+        btnReset.type = 'button';
+        btnReset.textContent = '↺ Restaurar padrão';
+        btnReset.style.cssText = 'padding:5px 9px;border:1px solid #cbd5e1;border-radius:6px;background:#fff;color:#334155;font:600 11px system-ui;cursor:pointer;';
+        barra.append(infoTop, btnReset);
+
+        const listaEl = document.createElement('div');
+        listaEl.style.cssText = 'padding:12px 14px;overflow-y:auto;display:flex;flex-direction:column;gap:10px;flex:1;';
+
+        function persistir() {
+            salvarConfigFluxos(fluxosState);
+            if (typeof onChanged === 'function') onChanged();
+        }
+
+        function renderFluxos() {
+            listaEl.innerHTML = '';
+            fluxosState.forEach((fl) => {
+                const card = document.createElement('div');
+                card.style.cssText = `border:1px solid #cbd5e1;border-left:5px solid ${fl.cor || '#1d4ed8'};border-radius:8px;background:#fff;padding:9px 11px;display:flex;flex-direction:column;gap:7px;`;
+
+                const top = document.createElement('div');
+                top.style.cssText = 'display:flex;align-items:center;gap:7px;flex-wrap:wrap;';
+
+                const cbFl = document.createElement('input');
+                cbFl.type = 'checkbox';
+                cbFl.checked = fl.ativo !== false;
+                cbFl.title = 'Ativar/desativar execução automática deste fluxo';
+                cbFl.style.cssText = 'cursor:pointer;';
+                cbFl.onchange = () => { fl.ativo = cbFl.checked; persistir(); };
+
+                const nmFl = document.createElement('div');
+                nmFl.textContent = fl.titulo;
+                nmFl.style.cssText = 'font:700 12.5px system-ui;color:#0f172a;';
+
+                const badgeDif = document.createElement('span');
+                badgeDif.textContent = fl.diferencial;
+                badgeDif.style.cssText = `font:600 10.5px system-ui;padding:2px 7px;border-radius:999px;background:#f1f5f9;color:${fl.cor || '#334155'};border:1px solid #e2e8f0;`;
+
+                const btnAdd = document.createElement('button');
+                btnAdd.type = 'button';
+                btnAdd.textContent = '➕ Ação';
+                btnAdd.title = 'Adicionar estágio ou botão do PJeActions a este fluxo';
+                btnAdd.style.cssText = 'margin-left:auto;padding:3px 8px;border:none;border-radius:5px;background:#15803d;color:#fff;font:700 10.5px system-ui;cursor:pointer;';
+                btnAdd.onclick = () => {
+                    fl.estagios.push({ tipo: 'tri_comentario', ativo: true });
+                    persistir();
+                    renderFluxos();
+                };
+
+                top.append(cbFl, nmFl, badgeDif, btnAdd);
+
+                // Estágio 1 fixo (sempre automático)
+                const fixo = document.createElement('div');
+                fixo.textContent = '🔒 1. Leitura da Petição Inicial + Geração do Relatório (sempre automático)';
+                fixo.style.cssText = 'font:600 11px system-ui;color:#1d4ed8;background:#eff6ff;border:1px solid #bfdbfe;border-radius:6px;padding:5px 8px;';
+
+                // Caixinha de ações/estágios editáveis
+                const caixa = document.createElement('div');
+                caixa.style.cssText = 'display:flex;flex-direction:column;gap:5px;padding:6px 8px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;';
+
+                fl.estagios.forEach((est, eIdx) => {
+                    const rowE = document.createElement('div');
+                    rowE.style.cssText = 'display:flex;align-items:center;gap:6px;';
+
+                    const cbE = document.createElement('input');
+                    cbE.type = 'checkbox';
+                    cbE.checked = est.ativo !== false;
+                    cbE.title = 'Ativar/desativar este estágio';
+                    cbE.style.cssText = 'cursor:pointer;';
+                    cbE.onchange = () => { est.ativo = cbE.checked; persistir(); };
+
+                    const num = document.createElement('span');
+                    num.textContent = `${eIdx + 2}.`;
+                    num.style.cssText = 'font:700 11px system-ui;color:#64748b;min-width:16px;';
+
+                    const sel = document.createElement('select');
+                    sel.style.cssText = 'flex:1;padding:5px 7px;border:1px solid #cbd5e1;border-radius:5px;font-size:11.5px;background:#fff;';
+
+                    const ogNat = document.createElement('optgroup');
+                    ogNat.label = '🧭 Etapas Nativas da Triagem';
+                    for (const nat of ETAPAS_NATIVAS_TRIAGEM) {
+                        const o = document.createElement('option');
+                        o.value = JSON.stringify({ tipo: nat.tipo });
+                        o.textContent = nat.label;
+                        if (est.tipo === nat.tipo) o.selected = true;
+                        ogNat.appendChild(o);
+                    }
+                    sel.appendChild(ogNat);
+
+                    for (const g of catalogoActions) {
+                        const og = document.createElement('optgroup');
+                        og.label = g.grupo;
+                        for (const it of g.itens) {
+                            const o = document.createElement('option');
+                            o.value = JSON.stringify({ tipo: 'pjeaction', acaoNome: it.nome });
+                            o.textContent = it.label;
+                            if (est.tipo === 'pjeaction' && est.acaoNome === it.nome) o.selected = true;
+                            og.appendChild(o);
+                        }
+                        sel.appendChild(og);
+                    }
+
+                    sel.onchange = () => {
+                        try {
+                            const parsed = JSON.parse(sel.value);
+                            est.tipo = parsed.tipo;
+                            if (parsed.acaoNome) est.acaoNome = parsed.acaoNome;
+                            else delete est.acaoNome;
+                            persistir();
+                        } catch (_) {}
+                    };
+
+                    const btnRem = document.createElement('button');
+                    btnRem.type = 'button';
+                    btnRem.textContent = '✕';
+                    btnRem.title = 'Remover estágio';
+                    btnRem.style.cssText = 'padding:3px 7px;border:1px solid #fecaca;border-radius:5px;background:#fff5f5;color:#b91c1c;font:700 11px system-ui;cursor:pointer;';
+                    btnRem.onclick = () => {
+                        fl.estagios.splice(eIdx, 1);
+                        persistir();
+                        renderFluxos();
+                    };
+
+                    rowE.append(cbE, num, sel, btnRem);
+                    caixa.appendChild(rowE);
+                });
+
+                card.append(top, fixo, caixa);
+                listaEl.appendChild(card);
+            });
+        }
+
+        btnReset.onclick = () => {
+            if (!confirm('Restaurar todos os fluxos e estágios padrão da Triagem?')) return;
+            fluxosState = resetarConfigFluxos();
+            renderFluxos();
+            if (typeof onChanged === 'function') onChanged();
+            _toast('↺ Fluxos padrão da Triagem restaurados.', '#1d4ed8', 2800);
+        };
+
+        function fechar() {
+            document.removeEventListener('keydown', onEsc);
+            overlay.remove();
+        }
+        function onEsc(e) { if (e.key === 'Escape') fechar(); }
+        document.addEventListener('keydown', onEsc);
+        btnX.onclick = fechar;
+        overlay.addEventListener('click', e => { if (e.target === overlay) fechar(); });
+
+        renderFluxos();
+        dlg.append(hdr, barra, listaEl);
+        overlay.appendChild(dlg);
+        document.body.appendChild(overlay);
     }
 
     function copiarRelatorio() {
@@ -1074,6 +1521,10 @@
         salvarComentarioGigs,
         copiarRelatorio,
         instalarRegrasPreset,
+        carregarConfigFluxos,
+        salvarConfigFluxos,
+        resetarConfigFluxos,
+        abrirModalConfig,
         FLUXOS_TRIAGEM,
         REGRAS_PRESET,
     };

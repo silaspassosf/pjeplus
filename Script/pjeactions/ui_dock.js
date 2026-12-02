@@ -2037,21 +2037,7 @@
             };
             const wrapBtnsRobo = document.createElement('div');
             wrapBtnsRobo.style.cssText = 'display:flex;gap:5px;align-items:center;';
-            const btnPresetTriagem = document.createElement('button');
-            btnPresetTriagem.type = 'button';
-            btnPresetTriagem.textContent = '📥 Triagem';
-            btnPresetTriagem.title = 'Carregar regras pós-triagem (Bianca) como regras separadas';
-            btnPresetTriagem.style.cssText = 'padding:4px 8px;border:1px solid #cbd5e1;border-radius:6px;background:#fff;' +
-                'color:#0f172a;font:700 11px system-ui;cursor:pointer;';
-            btnPresetTriagem.onclick = () => {
-                if (window.PjeTriagem && typeof window.PjeTriagem.instalarRegrasPreset === 'function') {
-                    window.PjeTriagem.instalarRegrasPreset();
-                    render();
-                } else {
-                    mostrarToast('⚠️ Módulo Triagem não carregado.', '#b45309', 3500);
-                }
-            };
-            wrapBtnsRobo.append(btnPresetTriagem, btnCriarRegra);
+            wrapBtnsRobo.append(btnCriarRegra);
             const secRobo = mkSecao('🤖 Robô PJe', wrapBtnsRobo);
             secRobo.grid.style.cssText = 'display:flex;flex-direction:column;gap:5px;width:100%;';
 
@@ -2239,37 +2225,38 @@
                 return row;
             };
 
-            const triAtivasQtd = regrasTriagem.filter(x => x && x.ativa !== false).length;
-            const wrapCardTri = document.createElement('div');
-            wrapCardTri.style.cssText = 'display:flex;flex-direction:column;gap:0;';
+            const fluxosTriCfg = (window.PjeTriagem && typeof window.PjeTriagem.carregarConfigFluxos === 'function')
+                ? window.PjeTriagem.carregarConfigFluxos()
+                : [];
+            const fluxosTriAtivos = fluxosTriCfg.filter(f => f && f.ativo !== false).length;
+
+            const btnConfigTri = document.createElement('button');
+            btnConfigTri.type = 'button';
+            btnConfigTri.textContent = '⚙️';
+            btnConfigTri.title = 'Configurar fluxos e estágios/ações da Rotina Triagem';
+            btnConfigTri.style.cssText = 'padding:3px 6px;border:1px solid #cbd5e1;border-radius:5px;background:#fff;font:11px system-ui;cursor:pointer;';
+            btnConfigTri.onclick = () => {
+                if (window.PjeTriagem && typeof window.PjeTriagem.abrirModalConfig === 'function') {
+                    window.PjeTriagem.abrirModalConfig(() => render());
+                } else {
+                    mostrarToast('⚠️ Módulo Triagem não carregado.', '#b45309', 3500);
+                }
+            };
+
             const cardRotTri = mkToggleRotina(
                 'triagem',
                 '🧭',
                 'Triagem',
-                `${triAtivasQtd}/${regrasTriagem.length} regras — só ativa em Triagem Inicial`,
+                `${fluxosTriAtivos}/${fluxosTriCfg.length || 11} fluxos ativos — só ativa em Triagem Inicial`,
                 async () => {
                     if (window.PjeRobo && typeof window.PjeRobo.executarRotinaTriagem === 'function') {
                         await window.PjeRobo.executarRotinaTriagem(null, { manual: true });
                     }
                 },
-                null
+                btnConfigTri
             );
-            wrapCardTri.appendChild(cardRotTri);
 
-            if (regrasTriagem.length) {
-                const detTri = document.createElement('details');
-                detTri.style.cssText = 'margin-top:3px;padding:4px 6px;border-radius:6px;background:#f8fafc;border:1px solid #e2e8f0;';
-                const sumTri = document.createElement('summary');
-                sumTri.textContent = `Ajustar regras da Triagem (${regrasTriagem.length})`;
-                sumTri.style.cssText = 'font:600 11px system-ui;color:#475569;cursor:pointer;user-select:none;';
-                const listTri = document.createElement('div');
-                listTri.style.cssText = 'display:flex;flex-direction:column;gap:4px;margin-top:6px;';
-                regrasTriagem.forEach(reg => listTri.appendChild(mkRowRegra(reg)));
-                detTri.append(sumTri, listTri);
-                wrapCardTri.appendChild(detTri);
-            }
-
-            secRobo.grid.append(cardRotPet, wrapCardTri);
+            secRobo.grid.append(cardRotPet, cardRotTri);
 
             const sepExtras = document.createElement('div');
             sepExtras.textContent = 'Regras extras';

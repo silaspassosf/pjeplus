@@ -1818,6 +1818,7 @@
                         dragAtivo = true;
                         ovMover.style.display = 'flex';
                         btn.style.cursor = 'grabbing';
+                        const rBtn = btn.getBoundingClientRect();
                         ghost = document.createElement('div');
                         ghost.style.cssText = `position:fixed;left:${evX + 10}px;top:${evY + 10}px;z-index:2147483647;pointer-events:none;` +
                             `background:${cor};color:${_corTexto(cor)};border-radius:6px;padding:6px 10px;` +
@@ -1830,8 +1831,15 @@
                             'background:rgba(15,23,42,.48);color:#fff;font:700 11px/1 system-ui;text-shadow:0 1px 2px rgba(0,0,0,.65);';
                         ghost.append(gLbl, gOv);
                         document.body.appendChild(ghost);
+
+                        // Espaço visual real inserido ao lado do botão alvo durante o arraste
+                        placeholder = document.createElement('div');
+                        placeholder.dataset.pjePlaceholder = '1';
+                        placeholder.style.cssText = `width:${Math.max(44, Math.round(rBtn.width))}px;height:${Math.max(26, Math.round(rBtn.height))}px;` +
+                            'border:2px dashed #2563eb;border-radius:6px;background:rgba(37,99,235,.10);box-sizing:border-box;flex-shrink:0;';
                     };
 
+                    let placeholder = null;
                     holdTimer = setTimeout(() => ativarModoMover(startX, startY), 220);
 
                     const onMove = ev => {
@@ -1847,26 +1855,42 @@
                             ghost.style.top = (ev.clientY + 12) + 'px';
                         }
 
-                        limparHighlights();
+                        if (lastTabEl) {
+                            lastTabEl.style.outline = '';
+                            const idxT = Number(lastTabEl.dataset.pjeTabGrpIdx);
+                            const gT = grupos[idxT];
+                            const isAct = !filtroTexto && gT && gT.id === grupoAtivoId;
+                            lastTabEl.style.background = isAct ? '#fff' : 'transparent';
+                            lastTabEl = null;
+                        }
+
                         const sob = document.elementsFromPoint(ev.clientX, ev.clientY);
                         const tabAlvo = sob.find(el => el && el.dataset && el.dataset.pjeTabGrpIdx !== undefined);
                         if (tabAlvo && Number(tabAlvo.dataset.pjeTabGrpIdx) !== grpIdx) {
                             lastTabEl = tabAlvo;
                             tabAlvo.style.outline = '2px solid #2563eb';
                             tabAlvo.style.background = '#dbeafe';
+                            if (placeholder && placeholder.parentElement) placeholder.remove();
+                            btn.style.display = '';
+                            lastBtnEl = null;
                             return;
                         }
+
                         const btnAlvo = sob.find(el =>
                             el && el !== btn && el.dataset && el.dataset.pjeBtnItemIdx !== undefined &&
                             Number(el.dataset.pjeBtnGrpIdx) === grpIdx
                         );
-                        if (btnAlvo) {
-                            lastBtnEl = btnAlvo;
+                        if (btnAlvo && placeholder) {
                             const rAlvo = btnAlvo.getBoundingClientRect();
-                            dropPosDepois = ev.clientX > (rAlvo.left + rAlvo.width / 2);
-                            btnAlvo.style.boxShadow = dropPosDepois
-                                ? 'inset -3px 0 0 #2563eb, 0 1px 3px rgba(0,0,0,.18)'
-                                : 'inset 3px 0 0 #2563eb, 0 1px 3px rgba(0,0,0,.18)';
+                            // Por padrão abre o espaço à direita; abre à esquerda se o cursor estiver mais à esquerda do botão alvo
+                            const querEsquerda = ev.clientX < (rAlvo.left + rAlvo.width * 0.45);
+                            dropPosDepois = !querEsquerda;
+                            lastBtnEl = btnAlvo;
+                            btn.style.display = 'none';
+                            const refNode = dropPosDepois ? btnAlvo.nextSibling : btnAlvo;
+                            if (placeholder.parentElement !== body || placeholder.nextSibling !== refNode) {
+                                body.insertBefore(placeholder, refNode);
+                            }
                         }
                     };
 
@@ -1877,7 +1901,10 @@
                         window.removeEventListener('pointercancel', onUp);
                         ovMover.style.display = 'none';
                         btn.style.cursor = 'pointer';
+                        btn.style.display = '';
                         if (ghost) { ghost.remove(); ghost = null; }
+                        const placeholderAtivo = Boolean(placeholder && placeholder.parentElement === body);
+                        if (placeholder) { placeholder.remove(); placeholder = null; }
 
                         const tabDrop = lastTabEl;
                         const btnDrop = lastBtnEl;
@@ -1910,7 +1937,7 @@
                             return;
                         }
 
-                        if (btnDrop && arrastou) {
+                        if (btnDrop && placeholderAtivo && arrastou) {
                             const alvoIdx = Number(btnDrop.dataset.pjeBtnItemIdx);
                             const arrItens = grupos[grpIdx].itens;
                             if (alvoIdx !== itemIdx && alvoIdx >= 0 && alvoIdx < arrItens.length) {

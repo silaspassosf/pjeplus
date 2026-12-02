@@ -822,6 +822,8 @@ class PjeApiClient:
                 data_prazo = self.calcular_data_prazo_gigs(
                     dias_int, oj, data_inicio=hoje, cache=data_prazo_cache, timeout=timeout,
                 )
+                if not data_prazo and dias_int <= 0:
+                    data_prazo = hoje
                 if not data_prazo:
                     return {"ok": False, "status": None, "motivo": "falha_retorna_prazo", "error": f"retorna-prazo/{dias_int} indisponível", "data": None}
 
@@ -1010,36 +1012,54 @@ class PjeApiClient:
         id_processo: Any,
         descricao: str,
         *,
-        visibilidade: str = "LOCAL",
+        visibilidade: Union[str, int] = "LOCAL",
+        usuarios: Optional[List[int]] = None,
         id_oj: Optional[int] = None,
         timeout: int = 15,
     ) -> Dict[str, Any]:
-        """Cria comentário GIGS via `POST /pje-gigs-api/api/comentario`."""
+        """Cria comentário GIGS via `POST /pje-gigs-api/api/comentario` (validado ao vivo TRT2).
+
+        `tipoVisibilidade` no PJe-KZ é enum numérico: `0` (LOCAL), `1` (RESTRITA), `2` (GLOBAL).
+        """
         pid = int(id_processo)
         oj = int(id_oj) if id_oj is not None else self.resolver_id_oj_processo(pid)
-        if oj is None:
-            return {"ok": False, "status": None, "motivo": "id_oj_indisponivel", "error": "idOrgaoJulgador não resolvido", "data": None}
 
-        mapa_vis = {
-            "LOCAL": "L",
-            "L": "L",
-            "GLOBAL": "G",
-            "G": "G",
-            "RESTRITA": "R",
-            "RESTRITO": "R",
-            "PRIVADO": "R",
-            "PRIVADA": "R",
-            "R": "R",
-        }
-        vis_norm = str(visibilidade or "LOCAL").strip().upper()
-        tipo_vis = mapa_vis.get(vis_norm, vis_norm)
+        if isinstance(visibilidade, int):
+            tipo_vis = visibilidade
+        else:
+            mapa_vis = {
+                "LOCAL": 0,
+                "L": 0,
+                "0": 0,
+                "RESTRITA": 1,
+                "RESTRITO": 1,
+                "PRIVADO": 1,
+                "PRIVADA": 1,
+                "R": 1,
+                "1": 1,
+                "GLOBAL": 2,
+                "G": 2,
+                "2": 2,
+            }
+            vis_norm = str(visibilidade or "LOCAL").strip().upper()
+            tipo_vis = mapa_vis.get(vis_norm, 0)
 
-        payload = {
+        payload: Dict[str, Any] = {
             "idProcesso": pid,
             "descricao": str(descricao or ""),
             "tipoVisibilidade": tipo_vis,
-            "idOrgaoJulgador": oj,
         }
+        if oj is not None:
+            payload["idOrgaoJulgador"] = oj
+        if tipo_vis == 1:
+            if usuarios:
+                payload["usuarios"] = [int(u) for u in usuarios]
+            else:
+                u_tok = self.gateway_get("/pje-seguranca/api/token/usuario", timeout=timeout)
+                uid = (u_tok.get("data") or {}).get("id") if isinstance(u_tok.get("data"), dict) else None
+                if uid:
+                    payload["usuarios"] = [int(uid)]
+
         res = self.gateway_post("/pje-gigs-api/api/comentario", json_data=payload, timeout=timeout)
         if res.get("status") == 401:
             raise PermissionError("sessao_expirada_401")
@@ -1058,6 +1078,16 @@ class PjeApiClient:
             "error": res.get("error"),
             "data": dados,
         }
+
+    def excluir_comentario_gigs(self, id_comentario: Any, *, timeout: int = 15) -> Dict[str, Any]:
+        """Exclui comentário GIGS via `DELETE /pje-gigs-api/api/comentario/{id}`."""
+        cid = int(id_comentario)
+        res = self.gateway_delete(f"/pje-gigs-api/api/comentario/{cid}", timeout=timeout)
+        if res.get("status") == 401:
+            raise PermissionError("sessao_expirada_401")
+        if res.get("ok"):
+            return {"ok": True, "status": res.get("status"), "id": cid, "error": None}
+        return {"ok": False, "status": res.get("status"), "id": cid, "error": res.get("error")}
 
     _DOM_CHIP_IDS = (274, 275, 302)
 
@@ -1467,7 +1497,11 @@ class _RequestContextComoSessao:
             except Exception:
                 pass
         if headers:
-            hdrs.update(headers)
+            for k, v in headers.items():
+                if v is None:
+                    hdrs.pop(k, None)
+                else:
+                    hdrs[k] = v
         return hdrs
 
     @staticmethod

@@ -1305,6 +1305,32 @@ def criar_gigs(driver, dias_uteis=None, responsavel=None, observacao=None, timeo
         observacao = responsavel
         responsavel = None
 
+    # ── Via API-first (POST /pje-gigs-api/api/atividade); qualquer falha cai no DOM abaixo ──
+    try:
+        from atos.api_fluxos import api_fluxos_habilitada
+        if api_fluxos_habilitada():
+            from api.gigs import criar_gigs_api
+            res_api = criar_gigs_api(
+                driver,
+                dias_uteis,
+                responsavel,
+                observacao,
+                dias_corridos=bool(dias_corridos),
+                timeout=max(10, int(timeout or 10)),
+                log=log,
+            )
+            if res_api and res_api.get("ok"):
+                return True
+            if log:
+                logger.warning(
+                    "[GIGS][API-FIRST] Fallback para DOM (%s: %s)",
+                    (res_api or {}).get("motivo"),
+                    (res_api or {}).get("error"),
+                )
+    except Exception as e_api:
+        if log:
+            logger.warning("[GIGS][API-FIRST] Fallback para DOM (%s: %s)", type(e_api).__name__, e_api)
+
     try:
         if log:
             info = f"{dias_uteis or '-'}/{responsavel or '-'}/{observacao or '-'}"

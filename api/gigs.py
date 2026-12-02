@@ -335,10 +335,31 @@ def criar_comentario_api(
     return res
 
 
+def excluir_comentario_api(
+    driver_ou_client: Any,
+    id_comentario: Any,
+    *,
+    timeout: int = 15,
+    log: bool = True,
+) -> Dict[str, Any]:
+    """Exclui comentário GIGS pelo ID (`DELETE /pje-gigs-api/api/comentario/{id}`)."""
+    client, _ = _resolver_client_e_processo(driver_ou_client)
+    if not client:
+        return {"ok": False, "status": None, "id": id_comentario, "error": "PjeApiClient não resolvido"}
+    res = client.excluir_comentario_gigs(id_comentario, timeout=timeout)
+    if log:
+        if res.get("ok"):
+            logger.info("[GIGS-API] Excluído comentário id=%s (HTTP %s)", res.get("id"), res.get("status"))
+        else:
+            logger.warning("[GIGS-API] Falha ao excluir comentário id=%s: %s", res.get("id"), res.get("error"))
+    return res
+
+
 __all__ = [
     "atividade_gigs_esta_vencida",
     "criar_comentario_api",
     "criar_gigs_api",
+    "excluir_comentario_api",
     "excluir_gigs_api",
     "excluir_gigs_teimosinha_vencidos_api",
     "excluir_gigs_vencidos_api",

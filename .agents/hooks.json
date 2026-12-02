@@ -1,0 +1,31 @@
+{
+  "pje-mem": {
+    "enabled": true,
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "py ../tools/pje_mem/hook_runner.py SessionStart",
+        "timeout": 8
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "edit_file|write_file|run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "py ../tools/pje_mem/hook_runner.py PostToolUse",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "py ../tools/pje_mem/hook_runner.py Stop",
+        "timeout": 8
+      }
+    ]
+  }
+}

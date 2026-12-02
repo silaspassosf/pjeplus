@@ -29,6 +29,7 @@ RE_DEVOLUCAO = re.compile(
 )
 RE_STATUS_ENTREGUE = re.compile(r'entregue\s+ao\s+destinat[áa]rio', re.IGNORECASE)
 RE_STATUS_DEVOLVIDO = re.compile(r'devolvid[oa]', re.IGNORECASE)
+RE_STATUS_REJEITADO = re.compile(r'rejeitad[oa]', re.IGNORECASE)
 
 
 _MESES_PT = {
@@ -608,19 +609,37 @@ def coletar_tabela_ecarta_api(
     elif log:
         logger.warning('[CARTA-API] ViewState ausente — paginando apenas a primeira página')
 
+    def _match_id_pje(row: dict) -> bool:
+        id_pje = (row.get('idPje') or '').strip()
+        if not id_pje:
+            return False
+        for iid in intimation_ids:
+            if not iid:
+                continue
+            iid_s = str(iid).strip()
+            if iid_s and (iid_s in id_pje or id_pje in iid_s):
+                return True
+        return False
+
+    linhas_por_id = [row for row in todas_rows if _match_id_pje(row)]
     data_ref_parsed = _parse_data(data_referencia) if data_referencia else None
 
     if data_ref_parsed:
         linhas_para_auditar = []
+        vistos: set[int] = set()
         for row in todas_rows:
             data_row = _parse_data(row.get('dataEnvio', ''))
-            if data_row is not None and data_row >= data_ref_parsed:
-                linhas_para_auditar.append(row)
+            if (data_row is not None and data_row >= data_ref_parsed) or _match_id_pje(row):
+                rid = id(row)
+                if rid not in vistos:
+                    vistos.add(rid)
+                    linhas_para_auditar.append(row)
 
         if log:
             logger.info(
-                f'[CARTA-API] Selecao por DATA (>= {data_referencia}): '
-                f'{len(linhas_para_auditar)} linha(s) de {len(todas_rows)}'
+                f'[CARTA-API] Selecao por DATA (>= {data_referencia}) + idPje: '
+                f'{len(linhas_para_auditar)} linha(s) de {len(todas_rows)} '
+                f'(match idPje={len(linhas_por_id)})'
             )
 
         if not linhas_para_auditar:
@@ -646,39 +665,34 @@ def coletar_tabela_ecarta_api(
                 return []
     else:
         if log:
-            logger.info('[CARTA-API] Sem data_referencia utilizavel — usando correlacao legada por idPje')
+            logger.info('[CARTA-API] Sem data_referencia utilizavel — usando correlacao por idPje')
 
-        datas_correlacionadas = []
-        for row in todas_rows:
-            id_pje = row.get('idPje', '')
-            if not id_pje:
-                continue
-            for iid in intimation_ids:
-                if not iid:
-                    continue
-                if iid in id_pje or id_pje in iid:
-                    data_envio = row.get('dataEnvio', '')
-                    if data_envio and data_envio not in datas_correlacionadas:
-                        datas_correlacionadas.append(data_envio)
-                    if log:
-                        logger.info(
-                            f'[CARTA-API] CORRELAÇÃO: ID_PJE={id_pje} '
-                            f'↔ intimação={iid} (data {data_envio})'
-                        )
-                    break
-
-        if not datas_correlacionadas:
+        if not linhas_por_id:
             if log:
                 logger.info('[CARTA-API] Nenhuma correlação encontrada (nem por data, nem por idPje)')
             return []
 
-        if log:
-            logger.info(f'[CARTA-API] Datas correlacionadas (legado): {datas_correlacionadas}')
+        datas_correlacionadas = []
+        for row in linhas_por_id:
+            data_envio = (row.get('dataEnvio') or '').strip()
+            if _parse_data(data_envio) is not None and data_envio not in datas_correlacionadas:
+                datas_correlacionadas.append(data_envio)
+            if log:
+                logger.info(
+                    f'[CARTA-API] CORRELAÇÃO: ID_PJE={row.get("idPje", "")} '
+                    f'(data={data_envio or "Indisponível"}, status={row.get("status", "")})'
+                )
 
-        linhas_para_auditar = [
-            row for row in todas_rows
-            if row.get('dataEnvio', '') in datas_correlacionadas
-        ]
+        vistos_legado: set[int] = set()
+        linhas_para_auditar = []
+        for row in todas_rows:
+            if _match_id_pje(row) or (
+                datas_correlacionadas and (row.get('dataEnvio') or '').strip() in datas_correlacionadas
+            ):
+                rid = id(row)
+                if rid not in vistos_legado:
+                    vistos_legado.add(rid)
+                    linhas_para_auditar.append(row)
 
     table_data = []
 
@@ -731,13 +745,19 @@ def coletar_tabela_ecarta_api(
             elif status_real == 'DEVOLVIDO':
                 status_final = status_original if RE_STATUS_DEVOLVIDO.search(status_original) else 'DEVOLVIDO'
 
-        is_devolvido = bool(
+        is_negativo = bool(
             falso_positivo
             or RE_STATUS_DEVOLVIDO.search(status_final)
             or RE_STATUS_DEVOLVIDO.search(status_original)
+            or RE_STATUS_REJEITADO.search(status_final)
+            or RE_STATUS_REJEITADO.search(status_original)
         )
 
-        data_entrega = '' if is_devolvido else row.get('dataEntrega', '')
+        raw_entrega = (row.get('dataEntrega') or '').strip()
+        if is_negativo or raw_entrega.lower() in ('indisponível', 'indisponivel', '-'):
+            data_entrega = ''
+        else:
+            data_entrega = raw_entrega
 
         rastreamento_final = link or rastreio
         table_data.append({

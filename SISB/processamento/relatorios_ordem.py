@@ -95,6 +95,14 @@ def _gerar_relatorio_ordem(tipo_fluxo, series_processadas, ordens_processadas, d
                     arquivo_conciso = os.path.join(pec_dir, "sisbajud_conciso_ultimo.txt")
                     with open(arquivo_conciso, 'w', encoding='utf-8') as f:
                         f.write(relatorio_conciso)
+                    try:
+                        import json as _json
+                        from datetime import datetime as _dt
+                        dig_meta = ''.join(ch for ch in str(numero_processo or '') if ch.isdigit())
+                        with open(os.path.join(pec_dir, "sisbajud_conciso_ultimo.meta.json"), 'w', encoding='utf-8') as fm:
+                            _json.dump({'numero_processo': dig_meta, 'gerado_em': _dt.now().isoformat()}, fm)
+                    except Exception:
+                        pass
                 except Exception as e_conciso:
                     if log:
                         logger.error(f'[SISBAJUD]  Erro ao salvar relatorio conciso: {e_conciso}')

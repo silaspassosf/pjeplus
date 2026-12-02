@@ -84,6 +84,120 @@ def _fechar_aba_se_extra(driver: Any, aba_original: Any) -> None:
         pass
 
 
+def _normalizar_texto_busca(texto: Any) -> str:
+    import unicodedata
+    texto = texto or ''
+    return ''.join(c for c in unicodedata.normalize('NFKD', str(texto)) if not unicodedata.combining(c)).lower()
+
+
+def _formatar_conteudo_bloqueio(texto: str) -> str:
+    import html
+    import re
+    limpo = html.unescape(re.sub(r'<[^>]+>', ' ', texto or ''))
+    limpo = re.sub(r'\s+', ' ', limpo).strip()
+    if not limpo:
+        return ''
+    paragrafos = [p.strip() for p in re.split(r'\n\s*\n', limpo) if p.strip()]
+    if not paragrafos:
+        paragrafos = [limpo]
+    partes = []
+    for paragrafo in paragrafos:
+        partes.append('<p>' + html.escape(paragrafo) + '</p>')
+    return ''.join(partes)
+
+
+def _obter_conteudo_bloqueio_via_api(driver: Any, numero_processo: Optional[str] = None, log: Any = None) -> Optional[str]:
+    """Lê despachos da timeline via API até achar 'convertido em penhora' e formata o trecho."""
+    if log is None:
+        def log(_msg): return None
+    try:
+        from Fix.variaveis import cliente_para, obter_texto_documento
+        from Fix.core import extrair_id_processo
+    except Exception as e:
+        log(f'[COMUNICACAO][API-FIRST][BLOQ] Falha ao importar helpers de conteúdo: {e}')
+        return None
+
+    try:
+        client = cliente_para(driver)
+        id_processo = extrair_id_processo(driver)
+        if not id_processo and numero_processo:
+            id_processo = client.id_processo_por_numero(str(numero_processo))
+    except Exception as e:
+        log(f'[COMUNICACAO][API-FIRST][BLOQ] Falha ao resolver processo para conteúdo: {e}')
+        return None
+    if not id_processo:
+        log('[COMUNICACAO][API-FIRST][BLOQ] id_processo não disponível para leitura de despacho')
+        return None
+
+    try:
+        timeline_dados = client.timeline(str(id_processo), buscarDocumentos=True, buscarMovimentos=False) or []
+    except Exception as e:
+        log(f'[COMUNICACAO][API-FIRST][BLOQ] Falha ao ler timeline via API: {e}')
+        return None
+
+    candidatos = []
+    for item in timeline_dados:
+        candidatos.append(item)
+        for anexo in item.get('anexos') or []:
+            candidatos.append(anexo)
+
+    alvo = 'convertido em penhora'
+    for doc in candidatos:
+        tipo = str(doc.get('tipo') or '').lower()
+        if 'despacho' not in tipo:
+            continue
+        doc_id = doc.get('id') or doc.get('idDocumento') or doc.get('idUnicoDocumento')
+        if not doc_id:
+            continue
+        try:
+            texto_doc = obter_texto_documento(client, str(id_processo), str(doc_id)) or ''
+        except Exception:
+            continue
+        if alvo not in _normalizar_texto_busca(texto_doc):
+            continue
+        log(f'[COMUNICACAO][API-FIRST][BLOQ] Despacho {doc_id} com trecho "convertido em penhora" localizado via API')
+        normalizado = _normalizar_texto_busca(texto_doc)
+        idx = normalizado.find(alvo)
+        inicio = max(0, idx - 700)
+        fim = min(len(texto_doc), idx + 1400)
+        trecho = texto_doc[inicio:fim].strip()
+        return _formatar_conteudo_bloqueio(trecho) or None
+
+    log('[COMUNICACAO][API-FIRST][BLOQ] Trecho "convertido em penhora" não encontrado nos despachos via API')
+    return None
+
+
+def _resolver_informados_via_api(driver: Any, destinatarios_param: Any, numero_processo: Optional[str] = None, log: Any = None) -> List[Dict[str, Any]]:
+    """Resolve destinatários 'informado' (sentença/decisão/despacho) 100% via API."""
+    if log is None:
+        def log(_msg): return None
+    dest_str = str(destinatarios_param or '').lower()
+    tipo_alvo = None
+    padrao = None
+    if 'suscitad' in dest_str:
+        padrao = r'\b(?:suscitad[oas]{1,2})\b'
+    if 'sentenca' in dest_str or 'sentença' in dest_str:
+        tipo_alvo = 'sentenca'
+    elif 'despacho' in dest_str:
+        tipo_alvo = 'despacho'
+    elif 'decisao' in dest_str or 'decisão' in dest_str:
+        tipo_alvo = 'decisao'
+    if not tipo_alvo:
+        return []
+    try:
+        from .comunicacao_destinatarios import _resolver_destinatarios_por_documento_api
+    except Exception as e:
+        log(f'[COMUNICACAO][API-FIRST][INFORMADO] Falha ao importar resolvedor informado: {e}')
+        return []
+    return _resolver_destinatarios_por_documento_api(
+        driver,
+        tipo_alvo,
+        numero_processo=numero_processo,
+        padrao_proximidade=padrao,
+        log=log,
+    ) or []
+
+
 def _aplicar_troca_modelo(driver: Any, modelo_troca: Optional[str], debug: bool, log_fn: Callable) -> None:
     from atos.comunicacao_finalizacao import _contar_linhas_correios, trocar_modelo_minuta
     from atos.comunicacao_preenchimento import aguardar_fechamento_dialogo_elaboracao, finalizar_minuta
@@ -230,6 +344,7 @@ def make_comunicacao_wrapper(
             'autor': 'A',
             'exequente': 'A',
             'polo_passivo': 'P',
+            'polo_passivo_2x': 'P',
             'passivo': 'P',
             'reu': 'P',
             'primeiro': 'P',
@@ -241,14 +356,44 @@ def make_comunicacao_wrapper(
         _todos_polo_api = _dest_norm_api != 'primeiro'
         _trocar_modelo_api = bool(overrides.get('trocar_modelo', trocar_modelo))
         _modelo_troca_api = overrides.get('modelo_troca_correios', modelo_troca_correios)
+        _conteudo_api: Optional[str] = None
+        _destinatarios_api: Optional[List[Dict[str, Any]]] = None
+        _polos_candidatos_api: Optional[List[str]] = None
+        _exigir_sp_api = False
+
+        if wrapper_name == 'pec_bloqueio':
+            try:
+                _conteudo_api = _obter_conteudo_bloqueio_via_api(driver, numero_processo=numero_processo, log=log_fn)
+            except Exception as e_conteudo:
+                log_fn(f'[COMUNICACAO][API-FIRST][BLOQ] Falha ao obter conteúdo via API: {e_conteudo}')
+                _conteudo_api = None
+            if _conteudo_api:
+                log_fn('[COMUNICACAO][API-FIRST][BLOQ] Conteúdo do despacho obtido via API — usando camada API para a minuta')
+
+        if wrapper_name == 'pec_cpgeral':
+            _polos_candidatos_api = ['T', 'P']
+            _exigir_sp_api = True
+
+        if wrapper_name in ('pec_sid', 'pec_idpj'):
+            try:
+                _destinatarios_api = _resolver_informados_via_api(driver, destinatarios_param, numero_processo=numero_processo, log=log_fn)
+            except Exception as e_inf:
+                log_fn(f'[COMUNICACAO][API-FIRST][INFORMADO] Falha ao resolver destinatários via API: {e_inf}')
+                _destinatarios_api = None
+            if _destinatarios_api:
+                _polo_api = 'P'
+                log_fn(f'[COMUNICACAO][API-FIRST][INFORMADO] {len(_destinatarios_api)} destinatário(s) resolvidos via API para a minuta')
+            else:
+                log_fn('[COMUNICACAO][API-FIRST][INFORMADO] Nenhum destinatário informado via API — mantendo fluxo DOM')
+
         _pode_pec_api = (
             not _em_aquecimento
-            and not coleta_conteudo
-            and not inserir_conteudo
+            and (not coleta_conteudo or bool(_conteudo_api))
+            and (not inserir_conteudo or bool(_conteudo_api))
             and not _pjdp_ativo_api
             and (not _trocar_modelo_api or bool(_modelo_troca_api))
-            and destinatarios_override is None
-            and _polo_api is not None
+            and (destinatarios_override is None or bool(_destinatarios_api))
+            and (_polo_api is not None or bool(_destinatarios_api))
             and bool(modelo_nome)
         )
         if _pode_pec_api:
@@ -260,6 +405,13 @@ def make_comunicacao_wrapper(
                         if isinstance(sigilo, str)
                         else bool(sigilo)
                     )
+                    _cliques_inf_efetivo = overrides.get('cliques_informado', cliques_informado)
+                    if _destinatarios_api:
+                        _repeticoes_api = 2 if str(_cliques_inf_efetivo).strip().lower() in ('2', '2x') else 1
+                    elif _dest_norm_api == 'polo_passivo_2x' or str(cliques_passivo_efetivo).strip().lower() in ('2', '2x'):
+                        _repeticoes_api = 2
+                    else:
+                        _repeticoes_api = 1
                     res_api = comunicacao_judicial_api(
                         driver,
                         tipo_expediente=tipo_expediente,
@@ -273,7 +425,12 @@ def make_comunicacao_wrapper(
                         trocar_modelo=_trocar_modelo_api,
                         modelo_troca_correios=_modelo_troca_api,
                         remover_endereco_invalido=bool(remover_invalido),
+                        exigir_endereco_sp=_exigir_sp_api,
                         tipo_prazo=str(tipo_prazo_efetivo or 'dias uteis'),
+                        conteudo_texto=_conteudo_api,
+                        destinatarios_alvo=_destinatarios_api,
+                        polos_candidatos=_polos_candidatos_api,
+                        repeticoes_destinatario=_repeticoes_api,
                     )
                     if res_api and res_api.get('ok'):
                         if _assinar_efetivo:

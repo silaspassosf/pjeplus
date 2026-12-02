@@ -634,7 +634,68 @@ def inicar_exec(driver, texto_normalizado: Optional[str] = None):
             logger.error('[FLUXO_PZ] inicar_exec: formulario de atividade NAO fechou apos %s — proxima GIGS pode gravar no formulario reaproveitado', rotulo)
         return fechou
 
-    if criar_gigs:
+    id_processo = None
+    client = None
+    rota = None
+    tem_pjdp = False
+    nome_pjdp = None
+    ok_argos = False
+    ok_sigilo = False
+    gigs_via_paralelo = False
+
+    try:
+        from Fix.core import extrair_id_processo
+        id_processo = extrair_id_processo(driver)
+        if id_processo:
+            client = cliente_para(driver)
+    except Exception as e:
+        logger.warning('[FLUXO_PZ] inicar_exec: extração id_processo/client falhou (%s)', e)
+
+    # Via paralela 100% API (pool de workers HTTP thread-safe via api/paralelo.py):
+    # executa simultaneamente GIGS Argos + GIGS xs sigilo + roteamento + checagem PJDP.
+    if id_processo and criar_gigs:
+        try:
+            from api.paralelo import executar_tarefas_paralelas_api
+            from atos.api_fluxos import api_fluxos_habilitada
+
+            if api_fluxos_habilitada():
+                d1, r1, o1 = parse_gigs_param('1/Ana Lucia/Argos')
+                d2, r2, o2 = parse_gigs_param('1//xs sigilo')
+                oj_proc = client.resolver_id_oj_processo(id_processo) if client is not None else None
+
+                res_par = executar_tarefas_paralelas_api(
+                    client or driver,
+                    {
+                        'argos': lambda c: c.criar_atividade_gigs_api(
+                            id_processo, o1 or '',
+                            dias=int(d1) if d1 is not None and str(d1).strip() != '' else None,
+                            id_oj=oj_proc, responsavel=r1,
+                        ),
+                        'sigilo': lambda c: c.criar_atividade_gigs_api(
+                            id_processo, o2 or '',
+                            dias=int(d2) if d2 is not None and str(d2).strip() != '' else None,
+                            id_oj=oj_proc, responsavel=r2,
+                        ),
+                        'rota': lambda c: decidir_rota_iniciar_exec(c, id_processo),
+                        'pjdp': lambda c: _polo_passivo_tem_pjdp(c, id_processo),
+                    },
+                    max_workers=4,
+                )
+                res_a = res_par.get('argos')
+                res_s = res_par.get('sigilo')
+                rota = res_par.get('rota')
+                tem_pjdp, nome_pjdp = res_par.get('pjdp') or (False, None)
+                ok_argos = bool(res_a and res_a.get('ok'))
+                ok_sigilo = bool(res_s and res_s.get('ok'))
+                gigs_via_paralelo = True
+                logger.info(
+                    '[FLUXO_PZ] inicar_exec [API-PARALELO]: argos=%s sigilo=%s rota=%s pjdp=%s (id=%s)',
+                    ok_argos, ok_sigilo, rota, tem_pjdp, id_processo,
+                )
+        except Exception as e_par:
+            logger.warning('[FLUXO_PZ] inicar_exec [API-PARALELO] fallback sequencial (%s)', e_par)
+
+    if criar_gigs and not ok_argos:
         try:
             d, r, o = parse_gigs_param('1/Ana Lucia/Argos')
             ok_argos = criar_gigs(driver, d, r, o)
@@ -642,12 +703,13 @@ def inicar_exec(driver, texto_normalizado: Optional[str] = None):
                 logger.info('[FLUXO_PZ] inicar_exec: GIGS Argos criada (%s/%s/%s)', d, r, o)
             else:
                 logger.error('[FLUXO_PZ] inicar_exec: criar_gigs Argos retornou False (%s/%s/%s)', d, r, o)
-            _fechar_formulario_gigs('GIGS Argos')
+            if not gigs_via_paralelo:
+                _fechar_formulario_gigs('GIGS Argos')
         except Exception as e:
             logger.error('[FLUXO_PZ] inicar_exec: falha ao criar GIGS Argos: %s', e)
             _fechar_formulario_gigs('erro em GIGS Argos')
 
-        # 2) GIGS xs sigilo — try isolado com 1 retry se falhar
+    if criar_gigs and not ok_sigilo:
         try:
             d2, r2, o2 = parse_gigs_param('1//xs sigilo')
             ok_sigilo = criar_gigs(driver, d2, r2, o2)
@@ -659,27 +721,22 @@ def inicar_exec(driver, texto_normalizado: Optional[str] = None):
                 logger.info('[FLUXO_PZ] inicar_exec: GIGS xs sigilo criada (%s/%s/%s)', d2, r2, o2)
             else:
                 logger.error('[FLUXO_PZ] inicar_exec: criar_gigs xs sigilo retornou False apos retry (%s/%s/%s)', d2, r2, o2)
-            _fechar_formulario_gigs('GIGS xs sigilo')
+            if not gigs_via_paralelo:
+                _fechar_formulario_gigs('GIGS xs sigilo')
         except Exception as e:
             logger.error('[FLUXO_PZ] inicar_exec: falha ao criar GIGS xs sigilo: %s', e)
             _fechar_formulario_gigs('erro em GIGS xs sigilo')
 
-    id_processo = None
-    client = None
-    rota = None
-    try:
-        from Fix.core import extrair_id_processo
-
-        id_processo = extrair_id_processo(driver)
-        if id_processo:
-            client = cliente_para(driver)
+    if rota is None and id_processo and client is not None:
+        try:
             rota = decidir_rota_iniciar_exec(client, id_processo)
             logger.info('[FLUXO_PZ] inicar_exec: rota por API=%s (id_processo=%s)', rota, id_processo)
-    except Exception as e:
-        logger.warning('[FLUXO_PZ] inicar_exec: roteamento por API indisponivel (%s)', e)
+        except Exception as e:
+            logger.warning('[FLUXO_PZ] inicar_exec: roteamento por API indisponivel (%s)', e)
 
     if criar_gigs and id_processo and client is not None:
-        tem_pjdp, nome_pjdp = _polo_passivo_tem_pjdp(client, id_processo)
+        if not gigs_via_paralelo:
+            tem_pjdp, nome_pjdp = _polo_passivo_tem_pjdp(client, id_processo)
         if tem_pjdp:
             try:
                 ok_pjdp = criar_gigs(driver, observacao=GIGS_OBS_PJDP_PASSIVO)
@@ -695,7 +752,8 @@ def inicar_exec(driver, texto_normalizado: Optional[str] = None):
                         GIGS_OBS_PJDP_PASSIVO,
                         nome_pjdp,
                     )
-                _fechar_formulario_gigs('GIGS PJDP')
+                if not gigs_via_paralelo:
+                    _fechar_formulario_gigs('GIGS PJDP')
             except Exception as e:
                 logger.error('[FLUXO_PZ] inicar_exec: falha ao criar GIGS PJDP: %s', e)
                 _fechar_formulario_gigs('erro em GIGS PJDP')

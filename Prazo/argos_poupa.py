@@ -345,8 +345,13 @@ def buscar_todas_reaproveitaveis(
         params.append(("pagina", str(pagina)))
         params.append(("tamanhoPagina", str(tamanho_pagina)))
 
-        r = client.sess.get(url, params=params, timeout=(10, DEFAULT_TIMEOUT_S))
+        r = client.sess.get(url, params=params, headers=_ARGOS_HEADERS_JSON, timeout=(10, DEFAULT_TIMEOUT_S))
         if not r.ok:
+            if r.status_code in (404, 502, 503, 504) and not (r.text or "").strip():
+                raise RuntimeError(
+                    f"Argos indisponível (HTTP {r.status_code} sem corpo em pje-argos-api; "
+                    f"o serviço /argos não respondeu — não é falha de parâmetros) (pág {pagina})"
+                )
             raise RuntimeError(f"HTTP {r.status_code} em consulta-tarefas-reaproveitaveis (pág {pagina})")
         data = r.json() or {}
         total_registros = int(data.get("totalRegistros") or total_registros)
@@ -526,12 +531,17 @@ def calcular_convenios_excluidos(
     return excluidos
 
 
+_ARGOS_HEADERS_JSON = {"Accept": "application/json", "X-Grau-Instancia": None}
+_ARGOS_HEADERS_BIN = {"Accept": "*/*", "X-Grau-Instancia": None}
+
+
 # ── Download e Merge de PDFs (PyMuPDF / fitz) ────────────────────────────────
 def _baixar_certidao_reaproveitamento(client: Any, numero_processo: str, ids_tarefas: Sequence[int]) -> bytes:
     url = client._url(f"/pje-argos-api/api/processos/{numero_processo}/tarefas-processo/certidao-avulsa-reaproveitamento")
     r = client.sess.post(
         url,
         json={"numeroProcesso": numero_processo, "idsTarefasReaproveitadas": list(ids_tarefas)},
+        headers=_ARGOS_HEADERS_BIN,
         timeout=(10, 30),
     )
     if not r.ok:
@@ -541,7 +551,7 @@ def _baixar_certidao_reaproveitamento(client: Any, numero_processo: str, ids_tar
 
 def _listar_arquivos_tarefa(client: Any, id_tarefa: Any, id_resultado: Any) -> List[Dict[str, Any]]:
     url = client._url(f"/pje-argos-api/api/tarefas/{id_tarefa}/resultados/{id_resultado}/arquivos")
-    r = client.sess.get(url, timeout=20)
+    r = client.sess.get(url, headers=_ARGOS_HEADERS_JSON, timeout=20)
     if not r.ok:
         return []
     data = r.json()
@@ -552,7 +562,7 @@ def _baixar_arquivo_anexo(client: Any, id_tarefa: Any, id_resultado: Any, id_arq
     url = client._url(
         f"/pje-argos-api/api/tarefas/{id_tarefa}/resultados/{id_resultado}/arquivos/{id_arquivo}/conteudo/download"
     )
-    r = client.sess.get(url, timeout=(10, 60))
+    r = client.sess.get(url, headers=_ARGOS_HEADERS_BIN, timeout=(10, 60))
     if not r.ok:
         raise RuntimeError(f"HTTP {r.status_code} ao baixar anexo {id_arquivo}")
     return r.content, (r.headers.get("content-type") or "").lower()

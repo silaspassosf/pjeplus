@@ -781,50 +781,75 @@ def _movimentar_processos_api(
     *,
     usar_endpoint_lote: bool = True,
     tag: str = "[PRAZO]",
+    max_workers: int = 4,
 ) -> Dict[str, Any]:
-    """Movimenta uma lista de processos via API para `nome_destino`.
+    """Movimenta uma lista de processos via API para `nome_destino` com pool paralelo.
 
     Usa `POST /tarefas/{tid}/movimentacoes` (endpoint nativo da movimentação em lote do PJe)
     com fallback automático para `transitar_tarefa_processo` caso o cliente não exponha o método.
     """
+    from api.paralelo import executar_lote_api
+
     movidos: List[str] = []
     bloqueados: List[str] = []
     falhas: List[Dict[str, Any]] = []
     tem_mov_lote = usar_endpoint_lote and hasattr(client, "movimentar_tarefa_lote_api")
 
-    for proc in processos:
+    def _mover_um(worker_client, proc):
         pid = proc.id_processo if hasattr(proc, "id_processo") else int(proc["id"])
         tid = proc.id_tarefa if hasattr(proc, "id_tarefa") else int(proc.get("idTarefa") or 0)
         num = proc.numero_processo if hasattr(proc, "numero_processo") else str(proc.get("numeroProcesso") or pid)
         if not tid:
-            falhas.append({"numero": num, "id": pid, "motivo": "id_tarefa_ausente"})
-            continue
+            return ("falha", {"numero": num, "id": pid, "motivo": "id_tarefa_ausente"})
         try:
             if tem_mov_lote:
-                res = client.movimentar_tarefa_lote_api(pid, tid, nome_destino)
+                res = worker_client.movimentar_tarefa_lote_api(pid, tid, nome_destino)
+                if (
+                    not res.get("ok")
+                    and res.get("motivo") != "bloqueado_outro_usuario"
+                    and hasattr(worker_client, "transitar_tarefa_processo")
+                ):
+                    logger.warning(
+                        "%s %s (id=%s) lote falhou (status=%s erro=%s) — tentando transição direta",
+                        tag, num, pid, res.get("status"), str(res.get("error"))[:200],
+                    )
+                    res = worker_client.transitar_tarefa_processo(
+                        pid, tid, nome_destino, verificar_bloqueio=True,
+                    )
             else:
-                res = client.transitar_tarefa_processo(
+                res = worker_client.transitar_tarefa_processo(
                     pid, tid, nome_destino, verificar_bloqueio=True,
                 )
             if res.get("ok"):
-                movidos.append(num)
                 logger.info(
                     "%s %s (id=%s) movido via API: %s → %s (%s)",
                     tag, num, pid, tid, res.get("id_tarefa_destino"),
                     res.get("nome_tarefa_destino") or nome_destino,
                 )
-            elif res.get("motivo") == "bloqueado_outro_usuario":
-                bloqueados.append(num)
+                return ("movido", num)
+            if res.get("motivo") == "bloqueado_outro_usuario":
                 logger.warning("%s %s (id=%s) bloqueado por outro usuário — pulado", tag, num, pid)
-            else:
-                motivo = res.get("motivo") or res.get("error") or res.get("status")
-                logger.warning("%s %s (id=%s) falha ao mover para '%s': %s", tag, num, pid, nome_destino, motivo)
-                falhas.append({"numero": num, "id": pid, "motivo": motivo})
+                return ("bloqueado", num)
+            motivo = res.get("motivo") or res.get("error") or res.get("status")
+            logger.warning(
+                "%s %s (id=%s) falha ao mover para '%s': %s (status=%s erro=%s)",
+                tag, num, pid, nome_destino, motivo, res.get("status"), str(res.get("error"))[:200],
+            )
+            return ("falha", {"numero": num, "id": pid, "motivo": motivo})
         except PermissionError:
             raise
         except Exception as exc:
             logger.error("%s %s (id=%s) exceção ao mover para '%s': %s", tag, num, pid, nome_destino, exc)
-            falhas.append({"numero": num, "id": pid, "motivo": str(exc)})
+            return ("falha", {"numero": num, "id": pid, "motivo": str(exc)})
+
+    resultados = executar_lote_api(client, processos, _mover_um, max_workers=max_workers)
+    for tipo_res, payload in resultados:
+        if tipo_res == "movido":
+            movidos.append(payload)
+        elif tipo_res == "bloqueado":
+            bloqueados.append(payload)
+        else:
+            falhas.append(payload)
 
     return {"movidos": movidos, "bloqueados": bloqueados, "falhas": falhas}
 

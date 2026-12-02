@@ -424,6 +424,65 @@ def estrategia_decisao_manifestar(driver, resultado_sisbajud, sigilo_anexos, tip
     return False
 
 
+def _preparar_relatorio_sisbajud_argos(driver, debug=False):
+    """Gera via API SISBAJUD o relatório conciso apenas com bloqueios APÓS a data da
+    expedição da ordem de pesquisa do processo atual, anexando em `driver._sisbajud_relatorio_conciso_atual`.
+    """
+    try:
+        driver._sisbajud_relatorio_conciso_atual = None
+    except Exception:
+        pass
+    try:
+        from .apoio_fluxos import _extrair_id_processo_da_url, _criar_api_client_local
+        from .sisb_argos_relatorio import gerar_relatorio_conciso_argos_api
+
+        id_proc = _extrair_id_processo_da_url(driver)
+        if not id_proc:
+            return ''
+        client = _criar_api_client_local(driver)
+        if not client:
+            return ''
+
+        proc = client.processo_por_id(str(id_proc)) or {}
+        numero_proc = str(proc.get('numero') or '')
+        if not numero_proc:
+            return ''
+
+        # Busca na timeline a data mais recente da expedição da "Ordem de pesquisa"
+        data_ordem_pesquisa = None
+        tl = client.timeline(str(id_proc), buscar_documentos=True, buscar_movimentos=False) or []
+        for doc in tl:
+            if not isinstance(doc, dict):
+                continue
+            tit = normalizar_texto(f"{doc.get('tipo') or ''} {doc.get('titulo') or ''}")
+            if 'ordem de pesquisa' in tit and 'devolucao' not in tit:
+                data_ordem_pesquisa = doc.get('data') or doc.get('dataInclusao')
+                if data_ordem_pesquisa:
+                    break
+
+        if debug:
+            logger.info(
+                '[ARGOS][SISB_REL] Gerando relatório conciso via API para %s (ordem_pesquisa=%s)',
+                numero_proc, data_ordem_pesquisa,
+            )
+
+        relatorio, _ = gerar_relatorio_conciso_argos_api(
+            numero_proc,
+            data_expedicao_pesquisa=data_ordem_pesquisa,
+            log=debug,
+        )
+        if relatorio:
+            dig = ''.join(ch for ch in numero_proc if ch.isdigit())
+            try:
+                driver._sisbajud_relatorio_conciso_atual = (dig, relatorio)
+            except Exception:
+                pass
+            return relatorio
+    except Exception as e:
+        logger.warning('[ARGOS][SISB_REL] Falha ao gerar relatório conciso via API: %s', e)
+    return ''
+
+
 def estrategia_tendo_em_vista_que(driver, resultado_sisbajud, sigilo_anexos, tipo_documento, texto_documento, debug=False):
     """Decisão com 'tendo em vista que' — analisa número de reclamadas e escolhe ação."""
     tipo_norm = normalizar_texto(str(tipo_documento or ''))
@@ -478,6 +537,7 @@ def estrategia_tendo_em_vista_que(driver, resultado_sisbajud, sigilo_anexos, tip
             else:
                 if debug:
                     logger.info('[ARGOS][REGRAS] Chamando ato_bloq (1 reclamada, SISBAJUD positivo/indefinido)')
+                _preparar_relatorio_sisbajud_argos(driver, debug=debug)
                 return _executar_ato_seguro(driver, ato_bloq, 'ato_bloq', debug=debug)
         else:
             if resultado_sisbajud != 'positivo':
@@ -487,6 +547,7 @@ def estrategia_tendo_em_vista_que(driver, resultado_sisbajud, sigilo_anexos, tip
             else:
                 if debug:
                     logger.info('[ARGOS][REGRAS] Chamando ato_bloq (multiplas reclamadas, SISBAJUD positivo/indefinido)')
+                _preparar_relatorio_sisbajud_argos(driver, debug=debug)
                 return _executar_ato_seguro(driver, ato_bloq, 'ato_bloq', debug=debug)
         return False
     return False

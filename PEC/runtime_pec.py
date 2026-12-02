@@ -402,7 +402,7 @@ def gerar_html_carta_para_juntada(dados):
 
         status = item.get('STATUS', '')
         falso_positivo = bool(item.get('FALSO_POSITIVO'))
-        is_devolvido = bool(re.search(r'devolvid[oa]', status, re.IGNORECASE) or falso_positivo)
+        is_devolvido = bool(re.search(r'devolvid[oa]|rejeitad[oa]', status, re.IGNORECASE) or falso_positivo)
 
         data_entrega = item.get('DATA_ENTREGA', '')
         if not is_devolvido and data_entrega:
@@ -452,7 +452,7 @@ def formatar_dados_ecarta(dados_mais_recentes, intimacoes_info, log=True):
                 break
     if data_base_prazo:
         tem_devolvido = any(
-            re.search(r'devolvid[oa]', item.get('STATUS', ''), re.IGNORECASE) or item.get('FALSO_POSITIVO')
+            re.search(r'devolvid[oa]|rejeitad[oa]', item.get('STATUS', ''), re.IGNORECASE) or item.get('FALSO_POSITIVO')
             for item in dados_mais_recentes
         )
         if tem_devolvido and not datas_entrega_validas:
@@ -503,7 +503,7 @@ def formatar_dados_ecarta(dados_mais_recentes, intimacoes_info, log=True):
 
         status = item.get('STATUS', '')
         falso_positivo = bool(item.get('FALSO_POSITIVO'))
-        is_devolvido = bool(re.search(r'devolvid[oa]', status, re.IGNORECASE) or falso_positivo)
+        is_devolvido = bool(re.search(r'devolvid[oa]|rejeitad[oa]', status, re.IGNORECASE) or falso_positivo)
 
         if not is_devolvido and item.get('DATA_ENTREGA'):
             bloco.append(f"    Data da entrega: {item.get('DATA_ENTREGA')}")
@@ -631,7 +631,7 @@ def _tem_resultado_negativo_por_destinatario(dados_mais_recentes):
             continue
         status = item.get('STATUS', '') or ''
         devolvido = bool(
-            re.search(r'devolvid[oa]', status, re.IGNORECASE) or item.get('FALSO_POSITIVO')
+            re.search(r'devolvid[oa]|rejeitad[oa]', status, re.IGNORECASE) or item.get('FALSO_POSITIVO')
         )
         grupos.setdefault(destinatario, []).append(devolvido)
     return any(todos and all(todos) for todos in grupos.values())

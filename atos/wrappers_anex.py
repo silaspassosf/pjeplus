@@ -55,6 +55,36 @@ def make_juntada_wrapper(
         fechar_eff = overrides.pop('fechar_aba_apos', fechar_aba_apos)
 
         if sisbajud_tipo:
+            # Certidão SISB via API-first (mesma camada de anex_ usada por anex_carta):
+            # cria/atualiza a minuta A com o modelo + relatório do clipboard, sem DOM.
+            _sigilo_on = str(sigilo_eff or '').strip().lower() in ('sim', 'true', '1', 's')
+            _assinar_on = str(assinar_eff or '').strip().lower() in ('sim', 'true', '1', 's')
+            if sisbajud_tipo == 'SISB' and not _assinar_on and modelo_eff:
+                try:
+                    from .api_fluxos import api_fluxos_habilitada, anexar_documento_api
+                    if api_fluxos_habilitada(None):
+                        from Fix.utils import obter_ultimo_conteudo_clipboard
+                        relatorio = obter_ultimo_conteudo_clipboard(numero_processo, debug=debug)
+                        if relatorio:
+                            res_api = anexar_documento_api(
+                                driver,
+                                tipo_doc=tipo_eff or 'Certidão',
+                                titulo=descricao_eff or 'Consulta SISBAJUD',
+                                modelo_nome=modelo_eff,
+                                substituir_termos={'--': relatorio},
+                                sigilo=_sigilo_on,
+                            )
+                            if res_api and res_api.get('ok'):
+                                logger.info(
+                                    '[ANEX][API-FIRST] ✅ %s concluído via API (idDoc=%s, modelo=%s, subs=%d)',
+                                    wrapper_name or modelo_eff,
+                                    res_api.get('id_documento'),
+                                    res_api.get('modelo'),
+                                    res_api.get('substituicoes', 0),
+                                )
+                                return True
+                except Exception as e_api:
+                    logger.warning('[ANEX][API-FIRST] Fallback para DOM (%s: %s)', type(e_api).__name__, e_api)
             from .anexos.anexos_sisbajud import _wrapper_sisbajud_generico
             return _wrapper_sisbajud_generico(
                 driver,

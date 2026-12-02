@@ -141,17 +141,38 @@ def substituir_termos_html(
 
 
 def _obter_usuario_logado(client: Any) -> Optional[Dict[str, Any]]:
-    """Obtém {id, nome, login} do usuário autenticado via pje-seguranca (sem gerar 500)."""
-    res = client.request_gateway("GET", "/pje-seguranca/api/token/usuario", timeout=10)
-    if res.get("ok") and isinstance(res.get("data"), dict):
-        d = res["data"]
-        uid = d.get("id") or d.get("idUsuario")
-        if uid:
-            return {
-                "id": int(uid),
-                "nome": d.get("nome") or d.get("nomeUsuario") or "",
-                "login": d.get("login") or d.get("cpf") or "",
-            }
+    """Extrai {id, nome, login} do JWT `access_token` local (sem chamada HTTP que gera 404)."""
+    try:
+        import base64
+        import json as _json
+        token_val = None
+        sess = getattr(client, "sess", None)
+        bctx = getattr(sess, "_browser_context", None)
+        if bctx is not None:
+            for c in (bctx.cookies() or []):
+                if str(c.get("name", "")).lower() == "access_token" and c.get("value"):
+                    token_val = str(c["value"])
+                    break
+        elif sess is not None and hasattr(sess, "cookies"):
+            cookies_obj = sess.cookies
+            if isinstance(cookies_obj, dict):
+                token_val = cookies_obj.get("access_token")
+            elif hasattr(cookies_obj, "get"):
+                token_val = cookies_obj.get("access_token")
+        if token_val and "." in token_val:
+            partes = token_val.split(".")
+            if len(partes) >= 2:
+                pad = "=" * (-len(partes[1]) % 4)
+                d = _json.loads(base64.urlsafe_b64decode(partes[1] + pad).decode("utf-8"))
+                uid = d.get("id") or d.get("idUsuario") or d.get("sub")
+                if uid and str(uid).isdigit():
+                    return {
+                        "id": int(uid),
+                        "nome": d.get("nome") or d.get("nomeUsuario") or d.get("name") or "",
+                        "login": d.get("login") or d.get("cpf") or d.get("preferred_username") or "",
+                    }
+    except Exception:
+        pass
     return None
 
 
@@ -174,6 +195,66 @@ def _obter_template_completo(
         return res["data"]
     return {}
 
+
+def _topicos_reais_da_minuta(
+    client: Any,
+    id_processo: str,
+    cod_tipo_minuta: str,
+    id_doc: Any,
+    meta: Dict[str, Any],
+    estrutura: Optional[Dict[str, Any]],
+    topicos_template: List[Dict[str, Any]],
+):
+    """Espelha `_obterTemplateMinuta` do pjeactions (api_engine.js).
+
+    Usa a estrutura EFETIVA devolvida pelo POST de metadados (não a padrão), mescla template
+    + tópicos já persistidos na minuta por `id` (evita PJE-006 "Tópico com id=N não foi informado")
+    e devolve (topicos, version, md5) frescos da minuta.
+    """
+    ex_data: Dict[str, Any] = {}
+    try:
+        res = client.request_gateway(
+            "GET", f"/pje-comum-api/api/processos/id/{id_processo}/documentos/minuta/{id_doc}", timeout=20
+        )
+        if res.get("ok") and isinstance(res.get("data"), dict):
+            ex_data = res["data"]
+    except Exception as e:
+        logger.warning("[ATO-API] Falha ao reler minuta %s: %s", id_doc, e)
+
+    id_est = ((meta.get("estruturaDocumento") or {}).get("id")) or ((estrutura or {}).get("id"))
+    tmpl_tops: List[Dict[str, Any]] = []
+    if id_est:
+        for _ in range(2):
+            tmpl = _obter_template_completo(client, id_processo, cod_tipo_minuta, int(id_est))
+            tops = [dict(t) for t in (tmpl.get("topicos") or []) if isinstance(t, dict)]
+            if tops:
+                tmpl_tops = tops
+                break
+    ex_tops = [dict(t) for t in (ex_data.get("topicos") or []) if isinstance(t, dict)]
+
+    def _chave(t: Dict[str, Any]) -> str:
+        k = t.get("idEstruturaDocumentoTopico")
+        return str(k) if k is not None else f"t:{t.get('titulo')}"
+
+    if tmpl_tops and ex_tops:
+        # Une por idEstruturaDocumentoTopico (o template não traz `id`); tópicos da minuta têm prioridade.
+        por_chave = {_chave(t): t for t in ex_tops}
+        topicos = [{**t, **por_chave[_chave(t)]} if _chave(t) in por_chave else dict(t) for t in tmpl_tops]
+        chaves = {_chave(t) for t in topicos}
+        topicos += [et for et in ex_tops if _chave(et) not in chaves]
+    elif tmpl_tops:
+        topicos = tmpl_tops
+    elif ex_tops:
+        topicos = ex_tops
+    else:
+        topicos = topicos_template
+    # PJE-006 "Tópico com id=N não foi informado": todo tópico editável precisa de `conteudo`.
+    for t in topicos:
+        if not t.get("somenteLeitura") and t.get("conteudo") is None:
+            t["conteudo"] = ""
+    version = ex_data.get("version") if ex_data.get("version") is not None else meta.get("version")
+    md5 = ex_data.get("md5") or meta.get("md5")
+    return topicos, version, md5
 
 def _obter_topicos_template(
     client: Any,
@@ -301,14 +382,15 @@ def anexar_documento_api(
     id_doc = res_meta["data"]["id"]
 
     # 4) Grava conteúdo HTML nos tópicos (inclui version/md5 retornados pelo metadados para evitar PJE-134)
+    topicos, _ver, _md5 = _topicos_reais_da_minuta(client, pid, "A", id_doc, res_meta["data"], estrutura, topicos)
     alvo_topico = next((t for t in topicos if not t.get("somenteLeitura")), topicos[0])
     alvo_topico["conteudo"] = html_final
     alvo_topico["dataModificacao"] = _iso_utc_agora()
     put_payload: Dict[str, Any] = {"topicos": topicos}
-    if res_meta["data"].get("version") is not None:
-        put_payload["version"] = res_meta["data"]["version"]
-    if res_meta["data"].get("md5"):
-        put_payload["md5"] = res_meta["data"]["md5"]
+    if _ver is not None:
+        put_payload["version"] = _ver
+    if _md5:
+        put_payload["md5"] = _md5
     res_put = client.request_gateway(
         "PUT",
         f"/pje-comum-api/api/processos/id/{pid}/documentos/minuta/{id_doc}",
@@ -354,6 +436,23 @@ def anex_carta_api(
 # 2. ATO_ (CLS-API + MINUTA M + INTIMAÇÕES + MOVIMENTOS VIA API)
 # ============================================================================
 
+def _familia_tarefa_minutar(conclusao_tipo: str, conclusao_api: Optional[str] = None) -> Optional[int]:
+    """Infere o idTarefa esperado (503 Despacho, 504 Decisão, 505 Sentença) a partir do tipo de conclusão."""
+    alvo = _norm(conclusao_api or conclusao_tipo or "")
+    if not alvo:
+        return 503
+    if "sentenc" in alvo:
+        return 505
+    if "despacho" in alvo:
+        return 503
+    if any(k in alvo for k in (
+        "decis", "sobrest", "suspens", "bacen", "idpj", "homolog", "admiss",
+        "extin", "embarg", "impugn", "agrav", "liminar", "tutela", "alvara", "libera",
+    )):
+        return 504
+    return None
+
+
 def _cls_api_puro(
     driver: Any,
     client: Any,
@@ -377,6 +476,10 @@ def _cls_api_puro(
         _achar_transicao,
     )
 
+    try:
+        driver._pje_api_moveu_para_elaborar = None
+    except Exception:
+        pass
     api = _ApiTarefas(driver, int(id_processo))
     tarefa = api.tarefa_atual()
     if not tarefa or not isinstance(tarefa.get("idTarefa"), int):
@@ -386,8 +489,26 @@ def _cls_api_puro(
     nome_tarefa = tarefa.get("nomeTarefa", "")
 
     if id_tarefa in TAREFAS_MINUTAR:
-        logger.info("[ATO-API] Já está em tarefa de minutar: %s (%s)", id_tarefa, nome_tarefa)
-    else:
+        fam_esperada = _familia_tarefa_minutar(conclusao_tipo, conclusao_api)
+        if fam_esperada and id_tarefa in (503, 504, 505) and id_tarefa != fam_esperada:
+            logger.info(
+                "[ATO-API] Em %s (%s) mas tipo '%s' exige %s — cancelando conclusão para trocar família",
+                id_tarefa, nome_tarefa, conclusao_tipo, fam_esperada,
+            )
+            trans_canc = api.transicoes(id_tarefa)
+            dest_canc = (
+                _achar_transicao(trans_canc, "Cancelar")
+                or _achar_transicao(trans_canc, TRANSICAO_ANALISE)
+            )
+            if dest_canc:
+                nova_canc = api.transitar_direto(id_tarefa, dest_canc)
+                if nova_canc and nova_canc.get("idTarefa"):
+                    id_tarefa = int(nova_canc["idTarefa"])
+                    nome_tarefa = nova_canc.get("nomeTarefa", "")
+                    logger.info("[ATO-API] Conclusão cancelada → %s (%s)", id_tarefa, nome_tarefa)
+        if id_tarefa in TAREFAS_MINUTAR:
+            logger.info("[ATO-API] Já está em tarefa de minutar: %s (%s)", id_tarefa, nome_tarefa)
+    if id_tarefa not in TAREFAS_MINUTAR:
         if not api.verificar_bloqueio(id_tarefa):
             raise RuntimeError(f"Tarefa {id_tarefa} ({nome_tarefa}) bloqueada ou inacessível")
 
@@ -444,6 +565,12 @@ def _cls_api_puro(
             raise RuntimeError(f"Falha em concluir_direto('{tipo_obj['nomeBotao']}')")
         id_tarefa = int(minuta["idTarefa"])
         logger.info("[ATO-API] Concluso '%s' → %s (%s)", tipo_obj["nomeBotao"], id_tarefa, minuta.get("nomeTarefa"))
+        # Marca que a própria API moveu o processo para Elaborar: se o restante do ato falhar,
+        # o fallback DOM NÃO pode tratar "já em elaborar" como ato cumprido.
+        try:
+            driver._pje_api_moveu_para_elaborar = str(id_processo)
+        except Exception:
+            pass
 
     # Desbloqueia/reserva a tarefa (PUT /processos/id/{id}/tarefas/{idTarefa}/)
     client.request_gateway(
@@ -546,14 +673,15 @@ def ato_judicial_api(
     id_doc = res_meta["data"]["id"]
 
     # 5) Salva corpo HTML (mantém todos os tópicos do template + version/md5 para evitar PJE-006/PJE-134)
+    topicos, _ver, _md5 = _topicos_reais_da_minuta(client, pid, "M", id_doc, res_meta["data"], estrutura, topicos)
     alvo_topico = next((t for t in topicos if not t.get("somenteLeitura")), topicos[0])
     alvo_topico["conteudo"] = html_final
     alvo_topico["dataModificacao"] = _iso_utc_agora()
     put_payload_m: Dict[str, Any] = {"topicos": topicos}
-    if res_meta["data"].get("version") is not None:
-        put_payload_m["version"] = res_meta["data"]["version"]
-    if res_meta["data"].get("md5"):
-        put_payload_m["md5"] = res_meta["data"]["md5"]
+    if _ver is not None:
+        put_payload_m["version"] = _ver
+    if _md5:
+        put_payload_m["md5"] = _md5
     res_put = client.request_gateway(
         "PUT",
         f"/pje-comum-api/api/processos/id/{pid}/documentos/minuta/{id_doc}",
@@ -693,14 +821,108 @@ def _meio_eh_correios(meio_obj: Dict[str, Any]) -> bool:
     return ("correio" in desc) or ("ecarta" in desc) or (sigla in ("c", "ec"))
 
 
-def _destinatario_tem_endereco_valido(dest: Dict[str, Any]) -> bool:
+def _endereco_eh_sp(end: Any) -> bool:
+    """Verifica se o endereço é de São Paulo (estado SP ou município de SP)."""
+    if not isinstance(end, dict):
+        return False
+    estado = end.get("estado") or {}
+    if isinstance(estado, dict):
+        if str(estado.get("sigla") or "").strip().upper() == "SP":
+            return True
+        if "sao paulo" in _norm(estado.get("descricao") or estado.get("nome") or ""):
+            return True
+    if str(end.get("uf") or "").strip().upper() == "SP":
+        return True
+    municipio = _norm(end.get("municipio") or end.get("cidade") or "")
+    return "sao paulo" in municipio or municipio == "sp"
+
+
+def _destinatario_tem_endereco_valido(dest: Dict[str, Any], exigir_sp: bool = False) -> bool:
     """Verifica se o destinatário possui endereço válido preenchido."""
     if dest.get("enderecoDesconhecido") is True:
         return False
     end = dest.get("endereco")
     if isinstance(end, dict):
-        return bool(end.get("id") or end.get("cep") or end.get("logradouro"))
-    return bool(end)
+        if not (end.get("id") or end.get("cep") or end.get("nroCep") or end.get("logradouro")):
+            return False
+        return _endereco_eh_sp(end) if exigir_sp else True
+    return bool(end) and (not exigir_sp or _endereco_eh_sp(end))
+
+
+_CEP_TRT_PADRAO = "01302906"
+
+
+def _resolver_endereco_trt(
+    client: Any,
+    proc_data: Dict[str, Any],
+    id_pessoa_dest: Any,
+    cep_trt: str = _CEP_TRT_PADRAO,
+) -> Optional[Dict[str, Any]]:
+    """Escolhe endereço do Tribunal (CEP 01302-906 / 'tribunal') na pessoa ou inclui via API de CEP.
+
+    Espelha `_selecionar_endereco_tribunal` + `_incluir_tribunal_por_cep` (atos/comunicacao_destinatarios.py):
+    1. Consulta `GET /pessoas/{idPessoa}/enderecos` e reutiliza se já houver endereço com CEP `01302-906`
+       ou logradouro contendo `'tribunal'`.
+    2. Caso contrário, busca `GET /pje-comum-api/api/cep/01302906` (`TRIBUNAL REGIONAL DO TRABALHO`,
+       CONSOLACAO, SAO PAULO/SP) e cadastra o endereço para a pessoa via `POST /enderecos`
+       (fallback `POST /pessoas/{idPessoa}/enderecos`).
+    """
+    cep_alvo = re.sub(r"\D", "", str(cep_trt or _CEP_TRT_PADRAO))
+
+    # 1) Procura endereço do tribunal já cadastrado na 1ª reclamada
+    if id_pessoa_dest:
+        res_ends = client.request_gateway("GET", f"/pje-comum-api/api/pessoas/{int(id_pessoa_dest)}/enderecos")
+        if res_ends.get("ok") and isinstance(res_ends.get("data"), list):
+            for e in res_ends["data"]:
+                if not isinstance(e, dict):
+                    continue
+                cep_e = re.sub(r"\D", "", str(e.get("nroCep") or ""))
+                logr_e = _norm(e.get("logradouro") or "")
+                if (cep_alvo and cep_e == cep_alvo) or "tribunal" in logr_e:
+                    logger.info("[API_FLUXOS][TRT] Endereço do tribunal já cadastrado reutilizado (id=%s, cep=%s)",
+                                e.get("id"), e.get("nroCep"))
+                    return e
+
+    # 2) Consulta dados oficiais do CEP 01302906 no PJe
+    res_cep = client.request_gateway("GET", f"/pje-comum-api/api/cep/{cep_alvo}")
+    cep_data = res_cep.get("data") if (res_cep.get("ok") and isinstance(res_cep.get("data"), dict)) else {}
+    nro_cep_fmt = cep_data.get("numero") or f"{cep_alvo[:5]}-{cep_alvo[5:]}"
+    payload_novo: Dict[str, Any] = {
+        "logradouro": cep_data.get("nomeLogradouro") or "TRIBUNAL REGIONAL DO TRABALHO",
+        "numero": "",
+        "complemento": "",
+        "bairro": cep_data.get("nomeBairro") or "CONSOLACAO",
+        "idMunicipio": int(cep_data.get("idMunicipio") or 4689),
+        "municipio": cep_data.get("nomeMunicipio") or "SAO PAULO",
+        "estado": {
+            "id": int(cep_data.get("idEstado") or 26),
+            "sigla": cep_data.get("siglaUf") or "SP",
+            "descricao": cep_data.get("nomeEstado") or "SÃO PAULO",
+        },
+        "pais": {"id": 271, "codigo": "076", "descricao": "Brasil"},
+        "nroCep": nro_cep_fmt,
+        "correspondencia": False,
+        "situacao": "P",
+    }
+    if id_pessoa_dest:
+        payload_novo["idPessoa"] = int(id_pessoa_dest)
+        for ep in (
+            f"/pje-comum-api/api/pessoas/{int(id_pessoa_dest)}/enderecos",
+            "/pje-comum-api/api/enderecos",
+        ):
+            res_add = client.request_gateway(
+                "POST",
+                ep,
+                json_data=payload_novo,
+                headers={"Content-Type": "application/json"},
+            )
+            if res_add.get("ok") and isinstance(res_add.get("data"), dict) and res_add["data"].get("id"):
+                logger.info("[API_FLUXOS][TRT] Endereço do tribunal (CEP %s) incluído via %s (id=%s)",
+                            nro_cep_fmt, ep, res_add["data"].get("id"))
+                return res_add["data"]
+
+    logger.info("[API_FLUXOS][TRT] Usando payload de endereço do tribunal (CEP %s)", nro_cep_fmt)
+    return payload_novo
 
 
 def comunicacao_judicial_api(
@@ -719,7 +941,12 @@ def comunicacao_judicial_api(
     trocar_modelo: bool = False,
     modelo_troca_correios: Optional[str] = None,
     remover_endereco_invalido: bool = False,
+    exigir_endereco_sp: bool = False,
     tipo_prazo: str = "dias uteis",
+    conteudo_texto: Optional[str] = None,
+    destinatarios_alvo: Optional[List[Any]] = None,
+    polos_candidatos: Optional[List[str]] = None,
+    repeticoes_destinatario: int = 1,
 ) -> Dict[str, Any]:
     """Cria minuta(s) de comunicação processual (temporario=True, sem assinar) 100% via API.
 
@@ -770,25 +997,99 @@ def comunicacao_judicial_api(
     )
     tipo_documento_obj = doc_te_entry.get("tipoDocumentoProcesso") or doc_te_entry.get("tipoDocumento") or doc_te_entry
 
-    # 4) Destinatários elegíveis do polo desejado
-    res_dest = client.request_gateway(
-        "GET",
-        f"/pje-comum-api/api/comunicacoesprocessuais/{pid}/destinatarios",
-        params={"pagina": 1, "tamanhoPagina": 50, "polos": polo},
-    )
-    if not res_dest.get("ok") or not res_dest.get("data"):
-        raise RuntimeError(f"Erro em destinatarios: {res_dest.get('error')}")
-    dest_raw = res_dest["data"]
-    chave_polo = {"A": "ATIVO", "P": "PASSIVO", "T": "TERCEIROS"}.get(str(polo).upper(), "PASSIVO")
-    if isinstance(dest_raw, dict):
-        bloco_polo = dest_raw.get(chave_polo) or dest_raw
-        dest_lista = bloco_polo.get("resultado") if isinstance(bloco_polo, dict) else []
-    else:
-        dest_lista = dest_raw or []
+    # 4) Destinatários elegíveis do polo desejado (com candidatos condicionais, ex.: T -> P para CP)
+    polos_tentados: List[str] = []
+    for _p in [polo] + [str(p) for p in (polos_candidatos or [])]:
+        _p = str(_p).strip().upper()
+        if _p and _p not in polos_tentados:
+            polos_tentados.append(_p)
+    dest_lista: List[Dict[str, Any]] = []
+    fallback_nao_elegivel: List[Dict[str, Any]] = []
+    polo_usado = str(polo).upper()
+    chave_polo = {"A": "ATIVO", "P": "PASSIVO", "T": "TERCEIROS"}.get(polo_usado, "PASSIVO")
+    for polo_tentado in polos_tentados:
+        res_dest = client.request_gateway(
+            "GET",
+            f"/pje-comum-api/api/comunicacoesprocessuais/{pid}/destinatarios",
+            params={"pagina": 1, "tamanhoPagina": 50, "polos": polo_tentado},
+        )
+        if not res_dest.get("ok") or not res_dest.get("data"):
+            continue
+        dest_raw = res_dest["data"]
+        chave_tentada = {"A": "ATIVO", "P": "PASSIVO", "T": "TERCEIROS"}.get(polo_tentado, "PASSIVO")
+        if isinstance(dest_raw, dict):
+            bloco_polo = dest_raw.get(chave_tentada) or dest_raw
+            lista_tentada = bloco_polo.get("resultado") if isinstance(bloco_polo, dict) else []
+        else:
+            lista_tentada = dest_raw or []
+        if not lista_tentada:
+            continue
+        if remover_endereco_invalido and exigir_endereco_sp:
+            lista_elegivel = [d for d in lista_tentada if _destinatario_tem_endereco_valido(d, exigir_sp=True)]
+            if lista_elegivel:
+                dest_lista = lista_elegivel
+                polo_usado = polo_tentado
+                chave_polo = chave_tentada
+                break
+            if not fallback_nao_elegivel:
+                fallback_nao_elegivel = lista_tentada
+            continue
+        dest_lista = lista_tentada
+        polo_usado = polo_tentado
+        chave_polo = chave_tentada
+        break
+    if not dest_lista and fallback_nao_elegivel:
+        dest_lista = fallback_nao_elegivel
     if not dest_lista:
-        raise RuntimeError(f"Nenhum destinatário encontrado no polo {polo} ({chave_polo}) para processo {pid}")
+        raise RuntimeError(f"Nenhum destinatário encontrado no polo {polos_tentados} para processo {pid}")
 
-    alvos = dest_lista if todos_polo else dest_lista[:1]
+    # Destinatários informados (ex.: sentença por contexto) substituem a seleção por polo.
+    if destinatarios_alvo:
+        alvos_norm = {_norm(a) for a in destinatarios_alvo if a and not isinstance(a, dict)}
+        alvos_docs = set()
+        alvos_ids = set()
+        for alvo in destinatarios_alvo:
+            if not isinstance(alvo, dict):
+                continue
+            for campo in ("idPessoa", "id"):
+                try:
+                    valor_id = int(alvo.get(campo) or 0)
+                except Exception:
+                    valor_id = 0
+                if valor_id:
+                    alvos_ids.add(valor_id)
+            for campo in ("nome_oficial", "nome_identificado", "nome", "nomeParte"):
+                valor = _norm(alvo.get(campo) or "")
+                if valor:
+                    alvos_norm.add(valor)
+            for campo in ("documento", "documento_normalizado", "cpfCnpj", "cpfCnj"):
+                valor_doc = _norm(alvo.get(campo) or "")
+                if valor_doc:
+                    alvos_docs.add(valor_doc)
+                    alvos_norm.add(valor_doc)
+        alvos_norm.discard("")
+
+        def _destino_alvo(dest: Dict[str, Any]) -> bool:
+            id_pessoa = dest.get("idPessoa") or (dest.get("pessoa") or {}).get("id")
+            if id_pessoa and int(id_pessoa) in alvos_ids:
+                return True
+            nome_dest = _norm(dest.get("nome") or dest.get("nomeParte") or "")
+            if nome_dest and nome_dest in alvos_norm:
+                return True
+            doc = _norm(dest.get("documento") or dest.get("cpfCnpj") or dest.get("cpfCnj") or "")
+            if doc and any(a and a in doc for a in alvos_norm):
+                return True
+            docs_dest = {
+                _norm(dest.get("documento") or ""),
+                _norm((dest.get("parteProcessualResumo") or {}).get("numeroDocumentoPrincipal") or ""),
+            }
+            return bool(docs_dest & alvos_docs)
+
+        dest_lista = [d for d in dest_lista if _destino_alvo(d)]
+        if not dest_lista:
+            raise RuntimeError(f"Nenhum destinatário informado encontrado no polo {polo_usado} para processo {pid}")
+
+    alvos = dest_lista if (todos_polo or destinatarios_alvo) else dest_lista[:1]
 
     # 5) Papel signatário + usuário logado + template P + modelos HTML
     res_papel = client.request_gateway(
@@ -798,7 +1099,7 @@ def comunicacao_judicial_api(
     )
     papel_ident = "USUARIO"
     if res_papel.get("ok") and isinstance(res_papel.get("data"), list) and res_papel["data"]:
-        papel_ident = res_papel["data"][0].get("identificador") or "USUARIO"
+        papel_ident = res_papel["data"][0].get("nome") or res_papel["data"][0].get("identificador") or "USUARIO"
     usuario_logado = _obter_usuario_logado(client)
 
     res_param_p = client.request_gateway("GET", f"/pje-comum-api/api/processos/id/{pid}/documentos/minuta/P/parametros")
@@ -813,6 +1114,18 @@ def comunicacao_judicial_api(
     html_padrao_raw = obter_corpo_modelo(client, modelo_padrao["id"], pid, substituir_variaveis=True)
     html_padrao, n_subs = substituir_termos_html(html_padrao_raw, substituir_termos)
 
+    def _aplicar_conteudo(html: str) -> str:
+        if not conteudo_texto:
+            return html
+        for marcador in ("##", "{conteudo}", "{CONTEUDO}", "%CONTEUDO%", "<!--CONTEUDO-->"):
+            if marcador in html:
+                return html.replace(marcador, conteudo_texto, 1)
+        if "</body>" in html:
+            return html.replace("</body>", conteudo_texto + "</body>", 1)
+        return html + conteudo_texto
+
+    html_padrao = _aplicar_conteudo(html_padrao)
+
     html_correios: Optional[str] = None
     modelo_correios_titulo: Optional[str] = None
 
@@ -822,6 +1135,7 @@ def comunicacao_judicial_api(
             mod_c = buscar_modelo_por_nome(client, trt_host, modelo_troca_correios)
             raw_c = obter_corpo_modelo(client, mod_c["id"], pid, substituir_variaveis=True)
             html_correios, _ = substituir_termos_html(raw_c, substituir_termos)
+            html_correios = _aplicar_conteudo(html_correios)
             modelo_correios_titulo = mod_c["titulo"]
         return (html_correios or html_padrao), (modelo_correios_titulo or modelo_padrao["titulo"])
 
@@ -834,14 +1148,19 @@ def comunicacao_judicial_api(
     minutas_existentes = res_minutas_pec.get("data") if (res_minutas_pec.get("ok") and isinstance(res_minutas_pec.get("data"), list)) else []
 
     tp_norm = _norm(tipo_prazo)
-    if "sem" in tp_norm:
-        codigo_tipo_prazo = "S"
+    if "sem" in tp_norm or str(cod_te).upper() == "M":
+        codigo_tipo_prazo_base = "S"
     elif "corrid" in tp_norm:
-        codigo_tipo_prazo = "C"
+        codigo_tipo_prazo_base = "X"
+    elif "certa" in tp_norm:
+        codigo_tipo_prazo_base = "C"
     else:
-        codigo_tipo_prazo = "D"
+        codigo_tipo_prazo_base = "D"
 
     forcar_correios = bool(endereco_tipo and "correio" in _norm(endereco_tipo))
+    forcar_trt = bool(endereco_tipo and _norm(endereco_tipo) == "trt")
+    qtd_rep = max(1, int(repeticoes_destinatario or 1))
+    minutas_usadas_idx: set = set()
     expedientes: List[Dict[str, Any]] = []
     destinatarios_resumo: List[str] = []
     meios_resumo: List[str] = []
@@ -850,7 +1169,7 @@ def comunicacao_judicial_api(
 
     for dest in alvos:
         tipo_dest_obj = dest.get("tipoDestinatario") or {}
-        id_tipo_dest = tipo_dest_obj.get("id") or dest.get("idTipoDestinatario") or (2 if polo == "P" else 1)
+        id_tipo_dest = tipo_dest_obj.get("id") or dest.get("idTipoDestinatario") or (2 if polo_usado == "P" else 1)
         id_pessoa_dest = dest.get("idPessoa") or (dest.get("pessoa") or {}).get("id")
         hab_meio = str(bool(dest.get("habilitadaMeioExpedicao", dest.get("domicilioEletronico", True)))).lower()
 
@@ -874,8 +1193,13 @@ def comunicacao_judicial_api(
             meio_obj = res_meios["data"][0]
 
         eh_correios = _meio_eh_correios(meio_obj)
-        if remover_endereco_invalido and eh_correios and not _destinatario_tem_endereco_valido(dest):
-            logger.info("[API_FLUXOS] Destinatário Correios sem endereço válido ignorado: %s", dest.get("nome"))
+        meio_inner = meio_obj.get("meioExpedicao") or {}
+        cod_meio = str(meio_inner.get("codigo") or "").upper()
+        tipo_exp_cod = str((meio_inner.get("tipoExpedicao") or {}).get("codigo") or "").upper()
+        eh_fisico = (tipo_exp_cod == "F") or (cod_meio in ("M", "C"))
+
+        if remover_endereco_invalido and eh_correios and not _destinatario_tem_endereco_valido(dest, exigir_sp=exigir_endereco_sp):
+            logger.info("[API_FLUXOS] Destinatário Correios sem endereço válido (SP=%s) ignorado: %s", exigir_endereco_sp, dest.get("nome"))
             continue
 
         res_mat = client.request_gateway(
@@ -887,111 +1211,109 @@ def comunicacao_judicial_api(
             raise RuntimeError(f"Erro em expedientesmateria/{meio_obj['id']}: {res_mat.get('error')}")
         materia_obj = res_mat["data"][0]
 
+        sem_prazo_efetivo = (
+            codigo_tipo_prazo_base == "S"
+            or (materia_obj.get("tipoPrazo") == "SEM_PRAZO" and bool(materia_obj.get("bloqueiaPrazo")))
+        )
+        codigo_tipo_prazo = "S" if sem_prazo_efetivo else codigo_tipo_prazo_base
+        mult_auto = int(dest.get("prazoExpedienteAutomatico") or 1)
+        prazo_legal = 0 if sem_prazo_efetivo else int(prazo) * (mult_auto if mult_auto > 0 else 1)
+
         if trocar_modelo and modelo_troca_correios and eh_correios:
             html_final, titulo_modelo_usado = _obter_html_correios()
             qtd_correios_trocados += 1
         else:
             html_final, titulo_modelo_usado = html_padrao, modelo_padrao["titulo"]
 
-        topicos_p = [dict(t) for t in topicos_base]
-        minuta_match = None
-        for m_ex in minutas_existentes:
-            epp_ex = m_ex.get("expedienteParteProcessual") or {}
-            id_pes_ex = (epp_ex.get("pessoaParte") or {}).get("id")
-            if id_pes_ex == id_pessoa_dest and (m_ex.get("tipoDocumento") or {}).get("id") == tipo_documento_obj.get("id"):
-                minuta_match = m_ex
-                break
+        end_trt_cache = _resolver_endereco_trt(client, proc_data, id_pessoa_dest) if (eh_fisico and forcar_trt) else None
 
-        if minuta_match:
-            expediente = dict(minuta_match)
-            expediente["processo"] = {"id": int(pid), "valorDaCausa": proc_data.get("valorDaCausa") or 0.01}
-            expediente["expedienteMateria"] = materia_obj
-            expediente["papelAssinatura"] = {"identificador": papel_ident}
-            expediente["anexosPdf"] = expediente.get("anexosPdf") or []
-            doc_min_ex = dict(expediente.get("documentoMinuta") or {})
-            tops_ex = [dict(t) for t in (doc_min_ex.get("topicos") or topicos_p)]
-            alvo_t = next((t for t in tops_ex if not t.get("somenteLeitura")), tops_ex[0])
-            alvo_t["conteudo"] = html_final
-            alvo_t["dataModificacao"] = _iso_utc_agora()
-            doc_min_ex["topicos"] = tops_ex
-            expediente["documentoMinuta"] = doc_min_ex
-            epp_ex = dict(expediente.get("expedienteParteProcessual") or {})
-            epp_ex.pop("destinatario", None)
-            epp_ex.pop("pessoal", None)
-            epp_ex["codigoTipoPrazo"] = codigo_tipo_prazo
-            epp_ex["prazoLegal"] = int(prazo)
-            expediente["expedienteParteProcessual"] = epp_ex
-            expediente_parte = epp_ex
-        else:
+        for _ in range(qtd_rep):
+            minuta_match = None
+            for idx_m, m_ex in enumerate(minutas_existentes):
+                if idx_m in minutas_usadas_idx:
+                    continue
+                epp_ex = m_ex.get("expedienteParteProcessual") or {}
+                id_pes_ex = (epp_ex.get("pessoaParte") or {}).get("id")
+                if id_pes_ex == id_pessoa_dest and (m_ex.get("tipoDocumento") or {}).get("id") == tipo_documento_obj.get("id"):
+                    minuta_match = m_ex
+                    minutas_usadas_idx.add(idx_m)
+                    break
+
+            doc_min_base = dict((minuta_match or {}).get("documentoMinuta") or {})
+            tops_src = doc_min_base.get("topicos") or topicos_base
+            topicos_p = [dict(t) for t in tops_src]
+            for t in topicos_p:
+                if not t.get("somenteLeitura") and t.get("conteudo") is None:
+                    t["conteudo"] = ""
             alvo_topico_p = next((t for t in topicos_p if not t.get("somenteLeitura")), topicos_p[0])
             alvo_topico_p["conteudo"] = html_final
             alvo_topico_p["dataModificacao"] = _iso_utc_agora()
 
-            res_meta_p = client.request_gateway(
-                "POST",
-                f"/pje-comum-api/api/processos/id/{pid}/documentos/minuta/P/metadados",
-                json_data={
-                    "responder": True,
-                    "estruturaDocumento": estrutura_p,
-                    "numComentariosNaoLidos": 0,
-                    "tipoArquivo": "HTML",
-                    "tipo": tipo_documento_obj.get("nomeTipoProcessoDocumento", subtipo),
-                    "anexos": [],
-                    "idTipo": int(tipo_documento_obj["id"]),
-                    "titulo": tipo_documento_obj.get("nomeTipoProcessoDocumento", subtipo),
-                    "sigiloso": bool(sigilo),
-                },
-                headers={"Content-Type": "application/json"},
-            )
-            doc_minuta: Dict[str, Any] = {"topicos": topicos_p}
-            if tmpl_p.get("conteudoCabecalho"):
+            doc_minuta: Dict[str, Any] = dict(doc_min_base)
+            doc_minuta["topicos"] = topicos_p
+            if tmpl_p.get("conteudoCabecalho") and not doc_minuta.get("conteudoCabecalho"):
                 doc_minuta["conteudoCabecalho"] = tmpl_p["conteudoCabecalho"]
-            doc_pdf_meta = None
-            if res_meta_p.get("ok") and isinstance(res_meta_p.get("data"), dict):
-                doc_pdf_meta = res_meta_p["data"]
-                id_doc_p = doc_pdf_meta["id"]
-                put_p: Dict[str, Any] = {"topicos": topicos_p}
-                if doc_pdf_meta.get("version") is not None:
-                    put_p["version"] = doc_pdf_meta["version"]
-                if doc_pdf_meta.get("md5"):
-                    put_p["md5"] = doc_pdf_meta["md5"]
-                res_put_p = client.request_gateway(
-                    "PUT",
-                    f"/pje-comum-api/api/processos/id/{pid}/documentos/minuta/{id_doc_p}",
-                    json_data=put_p,
-                    headers={"Content-Type": "application/json"},
-                )
-                if res_put_p.get("ok") and isinstance(res_put_p.get("data"), dict):
-                    doc_minuta = res_put_p["data"]
+
+            doc_pdf_base = dict((minuta_match or {}).get("documentoProcessualPDF") or {
+                "idProcesso": int(pid),
+                "tipoArquivo": "HTML",
+                "sigiloso": bool(sigilo),
+                "anexos": [],
+                "responder": True,
+                "numComentariosNaoLidos": 0,
+                "estruturaDocumento": estrutura_p,
+            })
+            doc_pdf_base.update({
+                "idTipoDocumento": int(tipo_documento_obj["id"]),
+                "idTipo": int(tipo_documento_obj["id"]),
+                "codigoTipoDocumento": tipo_documento_obj.get("codigoDocumento"),
+                "tipo": tipo_documento_obj.get("nomeTipoProcessoDocumento", subtipo),
+                "titulo": tipo_documento_obj.get("nomeTipoProcessoDocumento", subtipo),
+                "sigiloso": bool(sigilo),
+            })
 
             resumo_parte = dest.get("parteProcessualResumo") or {}
-            pessoa_parte: Dict[str, Any] = {"id": id_pessoa_dest}
+            pessoa_parte: Dict[str, Any] = {"id": id_pessoa_dest or 0}
             if dest.get("documento"):
                 pessoa_parte["documentoIdentificacaoPrincipal"] = dest["documento"]
 
-            expediente_parte = {
-                "idDestinatarioExpedienteDomicilioEletronico": 0,
-                "idDestinatarioExpedienteCorreiosEcarta": 0,
+            expediente_parte: Dict[str, Any] = {
                 "codigoTipoPrazo": codigo_tipo_prazo,
                 "fechado": False,
                 "nomeParte": dest.get("nome") or dest.get("nomeParte") or "",
-                "prazoLegal": int(prazo),
-                "prazoExpedienteAutomatico": int(dest.get("prazoExpedienteAutomatico") or 1),
+                "prazoLegal": prazo_legal,
+                "prazoExpedienteAutomatico": mult_auto,
                 "pessoaParte": pessoa_parte,
-                "idParteProcessual": resumo_parte.get("idProcessoParte") or dest.get("idParteProcesso") or dest.get("id"),
+                "idDestinatarioExpedienteDomicilioEletronico": int(dest.get("idDestinatarioExpedienteDomicilioEletronico") or 0) if cod_meio == "G" else -1,
+                "idDestinatarioExpedienteCorreiosEcarta": -1 if cod_meio == "C" else 0,
             }
+            if cod_meio == "G" and meio_obj.get("idConfiguracaoExpedicaoSistemaExterno") is not None:
+                expediente_parte["idConfiguracaoExpedicaoSistemaExterno"] = meio_obj["idConfiguracaoExpedicaoSistemaExterno"]
+
+            id_parte_proc = resumo_parte.get("idProcessoParte") or dest.get("idParteProcesso") or dest.get("id")
+            if id_parte_proc is not None:
+                expediente_parte["idParteProcessual"] = id_parte_proc
+            if eh_fisico:
+                if forcar_trt and end_trt_cache:
+                    expediente_parte["endereco"] = end_trt_cache
+                elif dest.get("endereco"):
+                    expediente_parte["endereco"] = dest["endereco"]
             if dest.get("email"):
                 expediente_parte["email"] = dest["email"]
             if dest.get("nomeFantasia"):
                 expediente_parte["nomeFantasia"] = dest["nomeFantasia"]
-            if dest.get("endereco"):
-                expediente_parte["endereco"] = dest["endereco"]
+            if dest.get("procuradoria"):
+                expediente_parte["procuradoria"] = dest["procuradoria"]
 
-            expediente = {
-                "processo": {
-                    "id": int(pid),
-                    "valorDaCausa": proc_data.get("valorDaCausa") or 0.01,
-                },
+            if minuta_match and isinstance(minuta_match.get("expedienteParteProcessual"), dict):
+                epp_ant = minuta_match["expedienteParteProcessual"]
+                if epp_ant.get("idProcessoParteExpediente"):
+                    expediente_parte["idProcessoParteExpediente"] = epp_ant["idProcessoParteExpediente"]
+                if eh_fisico and epp_ant.get("idProcessoParteExpedienteEndereco"):
+                    expediente_parte["idProcessoParteExpedienteEndereco"] = epp_ant["idProcessoParteExpedienteEndereco"]
+
+            expediente: Dict[str, Any] = {
+                "processo": {"id": int(pid)},
                 "enviadoParaCentralPje2": False,
                 "tipoDocumento": tipo_documento_obj,
                 "temporario": True,
@@ -1001,18 +1323,19 @@ def comunicacao_judicial_api(
                 "papelAssinatura": {"identificador": papel_ident},
                 "impresso": False,
                 "expedienteParteProcessual": expediente_parte,
+                "documentoProcessualPDF": doc_pdf_base,
                 "documentoMinuta": doc_minuta,
-                "anexosPdf": [],
+                "anexosPdf": (minuta_match or {}).get("anexosPdf") or [],
             }
-            if doc_pdf_meta:
-                expediente["documentoProcessualPDF"] = doc_pdf_meta
+            if minuta_match and minuta_match.get("id") is not None:
+                expediente["id"] = minuta_match["id"]
             if usuario_logado:
                 expediente["usuarioAssinatura"] = usuario_logado
 
-        expedientes.append(expediente)
-        destinatarios_resumo.append(expediente_parte.get("nomeParte") or "")
-        meios_resumo.append((meio_obj.get("meioExpedicao") or {}).get("descricao") or "")
-        modelos_usados.append(titulo_modelo_usado)
+            expedientes.append(expediente)
+            destinatarios_resumo.append(expediente_parte.get("nomeParte") or "")
+            meios_resumo.append((meio_obj.get("meioExpedicao") or {}).get("descricao") or "")
+            modelos_usados.append(titulo_modelo_usado)
 
     if not expedientes:
         raise RuntimeError(f"Nenhum expediente elegível após filtros para processo {pid}")

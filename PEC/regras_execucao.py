@@ -239,7 +239,9 @@ def _sob_n(driver, atv):
         ok = mov_sob(driver, atv.numero_processo, atv.observacao, debug=True)
         if not ok:
             _log.error(f'[SOB] mov_sob FALHOU para {atv.numero_processo} com obs="{atv.observacao}"')
-        return ok
+            return False
+        apagar_gigs_alvo(driver, atv)
+        return True
     except Exception as e:
         _log.error(f'[SOB] mov_sob EXCEÇÃO para {atv.numero_processo}: {e}')
         import traceback
@@ -312,16 +314,75 @@ def fechar_driver_sisbajud_compartilhado():
             _shared_driver_sisb = None
 
 
-def _sisbajud_minuta(driver, atv):
+def _obs_da_atividade(atv) -> str:
+    if atv is None:
+        return ''
+    if isinstance(atv, dict):
+        return str(atv.get('observacao') or '')
+    return str(getattr(atv, 'observacao', '') or '')
+
+
+def _minuta_bloqueio_api_first(driver, atv, prazo_dias):
+    from SISB.api_series import (
+        filtrar_reus_teimosinha,
+        interpretar_observacao_teimosinha,
+        minuta_bloqueio_via_api,
+    )
     from SISB.core import minuta_bloqueio_amanha
-    return _executar_sisbajud(driver, atv, lambda d, dados_processo, driver_pje, log, fechar_driver:
-                              minuta_bloqueio_amanha(d, dados_processo, driver_pje, log, fechar_driver, prazo_dias=30))
+
+    obs = _obs_da_atividade(atv)
+    regra_obs = interpretar_observacao_teimosinha(obs)
+    protocolar_auto = bool(regra_obs.get('protocolar', True))
+
+    def _fn(d, dados_processo, driver_pje, log, fechar_driver):
+        dados_alvo = dict(dados_processo or {})
+        reus_orig = list(dados_alvo.get('reu') or [])
+        reus_filtrados = filtrar_reus_teimosinha(reus_orig, regra_obs)
+        excluidos_obs = [r for r in reus_orig if r not in reus_filtrados]
+        resto_obs = str((regra_obs or {}).get('resto') or '')
+        if excluidos_obs and re.search(r'\b(?:falid[ao]s?|falencia|massa\s+falida|recuperacao\s+judicial)\b', resto_obs):
+            dados_alvo['_reus_excluidos_falencia'] = excluidos_obs
+        if not regra_obs.get('regra_direta', True):
+            logger.info(
+                '[SISBAJUD][OBS] obs=%r regra_direta=False protocolar=%s motivo=%s reus=%d->%d',
+                obs, protocolar_auto, regra_obs.get('motivo'), len(reus_orig), len(reus_filtrados),
+            )
+            if (
+                (regra_obs.get('indices_incluir') is not None or regra_obs.get('indices_excluir'))
+                and not reus_filtrados
+                and not dados_alvo.get('_reus_excluidos_falencia')
+            ):
+                return {
+                    'status': 'erro',
+                    'erros': [f"Filtro de observação ({regra_obs.get('motivo')}) resultou em 0 réus (total={len(reus_orig)})"],
+                }
+        dados_alvo['reu'] = reus_filtrados
+
+        res_api = minuta_bloqueio_via_api(
+            driver=d, dados_processo=dados_alvo, driver_pje=driver_pje,
+            log=log, prazo_dias=prazo_dias, protocolar=protocolar_auto, observacao=obs,
+        )
+        if isinstance(res_api, dict) and res_api.get('status') == 'concluido':
+            return res_api
+        salvou_alguma = False
+        if isinstance(res_api, dict):
+            salvou_alguma = any((res_api.get(k) or {}).get('salva') for k in ('minuta_1', 'minuta_2'))
+        if salvou_alguma:
+            logger.info('[SISBAJUD][API] Minuta parcial via API — sem fallback DOM para evitar duplicidade')
+            return res_api
+        logger.info('[SISBAJUD][API] Minuta via API não concluída (%s) — fallback DOM',
+                    res_api.get('erros') if isinstance(res_api, dict) else res_api)
+        return minuta_bloqueio_amanha(d, dados_alvo, driver_pje, log, fechar_driver, prazo_dias=prazo_dias)
+
+    return _executar_sisbajud(driver, atv, _fn)
+
+
+def _sisbajud_minuta(driver, atv):
+    return _minuta_bloqueio_api_first(driver, atv, 30)
 
 
 def _sisbajud_minuta_60(driver, atv):
-    from SISB.core import minuta_bloqueio_amanha
-    return _executar_sisbajud(driver, atv, lambda d, dados_processo, driver_pje, log, fechar_driver:
-                              minuta_bloqueio_amanha(d, dados_processo, driver_pje, log, fechar_driver, prazo_dias=60))
+    return _minuta_bloqueio_api_first(driver, atv, 60)
 
 
 def _sisbajud_processar_ordem(driver, atv):
@@ -331,7 +392,7 @@ def _sisbajud_processar_ordem(driver, atv):
 
 def _sisbajud_extrair_dados(driver, atv):
     from SISB.api_dados import executar_extracao_dados_sisb_api
-    obs = (atv or {}).get('observacao') or ''
+    obs = _obs_da_atividade(atv)
     return _executar_sisbajud(
         driver, atv,
         lambda d, dados_processo, driver_pje, log, fechar_driver:
@@ -360,14 +421,183 @@ def _xs_parcial(driver, atv):
     return _normalizar_resultado_acao(ato_bloq(driver))
 
 
+def _norm_obs_gigs(texto: Any) -> str:
+    """Normaliza observação de GIGS (sem acentos, minúscula, espaços colapsados)."""
+    import unicodedata
+    s = unicodedata.normalize('NFKD', str(texto or ''))
+    s = ''.join(ch for ch in s if not unicodedata.combining(ch))
+    return re.sub(r'\s+', ' ', s).strip().lower()
+
+
+def apagar_gigs_alvo(
+    driver: Any,
+    atv: Any = None,
+    observacao: Optional[str] = None,
+    *,
+    apenas_exato: bool = False,
+    dry_run: bool = False,
+    log: bool = True,
+) -> bool:
+    """Apaga via API SOMENTE o GIGS que casa com a observação alvo da regra.
+
+    Estratégia segura (nunca apaga GIGS de outras observações):
+    1. Se `atv` traz `id_atividade` e sua `observacao` casa com `observacao` alvo
+       (ou nenhuma `observacao` diferente foi passada), exclui diretamente esse
+       `id_atividade` via `DELETE /pje-gigs-api/api/atividade/{id}`.
+    2. Caso contrário, lista `atividades_gigs(id_processo)` via API, prioriza
+       match exato da observação normalizada (ou substring se `apenas_exato=False`),
+       e exclui exclusivamente as atividades casadas.
+    """
+    from Fix.core import extrair_id_processo
+    from Fix.variaveis import cliente_para
+
+    if isinstance(atv, dict):
+        id_atv = atv.get('id_atividade') or atv.get('id')
+        id_proc = atv.get('id_processo')
+        obs_atv = str(atv.get('observacao') or '')
+    elif atv is not None:
+        id_atv = getattr(atv, 'id_atividade', None)
+        id_proc = getattr(atv, 'id_processo', None)
+        obs_atv = str(getattr(atv, 'observacao', '') or '')
+    else:
+        id_atv = None
+        id_proc = None
+        obs_atv = ''
+
+    obs_alvo_bruta = observacao if observacao is not None else obs_atv
+    obs_alvo = _norm_obs_gigs(obs_alvo_bruta)
+    if not obs_alvo:
+        if log:
+            logger.warning('[PEC][GIGS] apagar_gigs_alvo abortado: observação alvo vazia.')
+        return False
+
+    try:
+        client = cliente_para(driver)
+    except Exception as e:
+        if log:
+            logger.error(f'[PEC][GIGS] Falha ao obter cliente API para apagar GIGS: {e}')
+        return False
+
+    obs_atv_norm = _norm_obs_gigs(obs_atv)
+    casa_atv = bool(
+        obs_atv_norm
+        and (
+            obs_atv_norm == obs_alvo
+            or (not apenas_exato and (obs_alvo in obs_atv_norm or obs_atv_norm in obs_alvo))
+        )
+    )
+
+    if id_atv is not None and (observacao is None or casa_atv):
+        if dry_run:
+            if log:
+                logger.info(f'[PEC][GIGS][DRY-RUN] Excluiria id_atividade={id_atv} (obs={obs_atv!r})')
+            return True
+        try:
+            res = client.excluir_atividade_gigs(id_atv)
+            if res.get('ok'):
+                if log:
+                    logger.info(
+                        f'[PEC][GIGS] GIGS alvo excluído via API: id={id_atv} (obs={obs_atv or obs_alvo_bruta!r})'
+                    )
+                return True
+            if log:
+                logger.warning(
+                    f'[PEC][GIGS] Falha ao excluir id={id_atv} (status={res.get("status")}): {res.get("error")}'
+                )
+            return False
+        except Exception as e:
+            if log:
+                logger.error(f'[PEC][GIGS] Erro ao excluir id={id_atv} via API: {e}')
+            return False
+
+    if not id_proc:
+        id_proc = extrair_id_processo(driver)
+    if not id_proc:
+        m = re.search(r'/processo/(\d+)', getattr(driver, 'current_url', '') or '')
+        if m:
+            id_proc = m.group(1)
+    if not id_proc:
+        if log:
+            logger.warning(f'[PEC][GIGS] id_processo indisponível para buscar GIGS alvo ({obs_alvo_bruta!r}).')
+        return False
+
+    atividades = client.atividades_gigs(str(id_proc))
+    if not atividades:
+        if log:
+            logger.info(f'[PEC][GIGS] Nenhuma atividade GIGS encontrada no processo {id_proc}.')
+        return False
+
+    abertas = [
+        a for a in atividades
+        if isinstance(a, dict)
+        and not any(s in str(a.get('statusAtividade') or '').upper() for s in ('CONCLU', 'CANCELA'))
+    ]
+
+    exatas = [a for a in abertas if _norm_obs_gigs(a.get('observacao')) == obs_alvo]
+    candidatas = exatas
+    if not candidatas and not apenas_exato:
+        candidatas = [a for a in abertas if obs_alvo in _norm_obs_gigs(a.get('observacao'))]
+
+    if not candidatas:
+        if log:
+            logger.info(
+                f'[PEC][GIGS] Nenhum GIGS aberto casou com observação alvo {obs_alvo_bruta!r} '
+                f'(proc={id_proc}, abertas={len(abertas)}).'
+            )
+        return False
+
+    ok_todas = True
+    for item in candidatas:
+        aid = item.get('id')
+        if aid is None:
+            continue
+        if dry_run:
+            if log:
+                logger.info(
+                    f'[PEC][GIGS][DRY-RUN] Excluiria id={aid} (obs={item.get("observacao")!r})'
+                )
+            continue
+        try:
+            res = client.excluir_atividade_gigs(aid)
+            if res.get('ok'):
+                if log:
+                    logger.info(
+                        f'[PEC][GIGS] GIGS alvo excluído via API: id={aid} '
+                        f'(obs={item.get("observacao")!r}, alvo={obs_alvo_bruta!r})'
+                    )
+            else:
+                ok_todas = False
+                if log:
+                    logger.warning(
+                        f'[PEC][GIGS] Falha ao excluir id={aid} (status={res.get("status")}): {res.get("error")}'
+                    )
+        except Exception as e:
+            ok_todas = False
+            if log:
+                logger.error(f'[PEC][GIGS] Erro ao excluir id={aid} via API: {e}')
+
+    return ok_todas
+
+
 def _xs_sigilo(driver, atv):
-    """xs sigilo: aplica comunicação de sigilo e move para Aguardando Prazo."""
+    """xs sigilo: aplica comunicação de sigilo, move para Aguardando Prazo e apaga o GIGS alvo via API."""
     from atos.wrappers_pec import pec_sigilo
     from atos.movimentos_fluxo import movimentar_inteligente
 
     return _executar_passos(
         lambda: pec_sigilo(driver),
         lambda: movimentar_inteligente(driver, 'Aguardando Prazo'),
+        lambda: apagar_gigs_alvo(driver, atv, observacao='xs sigilo'),
+    )
+
+
+def _xs_exequente_pessoal(driver, atv):
+    """xs exequente pessoal: aplica pec_exeq e apaga o GIGS alvo via API."""
+    from atos.wrappers_pec import pec_exeq
+
+    return _executar_passos(
+        lambda: pec_exeq(driver),
+        lambda: apagar_gigs_alvo(driver, atv),
     )
 
 
@@ -385,6 +615,15 @@ def _xs_pesq(driver, atv):
     reutiliza a função completa que já existe no fluxo p2b (Prazo/p2b_gateway)."""
     from Prazo.p2b_gateway import inicar_exec
     return inicar_exec(driver)
+
+
+def _xs_saldo_alvara(driver, atv):
+    """xs + parcela / xs + saldo / xs + vencimento prazo (em qualquer ordem):
+    consulta saldo no Alvará Eletrônico (SISCONDJ) via API e executa Siscon+Lib0 (com saldo)
+    ou Despacho Parcela xsparcela (sem saldo), 100% via camada API."""
+    from PEC.saldo_alvara import executar_saldo_alvara_api
+    num_proc = getattr(atv, 'numero_processo', None) if atv is not None else None
+    return executar_saldo_alvara_api(driver, numero_processo=num_proc)
 
 
 try:
@@ -448,7 +687,7 @@ registry.register(r'\bpec\s+dec\b|\bxs\s+pec\s+dec\b',                 'comunica
 registry.register(r'\bpec\s+idpj\b|\bxs\s+pec\s+idpj\b',               'comunicacoes', _w(_a(w, 'pec_editalidpj')))
 registry.register(r'\bxs\s+bloq\b|\bpec\s+bloq\b',                     'comunicacoes', _w(_a(w, 'pec_bloqueio')))
 registry.register(r'\bxs\s+sigilo\b',                                   'xs_sigilo', _xs_sigilo)
-registry.register(r'\bexequente\s+pessoal\b|\bpessoal\s+exequente\b',    'comunicacoes', _w(_a(w, 'pec_exeq')))
+registry.register(r'\bexequente\s+pessoal\b|\bpessoal\s+exequente\b',    'comunicacoes', _xs_exequente_pessoal)
 registry.register(r'\bxs\s+audx\b|\baudx\b|\baud\s+x\b',               'outros',   _audx_mov_int)
 registry.register(r'\bxs\s+parcial\b',                                  'outros',   _xs_parcial)
 registry.register(r'\bmeios\b',                                         'outros',   _xs_meios)
@@ -457,6 +696,11 @@ registry.register(r'\bsociot\b',                                       'outros',
 registry.register(r'\bempresa\s*termo\b|\btermoempresa\b',              'outros',   _empresa_termo)
 registry.register(r'\bmov\s+exec\b',                                    'outros',   _mov_exec)
 registry.register(r'\bxs\s+(?:pesq|pesquisa)\b',                        'outros',   _xs_pesq)
+registry.register(
+    r'(?:\bxs\b.*\bparcela\b|\bparcela\b.*\bxs\b|\bxs\b.*\bsaldo\b|\bsaldo\b.*\bxs\b|\bxs\b.*\bvencimento\b.*\bprazo\b|\bvencimento\b.*\bprazo\b.*\bxs\b)',
+    'outros',
+    _xs_saldo_alvara,
+)
 registry.register(r'\b(?:xs\s+)?p(?:ag|g)to\s+desp(?:acho)?\b|\b(?:xs\s+)?desp(?:acho)?\s+p(?:ag|g)to\b', 'outros', _ato_pagto)
 registry.register(r'\b(?:xs\s+)?dev\s+cp\b',                               'outros', _xs_dev_cp)
 registry.register(r'\b(?:xs\s+)?reitmdd\b',                                'outros', _reitmdd)
@@ -597,15 +841,66 @@ def _match_def_sob(texto_norm: str, chave: str) -> bool:
     return any(gerar_regex_geral(termo).search(texto_norm) for termo in DEF_SOB_TERMOS[chave])
 
 
-def _extrair_decisao_sobrestamento_api(driver: Any, timeout: int = 10) -> Optional[str]:
-    """Extrai conteúdo da decisão de sobrestamento via API REST + pdfplumber."""
+def _formatar_data_item_timeline_api(doc: Any, texto_fallback: Optional[str] = None) -> Optional[str]:
+    """Extrai data em formato 'dd/mm/yyyy' de um item da timeline da API do PJe (ou do texto da decisão)."""
+    if isinstance(doc, dict):
+        for campo in ('data', 'dataJuntada', 'dataAssinatura', 'dataInclusao', 'dataHora', 'dataCriacao'):
+            val = doc.get(campo)
+            if val is None or val == '':
+                continue
+            if isinstance(val, (int, float)) and val > 0:
+                try:
+                    ts = val / 1000.0 if val > 10_000_000_000 else float(val)
+                    return datetime.fromtimestamp(ts).strftime('%d/%m/%Y')
+                except Exception:
+                    continue
+            s = str(val).strip()
+            m_iso = re.match(r'^(\d{4})-(\d{2})-(\d{2})', s)
+            if m_iso:
+                return f'{m_iso.group(3)}/{m_iso.group(2)}/{m_iso.group(1)}'
+            m_br = re.search(r'(\d{2})/(\d{2})/(\d{4})', s)
+            if m_br:
+                return m_br.group(0)
+
+    if texto_fallback:
+        meses = {
+            'janeiro': '01', 'fevereiro': '02', 'marco': '03', 'março': '03',
+            'abril': '04', 'maio': '05', 'junho': '06', 'julho': '07',
+            'agosto': '08', 'setembro': '09', 'outubro': '10',
+            'novembro': '11', 'dezembro': '12',
+        }
+        m_ext = re.search(
+            r'(\d{1,2})\s+de\s+(janeiro|fevereiro|mar[çc]o|abril|maio|junho|julho|agosto|setembro|outubro|novembro|dezembro)\s+de\s+(\d{4})',
+            texto_fallback,
+            re.IGNORECASE,
+        )
+        if m_ext:
+            mes = meses.get(m_ext.group(2).lower())
+            if mes:
+                return f'{int(m_ext.group(1)):02d}/{mes}/{m_ext.group(3)}'
+        m_br = re.search(r'\b(\d{2})/(\d{2})/(\d{4})\b', texto_fallback)
+        if m_br:
+            return m_br.group(0)
+
+    return None
+
+
+def _extrair_decisao_sobrestamento_api(
+    driver: Any,
+    timeout: int = 10,
+    retornar_data: bool = False,
+) -> Any:
+    """Extrai conteúdo (e opcionalmente data dd/mm/yyyy) da decisão de sobrestamento via API REST + pdfplumber."""
+    def _vazio():
+        return (None, None) if retornar_data else None
+
     try:
         from Fix.variaveis import session_from_driver
 
         m = re.search(r'/processo/(\d+)', driver.current_url)
         if not m:
             logger.warning('[DEF_SOB_API] id_processo não detectado na URL')
-            return None
+            return _vazio()
         id_processo = m.group(1)
 
         sess, host = session_from_driver(driver)
@@ -619,12 +914,12 @@ def _extrair_decisao_sobrestamento_api(driver: Any, timeout: int = 10) -> Option
             r = sess.get(url_timeline, timeout=timeout)
             if r.status_code == 401:
                 logger.warning('[DEF_SOB_API] Sessão expirada (401)')
-                return None
+                return _vazio()
             r.raise_for_status()
             timeline = r.json()
         except Exception as e:
             logger.warning(f'[DEF_SOB_API] timeline HTTP error: {e}')
-            return None
+            return _vazio()
 
         doc = None
         for item in timeline:
@@ -644,8 +939,9 @@ def _extrair_decisao_sobrestamento_api(driver: Any, timeout: int = 10) -> Option
 
         if not doc:
             logger.warning('[DEF_SOB_API] Nenhuma decisão encontrada na timeline')
-            return None
+            return _vazio()
 
+        data_api = _formatar_data_item_timeline_api(doc)
         id_doc = str(doc.get('id') or doc.get('idDocumento') or '')
 
         url_conteudo = f'{base}/pje-comum-api/api/processos/id/{id_processo}/documentos/id/{id_doc}/conteudo'
@@ -655,22 +951,24 @@ def _extrair_decisao_sobrestamento_api(driver: Any, timeout: int = 10) -> Option
             pdf_bytes = r.content
         except Exception as e:
             logger.warning(f'[DEF_SOB_API] /conteudo download error: {e}')
-            return None
+            return (None, data_api) if retornar_data else None
 
         if not pdf_bytes or not pdf_bytes.startswith(b'%PDF'):
             logger.warning(f'[DEF_SOB_API] Não é PDF válido')
-            return None
+            return (None, data_api) if retornar_data else None
 
         from Mandado.apoio_fluxos import _extrair_texto_pdf_bytes
         texto = _extrair_texto_pdf_bytes(pdf_bytes, log=True)
         if texto:
-            logger.debug(f'[DEF_SOB_API] Texto extraído: {len(texto)} chars')
-            return texto
+            if not data_api:
+                data_api = _formatar_data_item_timeline_api(doc, texto_fallback=texto)
+            logger.debug(f'[DEF_SOB_API] Texto extraído: {len(texto)} chars | data={data_api}')
+            return (texto, data_api) if retornar_data else texto
 
-        return None
+        return (None, data_api) if retornar_data else None
     except Exception as e:
         logger.error(f'[DEF_SOB_API] Erro geral: {e}')
-        return None
+        return _vazio()
 
 
 def def_sob(driver: Any, numero_processo: str, observacao: str, debug: bool = False, timeout: int = 10) -> bool:
@@ -692,7 +990,10 @@ def def_sob(driver: Any, numero_processo: str, observacao: str, debug: bool = Fa
 
     texto = None
     try:
-        texto = _extrair_decisao_sobrestamento_api(driver, timeout=timeout)
+        texto, data_api_str = _extrair_decisao_sobrestamento_api(driver, timeout=timeout, retornar_data=True)
+        if not data_decisao_str and data_api_str:
+            data_decisao_str = data_api_str
+            logger.info(f'[DEF_SOB] Data da decisão obtida via API: {data_decisao_str}')
         if texto and len(texto.strip()) > 50:
             logger.info(f'[DEF_SOB] Extração via API bem-sucedida ({len(texto)} chars)')
     except Exception as e:

@@ -119,14 +119,9 @@ def _inserir_relatorio_conciso_sisbajud(driver, numero_processo=None, conteudo_r
         if conteudo_relatorio:
             conteudo = conteudo_relatorio
         else:
-            base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-            arquivo_conciso = os.path.join(base_dir, "PEC", "sisbajud_conciso_ultimo.txt")
-
-            if not os.path.exists(arquivo_conciso):
+            conteudo = _ler_relatorio_conciso_do_processo(driver=driver, numero_processo=numero_processo)
+            if not conteudo:
                 return False
-
-            with open(arquivo_conciso, 'r', encoding='utf-8') as f:
-                conteudo = f.read()
 
         if not conteudo:
             return False
@@ -149,6 +144,86 @@ def _inserir_relatorio_conciso_sisbajud(driver, numero_processo=None, conteudo_r
             import traceback
             traceback.print_exc()
         return False
+
+
+def _numero_processo_atual_digitos(driver) -> str:
+    """Extrai dígitos do número CNJ do processo atual a partir da API/título/URL para validar o relatório."""
+    if not driver:
+        return ''
+    try:
+        from Fix.core import extrair_id_processo
+        from Fix.variaveis import cliente_para
+        pid = extrair_id_processo(driver)
+        if pid:
+            c = cliente_para(driver)
+            proc = c.processo_por_id(str(pid)) or {}
+            num = proc.get('numero') or ''
+            dig = ''.join(ch for ch in str(num) if ch.isdigit())
+            if len(dig) >= 15:
+                return dig
+    except Exception:
+        pass
+    return ''
+
+
+def _ler_relatorio_conciso_do_processo(driver=None, numero_processo=None) -> str:
+    """Retorna o relatório conciso somente se pertencer ao processo atual (evita colar de outro processo)."""
+    import json
+    import os
+
+    dig_alvo = ''.join(ch for ch in str(numero_processo or '') if ch.isdigit())
+    if not dig_alvo and driver is not None:
+        dig_alvo = _numero_processo_atual_digitos(driver)
+
+    # 1) Prioriza relatório gerado em memória para o processo atual (ex.: Mandado/Argos)
+    mem = getattr(driver, '_sisbajud_relatorio_conciso_atual', None) if driver is not None else None
+    if isinstance(mem, tuple) and len(mem) == 2 and mem[1]:
+        dig_mem = ''.join(ch for ch in str(mem[0] or '') if ch.isdigit())
+        if not dig_alvo or not dig_mem or dig_mem == dig_alvo:
+            return str(mem[1]).strip()
+
+    # 2) Arquivo PEC/sisbajud_conciso_ultimo.txt — exige meta.json do mesmo processo
+    base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    arquivo_conciso = os.path.join(base_dir, "PEC", "sisbajud_conciso_ultimo.txt")
+    arquivo_meta = os.path.join(base_dir, "PEC", "sisbajud_conciso_ultimo.meta.json")
+    if not os.path.exists(arquivo_conciso):
+        return ''
+    if dig_alvo:
+        if not os.path.exists(arquivo_meta):
+            logger.warning('[ATO_BLOQ] Ignorando sisbajud_conciso_ultimo.txt sem meta.json (evita colar relatório de outro processo)')
+            return ''
+        try:
+            with open(arquivo_meta, 'r', encoding='utf-8') as fm:
+                meta = json.load(fm) or {}
+            dig_meta = ''.join(ch for ch in str(meta.get('numero_processo') or '') if ch.isdigit())
+            if dig_meta != dig_alvo:
+                logger.warning(
+                    '[ATO_BLOQ] Ignorando sisbajud_conciso_ultimo.txt de outro processo (meta=%s != atual=%s)',
+                    dig_meta, dig_alvo,
+                )
+                return ''
+        except Exception:
+            return ''
+    with open(arquivo_conciso, 'r', encoding='utf-8') as f:
+        return (f.read() or '').strip()
+
+
+def _obter_substituicoes_relatorio_conciso_api(driver=None):
+    """Fornece `{'--': html}` para `ato_judicial_api` sem precisar abrir CKEditor DOM."""
+    import html as _html
+    try:
+        conteudo = _ler_relatorio_conciso_do_processo(driver=driver)
+        if not conteudo:
+            return {}
+        if '<' in conteudo and '>' in conteudo:
+            return {'--': conteudo}
+        linhas = [_html.escape(ln) for ln in conteudo.splitlines()]
+        return {'--': '<br>'.join(linhas)}
+    except Exception:
+        return {}
+
+
+_inserir_relatorio_conciso_sisbajud.obter_substituicoes_api = _obter_substituicoes_relatorio_conciso_api
 
 ato_bloq = make_ato_wrapper(
     conclusao_tipo='Despacho',
@@ -411,6 +486,17 @@ ato_parcela = make_ato_wrapper(
     modelo_nome='xsparcof',
     prazo=12,
     marcar_pec=True,
+    movimento=None,
+    gigs=None,
+    marcar_primeiro_destinatario=False
+)
+
+ato_parcof = make_ato_wrapper(
+    conclusao_tipo='Despacho',
+    modelo_nome='taparc',
+    prazo=11,
+    descricao='Falta parcela ou penhora mensal',
+    marcar_pec=False,
     movimento=None,
     gigs=None,
     marcar_primeiro_destinatario=False

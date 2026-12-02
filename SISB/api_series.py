@@ -1,6 +1,7 @@
 """SISB/api_series.py — leitura das séries da Teimosinha por API."""
 
 import logging
+import re
 from datetime import datetime, timedelta
 
 logger = logging.getLogger(__name__)
@@ -1113,6 +1114,753 @@ def processar_series_via_api(series, decisao, token=None, dados_bloqueios=None,
             'ordens_desbloqueadas': ordens_desbloqueadas,
         },
     }
+
+
+def _http_post(url, headers, payload, timeout):
+    import requests
+    r = requests.post(url, headers=headers, json=payload, timeout=timeout)
+    return r.status_code, r.text
+
+
+def _post_json_api(url, token, payload, timeout=30, http_post=None, log=True, tentativas=3):
+    import json
+    tok = _resolver_token(token, log=log)
+    if not tok:
+        raise RuntimeError('token SISBAJUD indisponível')
+    headers = {'Accept': 'application/json', 'Content-Type': 'application/json', 'Authorization': 'Bearer %s' % tok}
+    poster = http_post or _http_post
+    ultimo_erro = None
+    for tentativa in range(1, max(1, int(tentativas)) + 1):
+        try:
+            status, texto = poster(url, headers, payload, timeout)
+        except Exception as e:
+            ultimo_erro = str(e)
+            if tentativa < tentativas:
+                continue
+            raise RuntimeError('POST %s falhou: %s' % (url, ultimo_erro))
+        if status in (200, 201, 204):
+            try:
+                return json.loads(texto) if texto else {}
+            except Exception:
+                return {'status': status, 'texto': texto}
+        ultimo_erro = 'HTTP %s: %s' % (status, (texto or '')[:250])
+        if status not in (429, 500, 502, 503, 504) or tentativa >= tentativas:
+            raise RuntimeError('POST %s falhou (%s)' % (url, ultimo_erro))
+    raise RuntimeError('POST %s falhou (%s)' % (url, ultimo_erro))
+
+
+def _patch_json_api(url, token, payload, cpf=None, chave=None, timeout=30, log=True):
+    import json
+    import requests
+    tok = _resolver_token(token, log=log)
+    if not tok:
+        raise RuntimeError('token SISBAJUD indisponível')
+    headers = {'Accept': 'application/json', 'Content-Type': 'application/json',
+               'Authorization': 'Bearer %s' % tok, 'cpf': cpf or '', 'chave': chave or ''}
+    r = requests.patch(url, headers=headers, json=payload, timeout=timeout)
+    if r.status_code not in (200, 201, 204):
+        raise RuntimeError('PATCH %s falhou (HTTP %s): %s' % (url, r.status_code, (r.text or '')[:250]))
+    try:
+        return json.loads(r.text) if r.text else {}
+    except Exception:
+        return {'status': r.status_code, 'texto': r.text}
+
+
+def _valor_bloqueio_float(valor):
+    if isinstance(valor, (int, float)):
+        return float(valor)
+    texto = str(valor or '').strip().replace('R$', '').replace(' ', '')
+    if ',' in texto and '.' in texto:
+        texto = texto.replace('.', '').replace(',', '.')
+    elif ',' in texto:
+        texto = texto.replace(',', '.')
+    try:
+        return float(texto or 0)
+    except Exception:
+        return 0.0
+
+
+def _numero_por_extenso_br(numero):
+    unidades = ['zero', 'um', 'dois', 'tres', 'quatro', 'cinco', 'seis', 'sete', 'oito', 'nove',
+                'dez', 'onze', 'doze', 'treze', 'quatorze', 'quinze', 'dezesseis', 'dezessete', 'dezoito', 'dezenove']
+    dezenas = ['', '', 'vinte', 'trinta', 'quarenta', 'cinquenta', 'sessenta', 'setenta', 'oitenta', 'noventa']
+    centenas = ['', 'cem', 'duzentos', 'trezentos', 'quatrocentos', 'quinhentos', 'seiscentos', 'setecentos', 'oitocentos', 'novecentos']
+
+    def ate_999(n):
+        if n < 20:
+            return unidades[n]
+        partes = []
+        c, resto = divmod(n, 100)
+        if c:
+            partes.append('cem' if n == 100 else centenas[c])
+        d, u = divmod(resto, 10)
+        if d:
+            partes.append(dezenas[d])
+        if u:
+            partes.append(unidades[u])
+        return ' e '.join(partes)
+
+    def ate_milhoes(n):
+        if n < 1000:
+            return ate_999(n)
+        partes = []
+        milhoes, resto = divmod(n, 1000000)
+        milhares, resto = divmod(resto, 1000)
+        if milhoes:
+            partes.append(('um milhao' if milhoes == 1 else ate_999(milhoes) + ' milhoes'))
+        if milhares:
+            partes.append(('mil' if milhares == 1 else ate_999(milhares) + ' mil'))
+        if resto:
+            partes.append(ate_999(resto))
+        return ' e '.join(partes)
+
+    if numero == 0:
+        return 'zero'
+    if numero < 1000000:
+        return ate_milhoes(numero)
+    bilhoes, resto = divmod(numero, 1000000000)
+    partes = [ate_milhoes(bilhoes) + (' bilhao' if bilhoes == 1 else ' bilhoes')]
+    if resto:
+        partes.append(ate_milhoes(resto))
+    return ' e '.join(partes)
+
+
+def _valor_por_extenso_br(valor):
+    total = round(float(valor or 0) * 100)
+    reais, centavos = divmod(total, 100)
+    texto_reais = _numero_por_extenso_br(reais) + (' real' if reais == 1 else ' reais')
+    if centavos:
+        texto_cent = _numero_por_extenso_br(centavos) + (' centavo' if centavos == 1 else ' centavos')
+        return '(%s e %s)' % (texto_reais, texto_cent)
+    return '(%s)' % texto_reais
+
+
+def _epoch_ms_br(dt):
+    return str(int(dt.timestamp() * 1000))
+
+
+_ORDINAIS_RECLAMADA = {
+    'primeira': 1, 'primeiro': 1, '1a': 1, '1o': 1,
+    'segunda': 2, 'segundo': 2, '2a': 2, '2o': 2,
+    'terceira': 3, 'terceiro': 3, '3a': 3, '3o': 3,
+    'quarta': 4, 'quarto': 4, '4a': 4, '4o': 4,
+    'quinta': 5, 'quinto': 5, '5a': 5, '5o': 5,
+    'sexta': 6, 'sexto': 6, '6a': 6, '6o': 6,
+    'setima': 7, 'setimo': 7, '7a': 7, '7o': 7,
+    'oitava': 8, 'oitavo': 8, '8a': 8, '8o': 8,
+    'nona': 9, 'nono': 9, '9a': 9, '9o': 9,
+    'decima': 10, 'decimo': 10, '10a': 10, '10o': 10,
+}
+
+
+def _normalizar_obs_teimosinha(texto):
+    import unicodedata
+    bruto = str(texto or '').replace('ª', 'a').replace('º', 'o')
+    sem_acento = ''.join(
+        ch for ch in unicodedata.normalize('NFKD', bruto)
+        if not unicodedata.combining(ch)
+    )
+    return re.sub(r'\s+', ' ', sem_acento.lower()).strip()
+
+
+def _extrair_indices_reclamadas(trecho):
+    indices = []
+    tokens = re.findall(r'\b(?:10|[1-9])[ao]?\b|\b(?:primeir|segund|terceir|quart|quint|sext|setim|oitav|non|decim)[ao]s?\b', trecho)
+    for tok in tokens:
+        base = tok[:-1] if tok.endswith('s') and tok[:-1] in _ORDINAIS_RECLAMADA else tok
+        val = _ORDINAIS_RECLAMADA.get(base)
+        if val is None and base.isdigit():
+            n = int(base)
+            if 1 <= n <= 10:
+                val = n
+        if val is not None and val not in indices:
+            indices.append(val)
+    return indices
+
+
+def interpretar_observacao_teimosinha(observacao):
+    """Analisa observação GIGS de teimosinha para decidir protocolo e filtro de reclamadas.
+
+    Retorna dict:
+      - `regra_direta` (bool): True somente se não há parâmetro extra além de teimosinha/t2 e prazo (30/60).
+      - `protocolar` (bool): True apenas quando `regra_direta` é True; caso contrário False (salva + certidão sem assinar).
+      - `indices_incluir` (list[int] | None): posições 1-based das reclamadas-alvo (None = todas).
+      - `indices_excluir` (list[int]): posições 1-based das reclamadas excluídas.
+      - `resto` (str): trecho extra normalizado além da regra direta.
+      - `motivo` (str): resumo legível da regra aplicada.
+    """
+    obs_norm = _normalizar_obs_teimosinha(observacao)
+    if not obs_norm:
+        return {
+            'regra_direta': True, 'protocolar': True,
+            'indices_incluir': None, 'indices_excluir': [],
+            'resto': '', 'motivo': 'regra_direta',
+        }
+
+    # Remove tokens estritamente da regra direta (teimosinha/t2 + prazo 30/60 e suas variações).
+    resto = obs_norm
+    for pad in (
+        r'\b(?:xs\s+)?(?:teimosinha|t2)\b',
+        r'\b(?:sessenta|trinta|60|30)\s*(?:dias?|d)\b',
+        r'\b(?:sessenta|trinta|60|30)\b',
+    ):
+        resto = re.sub(pad, ' ', resto)
+    resto = re.sub(r'[\-_/:().,;+]+', ' ', resto)
+    resto = re.sub(r'\b(?:de|da|do|das|dos)\b', ' ', resto)
+    resto = re.sub(r'\s+', ' ', resto).strip()
+
+    if not resto:
+        return {
+            'regra_direta': True, 'protocolar': True,
+            'indices_incluir': None, 'indices_excluir': [],
+            'resto': '', 'motivo': 'regra_direta',
+        }
+
+    # Qualquer texto extra desliga protocolo automático (vai até salvamento + certidão).
+    indices_incluir = None
+    indices_excluir = []
+    motivo = 'parametro_extra_generico'
+
+    eh_exclusao = bool(re.search(
+        r'\b(?:menos|exceto|excluir|excluindo|sem|fora|retirar|nao\s+(?:contra|incluir))\b'
+        r'|\b(?:falid[ao]s?|falencia|massa\s+falida|recuperacao\s+judicial)\b',
+        resto,
+    ))
+    eh_inclusao = bool(re.search(r'\b(?:apenas|somente|so|contra)\b', resto))
+
+    if eh_exclusao:
+        indices_excluir = _extrair_indices_reclamadas(resto)
+        motivo = f'excluir_reclamadas:{indices_excluir}' if indices_excluir else 'exclusao_sem_indice'
+    elif eh_inclusao:
+        indices_incluir = _extrair_indices_reclamadas(resto) or None
+        motivo = f'apenas_reclamadas:{indices_incluir}' if indices_incluir else 'inclusao_sem_indice'
+    else:
+        # Ex.: "teimosinha sessenta dias 1 2" -> resto = "1 2" (ou "1 e 2", "1a e 2a reclamadas")
+        so_indices = re.sub(
+            r'\b(?:10|[1-9])[ao]?\b|\b(?:primeir|segund|terceir|quart|quint|sext|setim|oitav|non|decim)[ao]s?\b'
+            r'|\b(?:reclamad[ao]s?|executad[ao]s?|reus?|res?|e|a|as|o|os)\b',
+            ' ',
+            resto,
+        )
+        so_indices = re.sub(r'\s+', ' ', so_indices).strip()
+        if not so_indices:
+            cand = _extrair_indices_reclamadas(resto)
+            if cand:
+                indices_incluir = cand
+                motivo = f'apenas_reclamadas:{indices_incluir}'
+
+    return {
+        'regra_direta': False,
+        'protocolar': False,
+        'indices_incluir': indices_incluir,
+        'indices_excluir': indices_excluir,
+        'resto': resto,
+        'motivo': motivo,
+    }
+
+
+def filtrar_reus_teimosinha(reus, regra):
+    """Filtra lista de réus (1-based) conforme `interpretar_observacao_teimosinha`."""
+    lista = list(reus or [])
+    if not regra:
+        return lista
+    incluir = regra.get('indices_incluir')
+    excluir = set(regra.get('indices_excluir') or [])
+    if incluir is None and not excluir:
+        return lista
+    incluir_set = set(incluir) if incluir is not None else None
+    filtrados = []
+    for idx, reu in enumerate(lista, start=1):
+        if incluir_set is not None and idx not in incluir_set:
+            continue
+        if idx in excluir:
+            continue
+        filtrados.append(reu)
+    return filtrados
+
+
+def _chave_relacionamento(reu):
+    digitos = ''.join(ch for ch in str((reu or {}).get('cpfcnpj') or '') if ch.isdigit())
+    if len(digitos) == 14:
+        return digitos[:8]
+    return digitos
+
+
+_RE_FALENCIA_RJ = re.compile(
+    r'\b(?:falid[ao]s?|falencia|massa\s+falida|recuperacao\s+judicial)\b',
+    re.IGNORECASE,
+)
+
+
+def _norm_simples(texto):
+    import unicodedata
+    s = unicodedata.normalize('NFKD', str(texto or ''))
+    s = ''.join(ch for ch in s if not unicodedata.combining(ch))
+    return re.sub(r'\s+', ' ', s).strip().lower()
+
+
+def _eh_falencia_ou_rj(reu, dados_api=None):
+    """Detecta indício de falência ou recuperação judicial pelo nome da parte ou resposta da API SISBAJUD."""
+    nome = _norm_simples((reu or {}).get('nome') or '')
+    if nome and _RE_FALENCIA_RJ.search(nome):
+        return True
+    if isinstance(dados_api, dict):
+        for flag in ('recuperacaoJudicial', 'emRecuperacaoJudicial', 'falencia', 'falido', 'massaFalida'):
+            if dados_api.get(flag) is True:
+                return True
+        for campo in ('nomeExecutado', 'situacao', 'descricaoSituacao', 'status', 'mensagem', 'motivo'):
+            val = _norm_simples(dados_api.get(campo) or '')
+            if val and _RE_FALENCIA_RJ.search(val):
+                return True
+    return False
+
+
+def _formatar_lista_nomes_pt(nomes):
+    """Formata ['A', 'B', 'C'] -> 'A, B e C'."""
+    limpos = [str(n).strip() for n in (nomes or []) if str(n or '').strip()]
+    if not limpos:
+        return ''
+    if len(limpos) == 1:
+        return limpos[0]
+    return ', '.join(limpos[:-1]) + ' e ' + limpos[-1]
+
+
+def _montar_certidao_sem_alvos(nomes_falencia, nomes_sem_relacionamento):
+    """Monta texto da certidão final (sem protocolo) quando não sobra nenhuma parte para a minuta."""
+    fal = [str(n).strip() for n in (nomes_falencia or []) if str(n or '').strip()]
+    sr = [str(n).strip() for n in (nomes_sem_relacionamento or []) if str(n or '').strip()]
+
+    trechos = []
+    if fal:
+        lista_fal = _formatar_lista_nomes_pt(fal)
+        if len(fal) == 1:
+            trechos.append(f'a empresa {lista_fal} está em falência/recuperação judicial')
+        else:
+            trechos.append(f'as empresas {lista_fal} estão em falência/recuperação judicial')
+    if sr:
+        lista_sr = _formatar_lista_nomes_pt(sr)
+        if len(sr) == 1:
+            trechos.append(f'a parte {lista_sr} não tem relacionamentos bancários ativos')
+        else:
+            trechos.append(f'as partes {lista_sr} não têm relacionamentos bancários ativos')
+
+    if not trechos:
+        return (
+            'Em tentativa de criar a minuta no SISBAJUD, não foi possível a conclusão '
+            'pois não há partes aptas com relacionamentos bancários ativos.'
+        )
+    return (
+        'Em tentativa de criar a minuta no SISBAJUD, não foi possível a conclusão pois '
+        + ' e '.join(trechos)
+        + '.'
+    )
+
+
+def _lista_executados_via_api(dados_processo, token, cpf_operador, valor_bloqueio, http_get=None, log=True):
+    reus = (dados_processo or {}).get('reu') or []
+    valor_txt = '%.2f' % valor_bloqueio
+    extenso = _valor_por_extenso_br(valor_bloqueio)
+    executados = []
+    descartados = []
+    for reu in reus[:10]:
+        nome_reu = str((reu or {}).get('nome') or '').strip()
+        doc_reu = str((reu or {}).get('cpfcnpj') or '').strip()
+        if _eh_falencia_ou_rj(reu):
+            if log:
+                logger.info('[SISBAJUD][API] Reu %s em falência/recuperação judicial — descartado da minuta', nome_reu)
+            descartados.append({'nome': nome_reu, 'cpfcnpj': doc_reu, 'motivo': 'falencia_rj'})
+            continue
+        chave = _chave_relacionamento(reu)
+        if not chave:
+            continue
+        url = '%s/relacionamento/ativo/%s?cpfUsuarioSolicitante=%s' % (URL_API_BASE, chave, cpf_operador)
+        dados = _get_json_api(url, token=token, http_get=http_get, log=log)
+        if not isinstance(dados, dict):
+            descartados.append({'nome': nome_reu, 'cpfcnpj': doc_reu, 'motivo': 'sem_relacionamento'})
+            continue
+        if _eh_falencia_ou_rj(reu, dados):
+            if log:
+                logger.info('[SISBAJUD][API] Reu %s em falência/recuperação judicial (API) — descartado da minuta', nome_reu)
+            descartados.append({
+                'nome': str(dados.get('nomeExecutado') or nome_reu).strip(),
+                'cpfcnpj': doc_reu,
+                'motivo': 'falencia_rj',
+            })
+            continue
+        contas = dados.get('contas') or []
+        if not contas:
+            if log:
+                logger.info('[SISBAJUD][API] Reu %s sem contas — descartado da minuta', nome_reu)
+            descartados.append({
+                'nome': str(dados.get('nomeExecutado') or nome_reu).strip(),
+                'cpfcnpj': doc_reu,
+                'motivo': 'sem_relacionamento',
+            })
+            continue
+        tipo_pessoa = 'CNPJ' if len(''.join(ch for ch in doc_reu if ch.isdigit())) == 14 else 'CPF'
+        executados.append({
+            'nomeExecutado': dados.get('nomeExecutado') or nome_reu,
+            'tipoPessoa': dados.get('tipoPessoa') or tipo_pessoa,
+            'quantidadeRelacionamentos': dados.get('quantidadeRelacionamentos') or len(contas),
+            'possuiContaUnica': bool(dados.get('possuiContaUnica')),
+            'contas': contas,
+            'pessoaAtivaOuRegular': bool(dados.get('pessoaAtivaOuRegular', True)),
+            'cnpjSucessora': dados.get('cnpjSucessora'),
+            'cpfCnpjExecutado': ''.join(ch for ch in doc_reu if ch.isdigit()),
+            'cpfCnpjFormatado': doc_reu,
+            'quantidadeAlcancados': len(contas),
+            'contaSalario': False,
+            'valorAplicado': valor_txt,
+            'valorAplicadoPorExtenso': extenso,
+        })
+    return executados, descartados
+
+
+def _identidade_minuta_api(token, codigo_orgao, http_get=None, log=True):
+    import base64
+    import json
+    cpf_operador = ''
+    nome_operador = ''
+    try:
+        partes = str(token or '').split('.')
+        if len(partes) >= 2:
+            pad = '=' * (-len(partes[1]) % 4)
+            payload_jwt = json.loads(base64.urlsafe_b64decode(partes[1] + pad).decode('utf-8'))
+            cpf_operador = ''.join(ch for ch in str(payload_jwt.get('preferred_username') or payload_jwt.get('cpf') or '') if ch.isdigit())
+            nome_operador = str(payload_jwt.get('name') or payload_jwt.get('nome') or '').strip()
+    except Exception:
+        pass
+
+    cpf_usuario_api, _, juiz_cpf, juiz_nome = _obter_identidade_e_juiz_api(token, log=log)
+    if not cpf_operador:
+        cpf_operador = ''.join(ch for ch in str(cpf_usuario_api or '') if ch.isdigit())
+    if not nome_operador and cpf_operador and codigo_orgao:
+        usuarios = _get_json_api(
+            '%s/usuario-cnj?codigoOrgao=%s&codigosPerfisCNJ=337' % (URL_API_BASE, codigo_orgao),
+            token=token, http_get=http_get, log=log,
+        ) or []
+        for usuario in (usuarios if isinstance(usuarios, list) else []):
+            if ''.join(ch for ch in str(usuario.get('cpf') or '') if ch.isdigit()) == cpf_operador:
+                nome_operador = str(usuario.get('nome') or '').strip()
+                break
+    return cpf_operador, nome_operador, juiz_cpf, juiz_nome
+
+
+def minuta_bloqueio_via_api(driver=None, dados_processo=None, driver_pje=None, log=True,
+                            prazo_dias=None, token=None, http_get=None, http_post=None,
+                            protocolar=False, observacao=''):
+    """Cria as DUAS minutas de bloqueio via API (POST /v1/ordem/minuta), sem juntada no PJe.
+
+    Replica a lógica de `minuta_bloqueio_amanha` (DOM): 1ª minuta imediata e 2ª
+    agendada para o próximo dia útil, com repetição até hoje + prazo + 1 dia.
+    Termina gerando o relatório consolidado (não executa juntada/GIGS no PJe).
+    """
+    from datetime import datetime, timedelta
+
+    resultado = {
+        'status': 'pendente',
+        'minuta_1': None,
+        'minuta_2': None,
+        'juntada_executada': False,
+        'erros': [],
+    }
+
+    if dados_processo is None:
+        try:
+            if driver_pje:
+                from Fix.extracao import extrair_dados_processo
+                dados_processo = extrair_dados_processo(driver_pje)
+            else:
+                from SISB.core import carregar_dados_processo
+                dados_processo = carregar_dados_processo()
+        except Exception as e:
+            resultado['status'] = 'erro'
+            resultado['erros'].append('Erro ao extrair/carregar dados do processo: %s' % e)
+            return resultado
+
+    if not dados_processo:
+        resultado['status'] = 'erro'
+        resultado['erros'].append('Dados do processo inválidos ou insuficientes')
+        return resultado
+
+    numero_processo = _numero_processo(dados_processo)
+    if not numero_processo:
+        resultado['status'] = 'erro'
+        resultado['erros'].append('Número do processo não identificado')
+        return resultado
+
+    divida = dados_processo.get('divida', {}) if isinstance(dados_processo.get('divida', {}), dict) else {}
+    valor_bloqueio = _valor_bloqueio_float(divida.get('valor'))
+    if not valor_bloqueio:
+        valor_bloqueio = 33.33
+
+    if prazo_dias is None:
+        prazo_dias = 30
+    if prazo_dias not in (0, 1, 30, 60):
+        prazo_dias = 30
+
+    tok = _resolver_token(token, driver=driver, log=log)
+    if not tok:
+        resultado['status'] = 'erro'
+        resultado['erros'].append('token SISBAJUD indisponível')
+        return resultado
+
+    sisb = dados_processo.get('sisbajud', {}) if isinstance(dados_processo.get('sisbajud', {}), dict) else {}
+    vara_txt = str(sisb.get('vara', '30006') or '30006')
+    codigo_orgao = ''.join(ch for ch in vara_txt if ch.isdigit())[:5] or '30006'
+    cpf_operador, nome_operador, juiz_cpf, juiz_nome = _identidade_minuta_api(tok, codigo_orgao, http_get=http_get, log=log)
+    if not cpf_operador or not juiz_cpf:
+        resultado['status'] = 'erro'
+        resultado['erros'].append('identidade/juiz SISBAJUD não resolvidos via API')
+        return resultado
+    if not nome_operador:
+        nome_operador = juiz_nome
+
+    tipos_acao = _get_json_api('%s/tipo-acao/' % URL_API_BASE, token=tok, http_get=http_get, log=log) or []
+    tipo_acao = 3
+    for item in (tipos_acao if isinstance(tipos_acao, list) else []):
+        if 'trabalhista' in str(item.get('descricao') or '').lower():
+            try:
+                tipo_acao = int(item.get('codigo') or tipo_acao)
+            except Exception:
+                pass
+            break
+
+    autor = (dados_processo.get('autor') or [{}])[0] if dados_processo.get('autor') else (dados_processo.get('reu') or [{}])[0]
+    cpf_cnpj_autor = ''.join(ch for ch in str(autor.get('cpfcnpj') or '') if ch.isdigit())
+    nome_autor = str(autor.get('nome') or '').strip()
+
+    lista_executados, descartados = _lista_executados_via_api(dados_processo, tok, cpf_operador, valor_bloqueio, http_get=http_get, log=log)
+
+    nomes_falencia = []
+    nomes_sem_relacionamento = []
+    for r_fal in (dados_processo.get('_reus_excluidos_falencia') or []):
+        nm = str((r_fal.get('nome') if isinstance(r_fal, dict) else r_fal) or '').strip()
+        if nm and nm not in nomes_falencia:
+            nomes_falencia.append(nm)
+    for d_item in descartados:
+        if isinstance(d_item, dict):
+            nm = str(d_item.get('nome') or '').strip()
+            mot = d_item.get('motivo')
+            if not nm:
+                continue
+            if mot == 'falencia_rj':
+                if nm not in nomes_falencia:
+                    nomes_falencia.append(nm)
+            else:
+                if nm not in nomes_sem_relacionamento:
+                    nomes_sem_relacionamento.append(nm)
+
+    resultado['falencia_rj'] = nomes_falencia
+    resultado['sem_relacionamento'] = nomes_sem_relacionamento
+
+    if not lista_executados:
+        certidao_sem_alvos = _montar_certidao_sem_alvos(nomes_falencia, nomes_sem_relacionamento)
+        resultado['relatorio_consolidado'] = certidao_sem_alvos
+        resultado['sem_alvos'] = True
+        resultado['protocolos'] = {}
+        if log:
+            logger.info('[SISBAJUD][API] Nenhum alvo apto para minuta — gerando certidão sem protocolo: %s', certidao_sem_alvos)
+        try:
+            from atos.anexos import salvar_conteudo_clipboard
+            salvar_conteudo_clipboard(
+                conteudo=certidao_sem_alvos,
+                numero_processo=numero_processo,
+                tipo_conteudo='sisbajud_minuta',
+                debug=log,
+            )
+        except Exception as e_clip:
+            if log:
+                logger.info('[SISBAJUD][API] Aviso: erro ao salvar certidão sem alvos no clipboard: %s', e_clip)
+
+        if driver_pje:
+            try:
+                from atos.anexos import anex_sisbconsulta
+                if log:
+                    logger.info('[SISBAJUD][API] Executando juntada da certidão sem alvos no PJe (modelo xteim)...')
+                juntada_ok = anex_sisbconsulta(driver_pje, numero_processo, debug=log, modelo='xteim')
+                resultado['juntada_executada'] = bool(juntada_ok)
+                if juntada_ok:
+                    try:
+                        from atos.wrappers_utils import executar_visibilidade_sigilosos_se_necessario
+                        resultado['visibilidade_certidao_sigilosa'] = bool(
+                            executar_visibilidade_sigilosos_se_necessario(driver_pje, True, debug=log))
+                    except Exception:
+                        pass
+            except Exception as e_junt:
+                resultado['erros'].append('Erro na juntada PJE (sem alvos): %s' % e_junt)
+                if log:
+                    logger.info('[SISBAJUD][API] Erro ao executar juntada sem alvos: %s', e_junt)
+
+        resultado['status'] = 'concluido'
+        return resultado
+
+    from SISB.processamento.minutas_campos import calcular_data_protocolo, calcular_prazo_gigs_dias_corridos
+    offset_m1 = 0
+    data_limite_repeticao = _epoch_ms_br(datetime.now() + timedelta(days=(60 if prazo_dias == 60 else 30) + 1))
+    _, data_protocolo_1 = calcular_prazo_gigs_dias_corridos(prazo_dias, offset_primeiro_protocolo=offset_m1)
+    data_protocolo_2 = calcular_data_protocolo(datetime.now(), agendar_offset=offset_m1 + 1)
+
+    base_payload = {
+        'ordemSigilosa': False,
+        'cpfUsuarioOperador': cpf_operador,
+        'nomeUsuarioOperador': nome_operador,
+        'tipoOrdem': 1,
+        'nomeTribunal': 'Tribunal Regional do Trabalho da 2ª Região',
+        'codProcesso': numero_processo,
+        'tipoAcao': tipo_acao,
+        'cpfCnpjAutor': cpf_cnpj_autor,
+        'nomeAutor': nome_autor,
+        'codJuiz': juiz_cpf,
+        'nomeJuiz': juiz_nome,
+        'codAssessor': cpf_operador,
+        'nomeAssessor': nome_operador,
+        'codigoOrgaoCnj': codigo_orgao,
+        'tipoValorBloqueio': 2,
+        'valorBloqueioSolidario': '%.2f' % valor_bloqueio,
+        'repeticaoProgramada': True,
+        'dataLimiteRepeticao': data_limite_repeticao,
+        'listaExecutados': [
+            {k: v for k, v in ex.items() if k != 'cpfCnpjFormatado'}
+            for ex in lista_executados
+        ],
+    }
+
+    ordens = [
+        ('minuta_1', False, None, data_protocolo_1),
+        ('minuta_2', True, _epoch_ms_br(datetime.combine(data_protocolo_2, datetime.min.time())), data_protocolo_2),
+    ]
+    for chave, agendada, data_programada, data_protocolo in ordens:
+        payload = dict(base_payload)
+        payload['bloqueioProgramado'] = bool(agendada)
+        payload['dataProgramadaEnvio'] = data_programada
+        try:
+            resposta = _post_json_api('%s/ordem/minuta' % URL_API_BASE, tok, payload, http_post=http_post, log=log)
+        except Exception as e:
+            resultado['erros'].append('%s: %s' % (chave, e))
+            resultado[chave] = {'prazo_dias': prazo_dias, 'salva': False, 'data_protocolo': data_protocolo.strftime('%d/%m/%Y')}
+            continue
+        resultado[chave] = {
+            'prazo_dias': prazo_dias,
+            'salva': True,
+            'codigo_minuta': resposta.get('codigoMinuta') if isinstance(resposta, dict) else None,
+            'hash_controle_entidade': resposta.get('hashControleEntidade') if isinstance(resposta, dict) else None,
+            'data_protocolo': data_protocolo.strftime('%d/%m/%Y'),
+        }
+        if log:
+            logger.info('[SISBAJUD][API] %s salva via API (codigo=%s, protocolo=%s)',
+                        chave, resultado[chave].get('codigo_minuta'), data_protocolo.strftime('%d/%m/%Y'))
+
+    if not (resultado.get('minuta_1') or {}).get('salva') and not (resultado.get('minuta_2') or {}).get('salva'):
+        resultado['status'] = 'erro'
+        return resultado
+
+    protocolos = {}
+    if protocolar:
+        itens_protocolo = []
+        for chave in ('minuta_1', 'minuta_2'):
+            info = resultado.get(chave) or {}
+            if info.get('salva') and info.get('codigo_minuta'):
+                itens_protocolo.append({'idMinuta': info.get('codigo_minuta'),
+                                        'hashControleEntidade': info.get('hash_controle_entidade')})
+        if itens_protocolo:
+            try:
+                cpf_u, senha_u, _, _ = _obter_identidade_e_juiz_api(tok, log=log)
+                resp_prot = _patch_json_api('%s/ordem/protocolo-resposta' % URL_API_V2, tok, itens_protocolo,
+                                            cpf=cpf_u, chave=senha_u, log=log)
+                resultado['protocolo_resposta'] = resp_prot
+                for chave in ('minuta_1', 'minuta_2'):
+                    info = resultado.get(chave) or {}
+                    codigo = info.get('codigo_minuta')
+                    if not codigo:
+                        continue
+                    try:
+                        detalhe = _get_json_api('%s/ordem/minuta/%s' % (URL_API_BASE, codigo),
+                                                token=tok, http_get=http_get, log=log) or {}
+                        protocolo = None
+                        if isinstance(detalhe, dict):
+                            for campo in ('protocolo', 'numeroProtocolo', 'numero_protocolo'):
+                                if detalhe.get(campo):
+                                    protocolo = str(detalhe[campo]).strip()
+                                    break
+                        if protocolo:
+                            protocolos[chave] = protocolo
+                            info['protocolo'] = protocolo
+                    except Exception as e_det:
+                        if log:
+                            logger.info('[SISBAJUD][API] Falha ao leer protocolo da minuta %s: %s', codigo, e_det)
+                if log:
+                    logger.info('[SISBAJUD][API] Minutas protocoladas via API: %s', protocolos)
+            except Exception as e_prot:
+                resultado['erros'].append('Erro ao protocolar minutas via API: %s' % e_prot)
+                if log:
+                    logger.info('[SISBAJUD][API] Erro ao protocolar minutas: %s', e_prot)
+
+    data_limite_txt = datetime.fromtimestamp(int(data_limite_repeticao) / 1000).strftime('%d/%m/%Y')
+    valor_exibicao = '(ver planilha mais recente)' if valor_bloqueio == 33.33 else 'R$ %.2f' % valor_bloqueio
+    protocolo_campo = protocolos.get('minuta_1') or ''
+    if protocolos.get('minuta_1') and protocolos.get('minuta_2'):
+        protocolo_campo = 'Protocolos: %s e %s' % (protocolos['minuta_1'], protocolos['minuta_2'])
+    titulo_relatorio = (
+        'Dados da Teimosinha protocolada:'
+        if protocolar
+        else 'Dados da Teimosinha salva (sem protocolo/assinatura — conferência manual):'
+    )
+    linhas = [
+        titulo_relatorio,
+        'Número do processo: %s' % numero_processo,
+        'Protocolo: %s' % (protocolo_campo or ('(não protocolado — salvo para conferência)' if not protocolar else '')),
+        'Data limite da repetição: %s' % data_limite_txt,
+        'Valor do bloqueio: %s' % valor_exibicao,
+    ]
+    if nomes_sem_relacionamento:
+        linhas.append('Partes sem relacionamento bancário: %s' % ', '.join(nomes_sem_relacionamento))
+    linhas.append('Partes alvo do bloqueio:')
+    for ex in lista_executados:
+        nome = ex.get('nomeExecutado') or ''
+        doc = ex.get('cpfCnpjFormatado') or ex.get('cpfCnpjExecutado') or ''
+        if nome:
+            linhas.append('%s - %s' % (nome, doc) if doc else nome)
+    linhas.append('Notas:')
+    linhas.append('-Por padrão é consultado CNPJ raiz.')
+    linhas.append('-Partes sem relacionamento bancário são automaticamente removidas pelo sistema (0 contas/recuperação judicial).')
+    if observacao and not protocolar:
+        linhas.append('-Observação GIGS com parâmetro extra (%s): minuta salva sem protocolar.' % str(observacao).strip())
+    consolidado = '\n'.join(linhas)
+    resultado['relatorio_consolidado'] = consolidado
+    resultado['protocolos'] = protocolos
+    try:
+        from atos.anexos import salvar_conteudo_clipboard
+        salvar_conteudo_clipboard(conteudo=consolidado, numero_processo=numero_processo,
+                                  tipo_conteudo='sisbajud_minuta', debug=log)
+    except Exception as e_clip:
+        if log:
+            logger.info('[SISBAJUD][API] Aviso: erro ao salvar relatório no clipboard: %s', e_clip)
+
+    if driver_pje:
+        try:
+            from atos.anexos import anex_sisbconsulta
+            if log:
+                logger.info('[SISBAJUD][API] Executando juntada da minuta no PJe (modelo xteim)...')
+            juntada_ok = anex_sisbconsulta(driver_pje, numero_processo, debug=log, modelo='xteim')
+            resultado['juntada_executada'] = bool(juntada_ok)
+            if juntada_ok:
+                try:
+                    from atos.wrappers_utils import executar_visibilidade_sigilosos_se_necessario
+                    resultado['visibilidade_certidao_sigilosa'] = bool(
+                        executar_visibilidade_sigilosos_se_necessario(driver_pje, True, debug=log))
+                except Exception:
+                    pass
+        except Exception as e_junt:
+            resultado['erros'].append('Erro na juntada PJE (minuta): %s' % e_junt)
+            if log:
+                logger.info('[SISBAJUD][API] Erro ao executar juntada da minuta: %s', e_junt)
+
+    if log:
+        logger.info('[SISBAJUD][API] Relatório consolidado da minuta de bloqueio gerado (protocolar=%s, juntada=%s)',
+                    protocolar, resultado.get('juntada_executada'))
+    resultado['status'] = 'concluido'
+    return resultado
 
 
 def processar_ordem_via_api(driver, dados_processo, driver_pje=None, log=True, fechar_driver=True):

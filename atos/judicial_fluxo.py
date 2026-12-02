@@ -610,10 +610,14 @@ def ato_judicial(
             # ── Via API-first (sem risco): apenas quando não há assinatura, CKEditor custom,
             # visibilidade de sigilo ou GIGS acoplado. Qualquer erro cai no fluxo DOM abaixo.
             _via_api_opt = kwargs.get('via_api', None)
+            _inserir_suporta_api = (
+                not inserir_conteudo
+                or callable(getattr(inserir_conteudo, 'obter_substituicoes_api', None))
+            )
             _pode_ato_api = (
                 bool(conclusao_tipo)
                 and not Assinar
-                and not inserir_conteudo
+                and _inserir_suporta_api
                 and not coleta_conteudo
                 and not gigs
                 and not kwargs.get('forcar_minutar_elaborar', False)
@@ -622,6 +626,9 @@ def ato_judicial(
                 try:
                     from .api_fluxos import api_fluxos_habilitada, ato_judicial_api
                     if api_fluxos_habilitada(_via_api_opt):
+                        _subs_api = None
+                        if inserir_conteudo and callable(getattr(inserir_conteudo, 'obter_substituicoes_api', None)):
+                            _subs_api = inserir_conteudo.obter_substituicoes_api(driver) or None
                         res_api = ato_judicial_api(
                             driver,
                             conclusao_tipo=conclusao_tipo,
@@ -636,6 +643,7 @@ def ato_judicial(
                             destinatario=destinatario,
                             destinatarios_alvo=destinatarios_alvo,
                             movimento=movimento,
+                            substituir_termos=_subs_api,
                             sigilo=sigilo,
                             atribuir_visibilidade_autor=atribuir_visibilidade_autor,
                         )
@@ -646,6 +654,10 @@ def ato_judicial(
                                 else bool(sigilo)
                             )
                             dur_api = time.time() - timing_inicio
+                            try:
+                                driver._pje_api_moveu_para_elaborar = None
+                            except Exception:
+                                pass
                             logger.info(
                                 '[ATO][API-FIRST] ✅ Concluído via API em %.2fs (idDoc=%s, modelo=%s, mov=%s)',
                                 dur_api,
@@ -664,14 +676,21 @@ def ato_judicial(
                 logger.error('[ATO] conclusao_tipo é obrigatório quando modelo_nome é fornecido!')
                 return False, False
 
+            _api_moveu = bool(getattr(driver, '_pje_api_moveu_para_elaborar', None))
+            if _api_moveu:
+                logger.warning('[ATO][API-FIRST] API já moveu o processo para Elaborar — fallback DOM vai abrir a minuta (não é ato cumprido)')
             res_cls = fluxo_cls(
                 driver,
                 conclusao_tipo,
                 forcar_iniciar_execucao=True,
                 via_api=kwargs.pop('via_api', None),
                 conclusao_api=kwargs.pop('conclusao_api', None),
-                forcar_minutar_elaborar=bool(kwargs.pop('forcar_minutar_elaborar', False)),
+                forcar_minutar_elaborar=bool(kwargs.pop('forcar_minutar_elaborar', False)) or _api_moveu,
             )
+            try:
+                driver._pje_api_moveu_para_elaborar = None
+            except Exception:
+                pass
             if isinstance(res_cls, tuple):
                 sucesso_cls, ja_estava_final = res_cls
             else:

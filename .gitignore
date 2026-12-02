@@ -132,3 +132,6 @@ dados_tse_2026/
 
 # Launchers/setup .bat ficam SO na maquina — nao versionar
 *.bat
+
+# Memoria persistente local do agente (SQLite FTS5 + briefing cache)
+.agents/mem/

@@ -1,0 +1,140 @@
+{
+  "1000525-03.2026.5.02.0703": [
+    {
+      "processo": "1000525-03.2026.5.02.0703",
+      "pessoa": "ALI HUSSEIN IBRAHIN TAHA",
+      "cpf": "075.897.168-04",
+      "endereco": "RUA PROFESSORA HAIDEE SILVA MARTINS, 255, JARDIM CAMPO GRANDE, SAO PAULO/SP - CEP: 04693-030",
+      "status": "ENTREGUE",
+      "id_intimacao": "5294c7e",
+      "data_envio": "23/11/2026",
+      "data_entrega": "26/11/2026",
+      "dias_entrega": 3,
+      "atualizado_em": "2026-12-01T00:10:32"
+    }
+  ],
+  "1000028-23.2025.5.02.0703": [
+    {
+      "processo": "1000028-23.2025.5.02.0703",
+      "pessoa": "EUROTRONICS ELETRONICA LTDA - EPP",
+      "cpf": "08.604.593/0001-07",
+      "endereco": "RUA DOUTOR LUIZ MIGLIANO, 193, JARDIM VAZANI, SAO PAULO/SP - CEP: 05711-000",
+      "status": "ENTREGUE",
+      "id_intimacao": "bc88282",
+      "data_envio": "05/02/2025",
+      "data_entrega": "Indisponível",
+      "dias_entrega": null,
+      "atualizado_em": "2026-12-02T01:21:13"
+    }
+  ],
+  "1001572-17.2023.5.02.0703": [
+    {
+      "processo": "1001572-17.2023.5.02.0703",
+      "pessoa": "FRANCISCO PAZ DE ANDRADE NETO",
+      "cpf": "065.596.798-29",
+      "endereco": "RUA GREGORIO SOUZA, 74, APTO 132, VILA NOVA SAVOIA, SAO PAULO/SP - CEP: 03531-020",
+      "status": "ENTREGUE",
+      "id_intimacao": "79a8808",
+      "data_envio": "23/11/2026",
+      "data_entrega": "27/11/2026",
+      "dias_entrega": 4,
+      "atualizado_em": "2026-12-02T01:21:22"
+    }
+  ],
+  "1000810-98.2023.5.02.0703": [
+    {
+      "processo": "1000810-98.2023.5.02.0703",
+      "pessoa": "KLEBER GOBBI CAVALCANTI",
+      "cpf": "303.183.958-78",
+      "endereco": "FRANCISCO HURTAD, 55, AGUA FUNDA, SAO PAULO /SP - CEP: 04156-040",
+      "status": "ENTREGUE",
+      "id_intimacao": "260cfdf",
+      "data_envio": "23/11/2026",
+      "data_entrega": "27/11/2026",
+      "dias_entrega": 4,
+      "atualizado_em": "2026-12-02T01:21:30"
+    }
+  ],
+  "1002109-42.2025.5.02.0703": [
+    {
+      "processo": "1002109-42.2025.5.02.0703",
+      "pessoa": "TSALACH PATRIMONIAL LTDA",
+      "cpf": "69.176.484/0001-20",
+      "endereco": "EDITAL",
+      "status": "EDITAL",
+      "id_intimacao": "a468ceb",
+      "data_envio": "23/11/2026",
+      "data_entrega": "",
+      "dias_entrega": null,
+      "atualizado_em": "2026-12-02T01:21:37"
+    },
+    {
+      "processo": "1002109-42.2025.5.02.0703",
+      "pessoa": "ARACATU PATRIMONIAL LTDA",
+      "cpf": "67.654.232/0001-34",
+      "endereco": "EDITAL",
+      "status": "EDITAL",
+      "id_intimacao": "7f96ad5",
+      "data_envio": "23/11/2026",
+      "data_entrega": "",
+      "dias_entrega": null,
+      "atualizado_em": "2026-12-02T01:21:37"
+    }
+  ],
+  "1001340-34.2025.5.02.0703": [
+    {
+      "processo": "1001340-34.2025.5.02.0703",
+      "pessoa": "JULIO CESAR GUEDES",
+      "cpf": "259.636.928-14",
+      "endereco": "EDITAL",
+      "status": "EDITAL",
+      "id_intimacao": "0f55348",
+      "data_envio": "23/11/2026",
+      "data_entrega": "",
+      "dias_entrega": null,
+      "atualizado_em": "2026-12-02T01:21:44"
+    }
+  ],
+  "1001334-37.2019.5.02.0703": [
+    {
+      "processo": "1001334-37.2019.5.02.0703",
+      "pessoa": "JOSE EFROMOVICH",
+      "cpf": "692.047.568-53",
+      "endereco": "EDITAL",
+      "status": "EDITAL",
+      "id_intimacao": "35be517",
+      "data_envio": "23/11/2026",
+      "data_entrega": "",
+      "dias_entrega": null,
+      "atualizado_em": "2026-12-02T01:21:56"
+    }
+  ],
+  "1000217-98.2025.5.02.0703": [
+    {
+      "processo": "1000217-98.2025.5.02.0703",
+      "pessoa": "ANDERSON MELO DA SILVA",
+      "cpf": "399.210.058-80",
+      "endereco": "EDITAL",
+      "status": "EDITAL",
+      "id_intimacao": "b1c9c42",
+      "data_envio": "08/10/2026",
+      "data_entrega": "",
+      "dias_entrega": null,
+      "atualizado_em": "2026-12-02T01:22:07"
+    }
+  ],
+  "1000046-10.2026.5.02.0703": [
+    {
+      "processo": "1000046-10.2026.5.02.0703",
+      "pessoa": "ALEXANDRE REY PEREIRA",
+      "cpf": "101.714.828-75",
+      "endereco": "EDITAL",
+      "status": "EDITAL",
+      "id_intimacao": "7d3b8a6",
+      "data_envio": "30/11/2026",
+      "data_entrega": "",
+      "dias_entrega": null,
+      "atualizado_em": "2026-12-02T01:22:14"
+    }
+  ]
+}

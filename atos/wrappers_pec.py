@@ -117,6 +117,7 @@ pec_excluiargos = make_comunicacao_wrapper(
     subtipo='Mandado',
     gigs_extra=None,
     destinatarios='primeiro',
+    endereco_tipo='trt',
     wrapper_name='pec_excluiargos'
 )
 

@@ -434,6 +434,13 @@
     async function _marcarAudienciaSeNecessario(idProc) {
         const jaTem = await _obterAudienciaAtivaApi(idProc);
         if (jaTem) return jaTem;
+        if (window.PjeMarcarAud && typeof window.PjeMarcarAud.marcarAudienciaCompleta === 'function') {
+            const rAud = await window.PjeMarcarAud.marcarAudienciaCompleta(idProc, { silencioso: true });
+            if (rAud && rAud.ok && rAud.diaIso) {
+                return { dataInicio: rAud.diaIso, _marcarRes: rAud };
+            }
+            return _obterAudienciaAtivaApi(idProc);
+        }
         if (window.PjeMarcarAud && typeof window.PjeMarcarAud.marcarAudienciaApi === 'function') {
             const rAud = await window.PjeMarcarAud.marcarAudienciaApi(idProc, { silencioso: true });
             if (rAud && rAud.ok && rAud.diaIso) {

@@ -1083,7 +1083,14 @@
                 } else {
                     apiResumo = `⚠️ ${(r && r.motivo) || 'Nenhuma audiência marcada'} (100% digital restaurado)`;
                 }
-                bc.postMessage({ type: 'DONE', apiResumo });
+                const diaIsoRet = String((r && r.slot && (r.slot.diaUtil || r.slot.horarioInicial)) || (r && r.diaIso) || '').slice(0, 10);
+                bc.postMessage({
+                    type: 'DONE',
+                    apiResumo,
+                    ok: Boolean(r && r.ok),
+                    diaIso: diaIsoRet,
+                    motivo: r && r.motivo,
+                });
                 bc.close();
                 clearTask();
                 await sleep(300);
@@ -1181,10 +1188,70 @@
         }
     }
 
+    async function marcarAudienciaCompleta(processoId, opts = {}) {
+        const proc = (await _apiFetch(`/pje-comum-api/api/processos/id/${processoId}`)).data;
+        if (!proc || !proc.id) throw new Error('Processo não encontrado na API');
+        const is100 = Boolean(proc.juizoDigital);
+        const sigla = String((proc.classeJudicial && proc.classeJudicial.sigla) || '').toUpperCase();
+        const rito = sigla === 'ATSUM' ? 'ATSUM' : 'ATVARI';
+        const cnj = proc.numero || proc.numeroProcesso || '';
+
+        // Sem 100% digital -> API direta na própria aba (sem abrir aba auxiliar)
+        if (!is100) {
+            return marcarAudienciaApi(processoId, { silencioso: Boolean(opts.silencioso) });
+        }
+
+        // Com 100% digital -> abre /retificar em aba auxiliar (desmarca 100% via DOM -> marca aud API -> recoloca 100% via DOM -> fecha aba)
+        const t = {
+            numero: cnj,
+            processoId: String(processoId),
+            rito,
+            is100: true,
+            precisaDesmarcar100: true,
+            step: 'retificar_api',
+            ata_data: null,
+            ata_hora: null,
+            ata_tipo: null,
+        };
+        setTask(t);
+
+        return new Promise((resolve, reject) => {
+            const bc = new BroadcastChannel(BC);
+            const timer = setTimeout(() => {
+                try { bc.close(); } catch (_) {}
+                reject(new Error('Timeout (45s) aguardando /retificar desmarcar 100%, marcar audiência e restaurar 100%.'));
+            }, Number(opts.timeoutMs) || 45000);
+
+            bc.onmessage = (e) => {
+                if (e && e.data && e.data.type === 'DONE') {
+                    clearTimeout(timer);
+                    try { bc.close(); } catch (_) {}
+                    clearTask();
+                    _atualizarCabecalhoParcial();
+                    resolve({
+                        ok: e.data.ok !== false,
+                        diaIso: e.data.diaIso || '',
+                        motivo: e.data.motivo || '',
+                        apiResumo: e.data.apiResumo || '',
+                    });
+                }
+            };
+
+            const urlRet = `${location.origin}/pjekz/processo/${processoId}/retificar`;
+            const w = window.open(urlRet, '_blank');
+            if (!w) {
+                clearTimeout(timer);
+                try { bc.close(); } catch (_) {}
+                reject(new Error('Popup bloqueado ao abrir /retificar — permita popups para pje.trt2.jus.br.'));
+            }
+        });
+    }
+
     // ── API Pública ────────────────────────────────────────────────────────────
 
     window.PjeMarcarAud = {
         marcarAudienciaApi,
+        marcarAudienciaCompleta,
         executarNova: function() {
             dispararProcesso(null);
         },

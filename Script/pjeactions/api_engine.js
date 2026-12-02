@@ -2112,7 +2112,7 @@
             }
             const payload = Object.assign({}, proc, { juizoDigital: novoValor });
             if (payload.processoJT) payload.processoJT = Object.assign({}, payload.processoJT, { idProcesso: payload.id });
-            await pjeFetch(`/pje-comum-api/api/processos/${proc.id}?alteracaoParcial=true&lancaMovimentoJuizoDigital=true`, {
+            await pjeFetch(`/pje-comum-api/api/processos/${proc.id}?alteracaoParcial=true`, {
                 method: 'PUT',
                 body: payload,
             });

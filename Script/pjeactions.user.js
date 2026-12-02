@@ -1,29 +1,16 @@
 // ==UserScript==
 // @name         PJe Actions API
 // @namespace    http://tampermonkey.net/
-// @version      1.3.1
+// @version      1.3.2
 // @description  Ações automatizadas do PJe via API REST + integração sob demanda de PJeTools, HCalc e PJe Probe
 // @author       Silas
 // @updateURL    https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/pjeactions.user.js
 // @downloadURL  https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/pjeactions.user.js
-// ── PJe + domínios dos módulos integrados (PJeTools, HCalc, Probe)
-// @match        https://pje.trt2.jus.br/*
-// @match        https://pje.trt2.jus.br/pjekz/*
-// @match        https://pje.trt2.jus.br/aud/*
-// @match        https://pje.trt2.jus.br/primeirograu/*
-// @match        https://pje.trt2.jus.br/segundograu/*
 // @match        *://*.jus.br/*
-// @match        https://cav.receita.fazenda.gov.br/*
 // @match        *://*.receita.fazenda.gov.br/*
 // @match        *://*.acesso.gov.br/*
 // @match        https://simba-novo.redejt/*
 // @match        https://www3.bcb.gov.br/saj/*
-// @match        https://www3.bcb.gov.br/saj/requisicao-extratos-cadastro*
-// @match        https://alvaraeletronico.trt2.jus.br/*
-// @match        https://aplicacoes1.trt2.jus.br/eCarta-web/*
-// @match        https://sisbajud.cnj.jus.br/*
-// @match        https://sisbajud.pdpj.jus.br/*
-// @match        https://sso.cloud.pje.jus.br/auth/*
 // @grant        GM_setValue
 // @grant        GM_getValue
 // @grant        GM_deleteValue
@@ -37,82 +24,22 @@
 // @grant        window.close
 // @grant        unsafeWindow
 // @grant        GM_setClipboard
+// @connect      jus.br
+// @connect      receita.fazenda.gov.br
 // @connect      raw.githubusercontent.com
 // @connect      cdnjs.cloudflare.com
 // @connect      unpkg.com
 // @connect      cdn.jsdelivr.net
-// @connect      consultadecep.com
 // @connect      viacep.com.br
 // @connect      brasilapi.com.br
+// @connect      consultadecep.com
 // @connect      brasilcep.dev
-// @connect      aplicacoes1.trt2.jus.br
-// @connect      alvaraeletronico.trt2.jus.br
-// @connect      siscondj.trt2.jus.br
-// @connect      pje.trt2.jus.br
-// @connect      sisbajud.pdpj.jus.br
-// @connect      cav.receita.fazenda.gov.br
-// @connect      127.0.0.1
 // @connect      localhost
-// ── Bibliotecas compartilhadas (PDF.js, pdf-lib, Tesseract)
+// @connect      127.0.0.1
 // @require      https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.16.105/pdf.min.js
 // @require      https://unpkg.com/pdf-lib@1.17.1/dist/pdf-lib.min.js
 // @require      https://unpkg.com/tesseract.js@5.1.1/dist/tesseract.min.js
-// ── PJe Actions (núcleo)
-// @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/601d7063b646/Script/pjeactions/config_default.js?v=1.2.12
-// @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/6e138f8c92c3/Script/pjeactions/api_engine.js?v=1.2.14
-// @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/c60181570660/Script/pjeactions/ui_dock.js?v=1.3.0
-// ── Módulo 1: PJe Tools Pro (v2.6.106)
-// @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/core/utils.js?v=2.1.71
-// @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/core/state.js?v=2.1.70
-// @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/core/extrair.js?v=2.3.24
-// @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/modules/lista/lista.check.js?v=2.6.22
-// @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/modules/lista/lista.edital.js?v=2.1.70
-// @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/modules/lista/lista.pgto.js?v=2.1.76
-// @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/4acd291f7eb1/Script/modules/atalhos/atalhos.js?v=2.7.1
-// @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/modules/atalhos/atalhos.worker.js?v=2.1.70
-// @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/modules/atalhos/trt.js?v=1.0.0
-// @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/modules/atalhos/otp.js?v=1.1.0
-// @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/c60181570660/Script/ui/painel.js?v=2.3.110
-// @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/94864ce1120b/Script/modules/infojud/infojud.js?v=2.3.1
-// @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/modules/sisbajud/core.js?v=2.6.2
-// @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/modules/sisbajud/relatorios.js?v=2.6.2
-// @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/modules/sisbajud/ordens.js?v=2.6.4
-// @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/modules/sisbajud/detalhes.js?v=2.6.2
-// @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/modules/sisbajud/minuta.js?v=2.6.2
-// @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/modules/sisbajud/sisbajud.js?v=2.6.6
-// @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/modules/sisbajud/sisbpje.js?v=2.6.5
-// @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/modules/sisbajud/dados.js?v=2.6.16
-// @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/552e9bc44895/Script/modules/sisbajud/protocolos.js?v=1.3.1
-// @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/879015c0933a/Script/modules/sisbajud/abrir_minutas.js?v=1.6.0
-// @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/modules/sisbajud/extrair.js?v=1.0.1
-// @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/modules/sisbajud/desbloquear.js?v=1.0.2
-// @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/modules/sisbajud/series.js?v=1.0.4
-// @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/ee91b6a56e09/Script/modules/gigs/atividades.js?v=1.2.1
-// @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/alvara/extracao_siscondj.js?v=2.8.0
-// @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/alvara/siscon_consulta.js?v=2.1.12
-// @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/alvara/saldo_extracao.js?v=2.1.1
-// @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/modules/carta/carta.js?v=2.1.0
-// @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/modules/simba/simba.js?v=2.1.74
-// @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/modules/debito/registrar_debito.js?v=2.1.71
-// @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/modules/argos/argos_poupa.js?v=1.6.0
-// @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/modules/argos/argos.js?v=2.3.2
-// @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/modules/Aud/Aud.data.js?v=1.1.0
-// @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/modules/Aud/Aud.core.js?v=2.3.97
-// @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/modules/Aud/marcar.js?v=1.3.8
-// @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/modules/Aud/Aud.detalhe.js?v=1.0.1
-// @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/modules/pdf/pdf.compress.js?v=2.1.0
-// ── Módulo 2: Homologação de Cálculos — HCalc (v3.1.93)
-// @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/calc/BASE/hcalc-core.js?v=3187&t=202611231715
-// @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/calc/BASE/hcalc-pdf.js?v=3180&t=202608290040
-// @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/calc/BASE/hcalc-prep.js?v=3190&t=202611292020
-// @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/calc/BASE/hcalc-overlay-draft.js?v=3179&t=202608290040
-// @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/calc/BASE/hcalc-overlay-depositos.js?v=3187&t=202611231715
-// @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/calc/BASE/hcalc-overlay-responsabilidades.js?v=3179&t=202608290040
-// @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/calc/BASE/hcalc-overlay-partes.js?v=3186&t=202610221600
-// @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/calc/BASE/hcalc-overlay-decisao.js?v=3188&t=202611251650
-// @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/2bbfb06e8340/Script/calc/BASE/hcalc-overlay.js?v=3193
-// ── Módulo 3: PJe Probe (v2.3)
-// @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/c60181570660/tools/pje_probe.user.js?v=2.3
+// @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/f0c1eeb8abb2/Script/pjeactions/modulos_bundle.js?v=1.3.2
 // @run-at       document-idle
 // ==/UserScript==
 
@@ -142,7 +69,7 @@
     if (document.documentElement.getAttribute('data-pjeactions-boot')) return;
     document.documentElement.setAttribute('data-pjeactions-boot', '1');
 
-    console.log('[PJeActions] v1.3.1 iniciado (módulos integrados: PJeTools v2.6.106, HCalc v3.1.93, Probe v2.3)');
+    console.log('[PJeActions] v1.3.2 iniciado (bundle único: PJeTools v2.6.106, HCalc v3.1.93, Probe v2.3)');
 
     // ── AUD (pode rodar em iframe) ──
     if (isAud) {

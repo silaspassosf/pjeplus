@@ -789,6 +789,8 @@
                     { value: 'informado_decisao_suscitados', label: 'Decisão — Padrão Suscitados (IDPJ)' },
                     { value: 'informado_despacho_suscitados', label: 'Despacho — Padrão Suscitados (IDPJ)' },
                     { value: 'primeiro', label: 'Apenas o 1º destinatário do polo' },
+                    { value: 'somente_domicilio', label: 'Somente Domicílio Eletrônico' },
+                    { value: 'sem_domicilio', label: 'Somente sem Domicílio (Correio)' },
                     { value: 'ultimas_cartas', label: 'Últimas cartas (em breve)' },
                 ]);
                 const inpProx = _mkInput(cmdMap.proximidade || '', { placeholder: 'Opcional (ex.: suscitad, socio)' });

@@ -81,7 +81,7 @@
     const CFG_PECS = {
         pec_ord: {
             acaoTipo: 'comunicacao',
-            nm_botao: 'pec_ord',
+            nm_botao: 'ordD',
             tipo: 'Notificação Inicial',
             subtipo: 'Notificação',
             tipo_prazo: 'Dias Úteis',
@@ -90,11 +90,11 @@
             sigilo: 'nao',
             modelo: 'zordd',
             salvar: 'nao',
-            comandosEspeciais: '[ativo:não;passivo:sim;terceiros:não;assinar:não;]',
+            comandosEspeciais: '[ativo:não;passivo:sim;terceiros:não;assinar:não;destinatarios:somente_domicilio;]',
         },
         pec_sum: {
             acaoTipo: 'comunicacao',
-            nm_botao: 'pec_sum',
+            nm_botao: 'sumD',
             tipo: 'Notificação Inicial',
             subtipo: 'Notificação',
             tipo_prazo: 'Dias Úteis',
@@ -103,33 +103,33 @@
             sigilo: 'nao',
             modelo: 'zsumd',
             salvar: 'nao',
-            comandosEspeciais: '[ativo:não;passivo:sim;terceiros:não;assinar:não;]',
+            comandosEspeciais: '[ativo:não;passivo:sim;terceiros:não;assinar:não;destinatarios:somente_domicilio;]',
         },
-        pec_ordc: {
+        pec_ordv: {
             acaoTipo: 'comunicacao',
-            nm_botao: 'pec_ordc',
+            nm_botao: 'ordVD',
             tipo: 'Notificação Inicial',
             subtipo: 'Notificação',
             tipo_prazo: 'Dias Úteis',
             prazo: '5',
             descricao: '',
             sigilo: 'nao',
-            modelo: 'zordc',
+            modelo: 'vord.',
             salvar: 'nao',
-            comandosEspeciais: '[ativo:não;passivo:sim;terceiros:não;assinar:não;]',
+            comandosEspeciais: '[ativo:não;passivo:sim;terceiros:não;assinar:não;destinatarios:somente_domicilio;]',
         },
-        pec_sumc: {
+        pec_sumv: {
             acaoTipo: 'comunicacao',
-            nm_botao: 'pec_sumc',
+            nm_botao: 'sumVD',
             tipo: 'Notificação Inicial',
             subtipo: 'Notificação',
             tipo_prazo: 'Dias Úteis',
             prazo: '5',
             descricao: 'Not UNA',
             sigilo: 'nao',
-            modelo: 'zsumc',
+            modelo: 'v.sum',
             salvar: 'nao',
-            comandosEspeciais: '[ativo:não;passivo:sim;terceiros:não;assinar:não;]',
+            comandosEspeciais: '[ativo:não;passivo:sim;terceiros:não;assinar:não;destinatarios:somente_domicilio;]',
         },
     };
 
@@ -310,30 +310,19 @@
         const diaSem = _diaSemanaPython(dtAud);
         const isSegTerSex = diaSem === 0 || diaSem === 1 || diaSem === 4;
 
-        let gigsObs;
-        let pecList;
-        if (isSegTerSex) {
-            if (comDom >= 1) {
-                gigsObs = [base === 'ord' ? 'xs ordv' : 'xs sumv'];
-                pecList = [`pec_${base}`];
-            } else {
-                gigsObs = [base === 'ord' ? 'xs ordcv' : 'xs sumcv'];
-                pecList = [`pec_${base}c`];
-            }
-        } else {
-            if (comDom >= 1) {
-                gigsObs = [base === 'ord' ? 'xs ord' : 'xs sum'];
-                pecList = [`pec_${base}`];
-            } else {
-                gigsObs = [base === 'ord' ? 'xs ordc' : 'xs sumc'];
-                pecList = [`pec_${base}c`];
-            }
-        }
+        const pecDomicilio = isSegTerSex
+            ? (base === 'ord' ? 'pec_ordv' : 'pec_sumv')
+            : (base === 'ord' ? 'pec_ord' : 'pec_sum');
+
+        let modoCitacao = 'todos_correio';
+        if (comDom > 0 && semDom === 0) modoCitacao = 'todos_domicilio';
+        else if (comDom > 0 && semDom > 0) modoCitacao = 'misto_domicilio_correio';
 
         return {
             sucesso: true,
-            gigs_obs: gigsObs,
-            pec_wrappers: pecList,
+            base,
+            modoCitacao,
+            pecDomicilio,
             com_domicilio: comDom,
             sem_domicilio: semDom,
             total: lista.length,
@@ -343,14 +332,51 @@
     }
 
     // ── Helpers de execução via PJeActionsApi / PjeMarcarAud ─────────────────
-    async function _criarGigsTriagem(idProc, obs, responsavel = 'Bianca', dias = 1) {
-        return window.PjeActionsApi.executarAcao('autogigs', {
-            acaoTipo: 'autogigs',
-            nm_botao: `GIGS ${obs}`,
-            dias: String(dias),
-            responsavel,
-            observacao: obs,
-        }, idProc);
+    async function _criarComentarioGigs(idProc, texto) {
+        const r = await window.PjeActionsApi.pjeFetch('/pje-gigs-api/api/comentario', {
+            method: 'POST',
+            body: {
+                idProcesso: Number(idProc),
+                descricao: String(texto || '').slice(0, 3900),
+                visibilidade: 'LOCAL',
+            },
+        });
+        if (!r || !r.ok) {
+            throw new Error(`Falha ao gravar comentário GIGS "${texto}" (HTTP ${r ? r.status : '?'})`);
+        }
+        return r;
+    }
+
+    async function _executarCitacaoPosTriagem(res, dataAud) {
+        const passos = [];
+        const cit = await calcularCitacao(res.idProc, {
+            passivos: res.passivos,
+            tipoClasse: res.classeSigla,
+            dataAudiencia: dataAud,
+        });
+        if (!cit.sucesso) {
+            return { ok: false, erro: 'Polo passivo vazio', acoes: passos, citacao: cit };
+        }
+
+        if (cit.modoCitacao === 'todos_domicilio') {
+            // 1) Todos por domicílio eletrônico -> executa PEC agora + comentário "Bianca assinar"
+            await _executarPecTriagem(res.idProc, cit.pecDomicilio);
+            passos.push(cit.pecDomicilio);
+            await _criarComentarioGigs(res.idProc, 'Bianca assinar');
+            passos.push('comentario:Bianca assinar');
+        } else if (cit.modoCitacao === 'misto_domicilio_correio') {
+            // 3) Domicílio + correio -> cria PEC apenas para os de domicílio + comentário "Bianca citação correio"
+            await _executarPecTriagem(res.idProc, cit.pecDomicilio);
+            passos.push(`${cit.pecDomicilio}(domicilio)`);
+            await _criarComentarioGigs(res.idProc, 'Bianca citação correio');
+            passos.push('comentario:Bianca citação correio');
+        } else {
+            // 2) Todos por correio -> comentário "Bianca Citação"
+            await _criarComentarioGigs(res.idProc, 'Bianca Citação');
+            passos.push('comentario:Bianca Citação');
+        }
+
+        return { ok: true, acoes: passos, citacao: cit };
     }
 
     async function _executarDespachoTriagem(idProc, chaveAto) {
@@ -730,82 +756,59 @@
         },
         bucket_a: {
             nome: 'Fluxo Bucket A — Sem Audiência (Marcar Aud + Citação + Despacho)',
-            descricao: 'Marca audiência (inclui 100% digital), calcula def_citacao, cria GIGS e elabora despacho (ato_v100 / ato_100 / ato_vpp).',
+            descricao: 'Marca audiência (inclui 100% digital), executa citação (domicílio -> PEC + comentário; correio -> comentário) e elabora despacho (ato_v100 / ato_100 / ato_vpp).',
             executar: async (res) => {
                 const passos = [];
                 const audNova = await _marcarAudienciaSeNecessario(res.idProc);
                 passos.push('marcar_audiencia');
                 const dataAud = (audNova && (audNova.dataInicio || audNova.data || audNova.dataAudiencia)) || res.dataAudiencia;
-                const cit = await calcularCitacao(res.idProc, {
-                    passivos: res.passivos,
-                    tipoClasse: res.classeSigla,
-                    dataAudiencia: dataAud,
-                });
-                if (!cit.sucesso) return { ok: false, erro: 'Polo passivo vazio', acoes: passos };
+                const rCit = await _executarCitacaoPosTriagem(res, dataAud);
+                passos.push(...rCit.acoes);
+                if (!rCit.ok) return { ok: false, erro: rCit.erro, acoes: passos };
 
-                for (const obs of cit.gigs_obs) {
-                    await _criarGigsTriagem(res.idProc, obs, 'Bianca', 1);
-                    passos.push(`gigs:${obs}`);
-                }
-                const chaveAto = cit.is_seg_ter_sex
+                const chaveAto = rCit.citacao.is_seg_ter_sex
                     ? (res.juizo100 ? 'ato_v100' : 'ato_vpp')
                     : 'ato_100';
                 await _executarDespachoTriagem(res.idProc, chaveAto);
                 passos.push(chaveAto);
-                return { ok: true, acoes: passos, citacao: cit };
+                return { ok: true, acoes: passos, citacao: rCit.citacao };
             },
         },
         bucket_b: {
             nome: 'Fluxo Bucket B — Com Audiência + 100% Digital',
-            descricao: 'Calcula def_citacao, cria GIGS Bianca e elabora ato_v100 (seg/ter/sex) ou ato_100 (qua/qui).',
+            descricao: 'Executa citação (domicílio -> PEC + comentário; correio -> comentário) e elabora ato_v100 (seg/ter/sex) ou ato_100 (qua/qui).',
             executar: async (res) => {
                 const passos = [];
-                const cit = await calcularCitacao(res.idProc, {
-                    passivos: res.passivos,
-                    tipoClasse: res.classeSigla,
-                    dataAudiencia: res.dataAudiencia,
-                });
-                if (!cit.sucesso) return { ok: false, erro: 'Polo passivo vazio', acoes: passos };
+                const rCit = await _executarCitacaoPosTriagem(res, res.dataAudiencia);
+                passos.push(...rCit.acoes);
+                if (!rCit.ok) return { ok: false, erro: rCit.erro, acoes: passos };
 
-                for (const obs of cit.gigs_obs) {
-                    await _criarGigsTriagem(res.idProc, obs, 'Bianca', 1);
-                    passos.push(`gigs:${obs}`);
-                }
-                const chaveAto = cit.is_seg_ter_sex ? 'ato_v100' : 'ato_100';
+                const chaveAto = rCit.citacao.is_seg_ter_sex ? 'ato_v100' : 'ato_100';
                 await _executarDespachoTriagem(res.idProc, chaveAto);
                 passos.push(chaveAto);
-                return { ok: true, acoes: passos, citacao: cit };
+                return { ok: true, acoes: passos, citacao: rCit.citacao };
             },
         },
         bucket_c: {
             nome: 'Fluxo Bucket C — Com Audiência, Sem 100% Digital',
-            descricao: 'Seg/ter/sex: GIGS + ato_vpp. Qua/qui: comunicação pec_ord/sum/ordc/sumc + Ag Aud.',
+            descricao: 'Executa citação (domicílio -> PEC + comentário; correio -> comentário). Seg/ter/sex: ato_vpp. Qua/qui (todos domicílio): Ag Aud.',
             executar: async (res) => {
                 const passos = [];
-                const cit = await calcularCitacao(res.idProc, {
-                    passivos: res.passivos,
-                    tipoClasse: res.classeSigla,
-                    dataAudiencia: res.dataAudiencia,
-                });
-                if (!cit.sucesso) return { ok: false, erro: 'Polo passivo vazio', acoes: passos };
+                const rCit = await _executarCitacaoPosTriagem(res, res.dataAudiencia);
+                passos.push(...rCit.acoes);
+                if (!rCit.ok) return { ok: false, erro: rCit.erro, acoes: passos };
 
-                if (cit.is_seg_ter_sex) {
-                    for (const obs of cit.gigs_obs) {
-                        await _criarGigsTriagem(res.idProc, obs, 'Bianca', 1);
-                        passos.push(`gigs:${obs}`);
-                    }
+                if (rCit.citacao.is_seg_ter_sex) {
                     await _executarDespachoTriagem(res.idProc, 'ato_vpp');
                     passos.push('ato_vpp');
-                    return { ok: true, acoes: passos, citacao: cit };
+                    return { ok: true, acoes: passos, citacao: rCit.citacao };
                 }
 
-                for (const pecNome of cit.pec_wrappers) {
-                    await _executarPecTriagem(res.idProc, pecNome);
-                    passos.push(pecNome);
+                if (rCit.citacao.modoCitacao === 'todos_domicilio') {
+                    await _executarMovAudTriagem(res.idProc);
+                    passos.push('mov_aud');
                 }
-                await _executarMovAudTriagem(res.idProc);
-                passos.push('mov_aud');
-                return { ok: true, acoes: passos, citacao: cit };
+                return { ok: true, acoes: passos, citacao: rCit.citacao };
             },
         },
     };

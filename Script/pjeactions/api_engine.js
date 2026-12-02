@@ -1335,6 +1335,20 @@
                     ' — verifique o texto do documento ou use seleção por polo.'
                 );
             }
+        } else if (modoDest === 'somente_domicilio' || modoDest === 'domicilio') {
+            const comDom = destLista.filter(d => Boolean(d && (d.domicilioEletronico === true || d.ehDomicilioEletronico === true)));
+            if (!comDom.length) {
+                throw new Error('Nenhum destinatário do polo possui Domicílio Eletrônico habilitado.');
+            }
+            alvosComQtd = comDom.map(d => ({ dest: d, qtd: 1 }));
+            avisoModoDest = `${comDom.length} parte(s) com Domicílio Eletrônico`;
+        } else if (modoDest === 'sem_domicilio') {
+            const semDom = destLista.filter(d => d && !(d.domicilioEletronico === true || d.ehDomicilioEletronico === true));
+            if (!semDom.length) {
+                throw new Error('Todos os destinatários do polo possuem Domicílio Eletrônico.');
+            }
+            alvosComQtd = semDom.map(d => ({ dest: d, qtd: 1 }));
+            avisoModoDest = `${semDom.length} parte(s) sem Domicílio (Correio)`;
         } else if (_sim(cmd.primeiro) || modoDest === 'primeiro') {
             alvosComQtd = [{ dest: destLista[0], qtd: 1 }];
         }

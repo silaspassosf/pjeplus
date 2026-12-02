@@ -99,7 +99,21 @@
             { nm_botao: 'mddposdom', tipo: 'prazo', tipo_atividade: 'Prazo', prazo: '1', responsavel: '', responsavel_processo: '', observacao: 'xs mandado apos domicilio', salvar: 'sim', cor: '#ff0000', vinculo: 'Nenhum', visibilidade: 'não' },
             { nm_botao: 'arq', tipo: 'preparo', tipo_atividade: 'Prazo', prazo: '', responsavel: '', responsavel_processo: '', observacao: 'arq', salvar: 'Sim', cor: '#008b8b', vinculo: 'Nenhum', visibilidade: 'sim' },
             { nm_botao: 'AlvBB', tipo: 'prazo', tipo_atividade: 'Prazo', prazo: '6', responsavel: '', responsavel_processo: '', observacao: 'ANA - Alvará BB', salvar: 'sim', cor: '#008040', vinculo: 'Nenhum', visibilidade: 'sim' },
-            { nm_botao: 'ExequentePessoal', tipo: 'prazo', tipo_atividade: 'Prazo', prazo: '1', responsavel: '', responsavel_processo: '', observacao: 'xs exequente pessoal', salvar: 'sim', cor: '#008040', vinculo: 'Nenhum', visibilidade: 'não' }
+            { nm_botao: 'ExequentePessoal', tipo: 'prazo', tipo_atividade: 'Prazo', prazo: '1', responsavel: '', responsavel_processo: '', observacao: 'xs exequente pessoal', salvar: 'sim', cor: '#008040', vinculo: 'Nenhum', visibilidade: 'não' },
+            // ── Botões criados a partir do módulo Petição (regras_execucao.py / helpers.py) ──
+            { nm_botao: 'Pet Apagar', tipo: 'prazo', tipo_atividade: 'Prazo', prazo: '-1', responsavel: '', responsavel_processo: '', observacao: 'pet - apagar', salvar: 'sim', cor: '#dc2626', vinculo: 'Nenhum', visibilidade: 'não', petPreset: true },
+            { nm_botao: 'Pet Aud -1', tipo: 'prazo', tipo_atividade: 'Prazo', prazo: '-1', responsavel: '', responsavel_processo: '', observacao: 'xs aud', salvar: 'sim', cor: '#0f766e', vinculo: 'Nenhum', visibilidade: 'não', petPreset: true },
+            { nm_botao: 'Pet Aud 1', tipo: 'prazo', tipo_atividade: 'Prazo', prazo: '1', responsavel: '', responsavel_processo: '', observacao: 'xs aud', salvar: 'sim', cor: '#0f766e', vinculo: 'Nenhum', visibilidade: 'não', petPreset: true },
+            { nm_botao: 'Pet Teimosinha', tipo: 'prazo', tipo_atividade: 'Prazo', prazo: '1', responsavel: '', responsavel_processo: '', observacao: 'xs teimosinha', salvar: 'sim', cor: '#b45309', vinculo: 'Nenhum', visibilidade: 'não', petPreset: true },
+            { nm_botao: 'Pet Homologacao', tipo: 'prazo', tipo_atividade: 'Prazo', prazo: '1', responsavel: 'Silas', responsavel_processo: '', observacao: 'Homologacao', salvar: 'sim', cor: '#15803d', vinculo: 'Nenhum', visibilidade: 'não', petPreset: true },
+            { nm_botao: 'Pet Bruna Lib', tipo: 'prazo', tipo_atividade: 'Prazo', prazo: '-1', responsavel: '', responsavel_processo: '', observacao: 'Bruna Liberacao', salvar: 'sim', cor: '#15803d', vinculo: 'Nenhum', visibilidade: 'não', petPreset: true },
+            { nm_botao: 'Pet Cumprir', tipo: 'prazo', tipo_atividade: 'Prazo', prazo: '1', responsavel: '', responsavel_processo: '', observacao: 'xs cumprir', salvar: 'sim', cor: '#1d4ed8', vinculo: 'Nenhum', visibilidade: 'não', petPreset: true },
+            { nm_botao: 'Pet CENSEC', tipo: 'prazo', tipo_atividade: 'Prazo', prazo: '1', responsavel: '', responsavel_processo: '', observacao: 'xs censec', salvar: 'sim', cor: '#1d4ed8', vinculo: 'Nenhum', visibilidade: 'não', petPreset: true },
+            { nm_botao: 'Pet CCS', tipo: 'prazo', tipo_atividade: 'Prazo', prazo: '1', responsavel: '', responsavel_processo: '', observacao: 'xs ccs', salvar: 'sim', cor: '#1d4ed8', vinculo: 'Nenhum', visibilidade: 'não', petPreset: true },
+            { nm_botao: 'Pet SERP', tipo: 'prazo', tipo_atividade: 'Prazo', prazo: '1', responsavel: '', responsavel_processo: '', observacao: 'xs serp', salvar: 'sim', cor: '#1d4ed8', vinculo: 'Nenhum', visibilidade: 'não', petPreset: true },
+            { nm_botao: 'Pet Hab Adv Div', tipo: 'prazo', tipo_atividade: 'Prazo', prazo: '-1', responsavel: '', responsavel_processo: '', observacao: 'hab adv diverso', salvar: 'sim', cor: '#7c3aed', vinculo: 'Nenhum', visibilidade: 'não', petPreset: true },
+            { nm_botao: 'Pet Hab Exclusao', tipo: 'prazo', tipo_atividade: 'Prazo', prazo: '-1', responsavel: '', responsavel_processo: '', observacao: 'hab pede exclusao', salvar: 'sim', cor: '#7c3aed', vinculo: 'Nenhum', visibilidade: 'não', petPreset: true },
+            { nm_botao: 'Pet Hab Div+Excl', tipo: 'prazo', tipo_atividade: 'Prazo', prazo: '-1', responsavel: '', responsavel_processo: '', observacao: 'hab adv diverso + exclusao', salvar: 'sim', cor: '#7c3aed', vinculo: 'Nenhum', visibilidade: 'não', petPreset: true }
         ],
         aaComunicacao: [
             { nm_botao: 'Decisão', tipo: 'Intimação', subtipo: 'Intimação', tipo_prazo: 'Dias Úteis', prazo: '10', descricao: 'Intimação', sigilo: 'nao', modelo: 'xs dec reg', salvar: 'nao', cor: '#ff8000', vinculo: 'Nenhum', fluxo: 'nao', visibilidade: 'sim', comandosEspeciais: '' },
@@ -150,6 +164,8 @@
             { nm_botao: 'IDPJ', tipo: 'IDPJ', descricao: 'Julgamento IDPJ', sigilo: 'nao', modelo: 'IDPJsemdef', juiz: '', responsavel: '', assinar: 'nao', cor: '#0080ff', vinculo: 'AutoGigs|carta,AutoGigs|pec DEC,Nenhum', visibilidade: 'execucao', comandosEspeciais: '[intimar:sim;prazo:8;destinatario:Todos;enviarpec:não;movimento:(219),(7637),POLO ATIVO;perito:não;domicilio:não;]' },
             { nm_botao: 'Pesq P/Exec', tipo: 'Homologação de C', descricao: 'PESQUISAS - mudança para exec', sigilo: 'sim', modelo: 'xsbacen', juiz: '', responsavel: '', assinar: 'sim', cor: '#ff8040', vinculo: 'Nenhum', visibilidade: 'liquidacao', comandosEspeciais: '[intimar:não;prazo:;destinatario:Todos;enviarpec:não;movimento:nenhum;perito:não;domicilio:não;]' },
             { nm_botao: 'UnaP100', tipo: 'Despacho', descricao: '', sigilo: 'nao', modelo: 'aud100', juiz: '', responsavel: '', assinar: 'nao', cor: '#0080ff', vinculo: 'AutoGigs|Not,Nenhum', visibilidade: 'conhecimento', comandosEspeciais: '[perito:não;domicilio:não;]' },
+            { nm_botao: 'ato_v100', tipo: 'Despacho', descricao: 'Despacho 100% digital (seg/ter/sex)', sigilo: 'nao', modelo: 'Dr. Victor -Aud p', juiz: '', responsavel: '', assinar: 'nao', cor: '#0080ff', vinculo: 'Nenhum', visibilidade: 'conhecimento', comandosEspeciais: '[intimar:sim;prazo:5;destinatario:Primeiro;enviarpec:não;perito:não;domicilio:não;]' },
+            { nm_botao: 'ato_vpp', tipo: 'Despacho', descricao: 'Despacho audiência (seg/ter/sex)', sigilo: 'nao', modelo: 'Dr. Victor -Aud u', juiz: '', responsavel: '', assinar: 'nao', cor: '#008000', vinculo: 'Nenhum', visibilidade: 'conhecimento', comandosEspeciais: '[intimar:sim;prazo:5;destinatario:Primeiro;enviarpec:não;perito:não;domicilio:não;]' },
             { nm_botao: 'UnaP100%', tipo: 'Despacho', descricao: '', sigilo: 'nao', modelo: 'al 100', juiz: '', responsavel: '', assinar: 'sim', cor: '#800000', vinculo: 'AutoGigs|citar,Nenhum', visibilidade: 'nao', comandosEspeciais: '[perito:não;domicilio:não;]' },
             { nm_botao: 'Infrut', tipo: 'Extinção da', descricao: 'Prescrição Intercorrente', sigilo: 'nao', modelo: 'das infr', juiz: '', responsavel: '', assinar: 'nao', cor: '#ff0000', vinculo: 'AutoGigs|pec,Nenhum', visibilidade: 'não', comandosEspeciais: '[perito:não;domicilio:não;]' },
             { nm_botao: 'Edital', tipo: 'Despacho', descricao: 'Determina Edital', sigilo: 'nao', modelo: 'xsedit', juiz: '', responsavel: '', assinar: 'nao', cor: '#0000a0', vinculo: 'AutoGigs|pec edital,Nenhum', visibilidade: 'sim', comandosEspeciais: '[intimar:sim;prazo:1;destinatario:Polo Passivo;enviarpec:não;movimento:nenhum;perito:não;domicilio:não;]' },
@@ -205,7 +221,29 @@
             { nm_botao: 'AgSisb', tipo: 'Despacho', descricao: 'Aguardar Sisbajud', sigilo: 'nao', modelo: 'agsisbx', juiz: '', responsavel: '', assinar: 'nao', cor: '#0080ff', vinculo: 'Nenhum', visibilidade: 'sim', comandosEspeciais: '[intimar:sim;prazo:22;destinatario:Polo Ativo;enviarpec:não;movimento:nenhum;perito:não;domicilio:não;]' },
             { nm_botao: 'OficioPosDom', tipo: 'Despacho', descricao: 'deposito pendente', sigilo: 'nao', modelo: 'ofposdom', juiz: '', responsavel: '', assinar: 'nao', cor: '#ff0000', vinculo: 'AutoGigs|mddposdom,Nenhum', visibilidade: 'execucao', comandosEspeciais: '[intimar:sim;prazo:10;destinatario:Todos;enviarpec:não;movimento:nenhum;perito:não;domicilio:não;]' },
             { nm_botao: 'Ana Lib', tipo: 'Despacho', descricao: 'Liberação', sigilo: 'nao', modelo: 'hccl.', juiz: '', responsavel: '', assinar: 'nao', cor: '#228b22', vinculo: 'Nenhum', visibilidade: 'execucao', comandosEspeciais: '[intimar:sim;prazo:5;destinatario:Todos;enviarpec:não;movimento:nenhum;perito:não;domicilio:não;]' },
-            { nm_botao: 'Hasta', tipo: 'Despacho', descricao: 'Preparar HASTA', sigilo: 'nao', modelo: 'hasta en', juiz: '', responsavel: '', assinar: 'nao', cor: '#0080ff', vinculo: 'Nenhum', visibilidade: 'sim', comandosEspeciais: '[intimar:sim;prazo:5;destinatario:Todos;enviarpec:não;movimento:nenhum;perito:não;domicilio:não;]' }
+            { nm_botao: 'Hasta', tipo: 'Despacho', descricao: 'Preparar HASTA', sigilo: 'nao', modelo: 'hasta en', juiz: '', responsavel: '', assinar: 'nao', cor: '#0080ff', vinculo: 'Nenhum', visibilidade: 'sim', comandosEspeciais: '[intimar:sim;prazo:5;destinatario:Todos;enviarpec:não;movimento:nenhum;perito:não;domicilio:não;]' },
+            // ── Botões criados a partir do módulo Petição (regras_execucao.py / helpers.py) ──
+            { nm_botao: 'Pet AI Conhec', tipo: 'Admissibilidade', descricao: 'Recebimento de agravo de Instrumento', sigilo: 'nao', modelo: 'instrumento em r', juiz: '', responsavel: '', assinar: 'nao', cor: '#1d4ed8', vinculo: 'Nenhum', visibilidade: 'não', comandosEspeciais: '[intimar:sim;prazo:8;enviarpec:não;movimento:nenhum;perito:não;domicilio:não;]', petPreset: true },
+            { nm_botao: 'Pet AI Liq/Exec', tipo: 'Admissibilidade', descricao: 'Recebimento de agravo de Instrumento', sigilo: 'nao', modelo: 'instrumento em a', juiz: '', responsavel: '', assinar: 'nao', cor: '#1d4ed8', vinculo: 'Nenhum', visibilidade: 'não', comandosEspeciais: '[intimar:sim;prazo:8;enviarpec:não;movimento:nenhum;perito:não;domicilio:não;]', petPreset: true },
+            { nm_botao: 'Pet Escl Perito', tipo: 'Despacho', descricao: 'Ciencia esclarecimentos', sigilo: 'nao', modelo: 'Conhecimento - Ciencia dos esclarecimentos do Perito', juiz: '', responsavel: '', assinar: 'nao', cor: '#0f766e', vinculo: 'Nenhum', visibilidade: 'não', comandosEspeciais: '[intimar:sim;prazo:5;enviarpec:não;movimento:nenhum;perito:não;domicilio:não;]', petPreset: true },
+            { nm_botao: 'Pet Data Pericia', tipo: 'Despacho', descricao: 'Ciencia dados pericia', sigilo: 'nao', modelo: 'data da pericia', juiz: '', responsavel: '', assinar: 'nao', cor: '#0f766e', vinculo: 'Nenhum', visibilidade: 'não', comandosEspeciais: '[intimar:sim;prazo:5;enviarpec:não;movimento:nenhum;perito:não;domicilio:não;]', petPreset: true },
+            { nm_botao: 'Pet CEJUSC', tipo: 'Despacho', descricao: 'Interesse CEJUSC', sigilo: 'nao', modelo: 'sse na rem', juiz: '', responsavel: '', assinar: 'nao', cor: '#0284c7', vinculo: 'Nenhum', visibilidade: 'não', comandosEspeciais: '[intimar:sim;prazo:5;enviarpec:não;movimento:nenhum;perito:não;domicilio:não;]', petPreset: true },
+            { nm_botao: 'Pet Resp Calc', tipo: 'Despacho', descricao: 'Contestar Calculos', sigilo: 'nao', modelo: 'xrespcalc', juiz: '', responsavel: '', assinar: 'nao', cor: '#0284c7', vinculo: 'Nenhum', visibilidade: 'não', comandosEspeciais: '[intimar:sim;prazo:8;enviarpec:não;movimento:nenhum;perito:não;domicilio:não;]', petPreset: true },
+            { nm_botao: 'Pet Contestar Calc', tipo: 'Despacho', descricao: 'Contestar Calculos de Liquidacao', sigilo: 'nao', modelo: '', juiz: '', responsavel: '', assinar: 'nao', cor: '#0284c7', vinculo: 'Nenhum', visibilidade: 'não', comandosEspeciais: '[intimar:sim;prazo:8;enviarpec:não;movimento:nenhum;perito:não;domicilio:não;]', petPreset: true },
+            { nm_botao: 'Pet Revel Calc', tipo: 'Despacho', descricao: 'Revel - Apresentar Calculos', sigilo: 'nao', modelo: '', juiz: '', responsavel: '', assinar: 'nao', cor: '#0284c7', vinculo: 'Nenhum', visibilidade: 'não', comandosEspeciais: '[intimar:sim;prazo:;enviarpec:não;movimento:nenhum;perito:não;domicilio:não;]', petPreset: true },
+            { nm_botao: 'Pet Prevjud', tipo: 'Despacho', descricao: 'Defere Previdenciario', sigilo: 'nao', modelo: 'ere prevjud', juiz: '', responsavel: '', assinar: 'nao', cor: '#0284c7', vinculo: 'Nenhum', visibilidade: 'não', comandosEspeciais: '[intimar:sim;prazo:;enviarpec:não;movimento:nenhum;perito:não;domicilio:não;]', petPreset: true },
+            { nm_botao: 'Pet Nao COAF', tipo: 'Despacho', descricao: 'Indefere COAF', sigilo: 'nao', modelo: 'ere coaf', juiz: '', responsavel: '', assinar: 'nao', cor: '#b45309', vinculo: 'Nenhum', visibilidade: 'não', comandosEspeciais: '[intimar:sim;prazo:8;destinatario:Polo Ativo;enviarpec:não;movimento:nenhum;perito:não;domicilio:não;]', petPreset: true },
+            { nm_botao: 'Pet Nao SIMBA', tipo: 'Despacho', descricao: 'Indefere Simba', sigilo: 'nao', modelo: 'a - indeferime', juiz: '', responsavel: '', assinar: 'nao', cor: '#b45309', vinculo: 'Nenhum', visibilidade: 'não', comandosEspeciais: '[intimar:sim;prazo:8;destinatario:Polo Ativo;enviarpec:não;movimento:nenhum;perito:não;domicilio:não;]', petPreset: true },
+            { nm_botao: 'Pet Rec Adesivo', tipo: 'Admissibilidade', descricao: 'Recebimento de Recurso Adesivo', sigilo: 'nao', modelo: 'recebade', juiz: '', responsavel: '', assinar: 'nao', cor: '#1d4ed8', vinculo: 'Nenhum', visibilidade: 'não', comandosEspeciais: '[intimar:sim;prazo:8;enviarpec:não;movimento:1059;perito:não;domicilio:não;]', petPreset: true },
+            { nm_botao: 'Pet AGP IDPJ', tipo: 'Admissibilidade', descricao: 'Recebimento de agravo de Peticao em IDPJ', sigilo: 'nao', modelo: 'o em idpj', juiz: '', responsavel: '', assinar: 'nao', cor: '#1d4ed8', vinculo: 'Nenhum', visibilidade: 'não', comandosEspeciais: '[intimar:sim;prazo:8;enviarpec:não;movimento:nenhum;perito:não;domicilio:não;]', petPreset: true },
+            { nm_botao: 'Pet AGP', tipo: 'Admissibilidade', descricao: 'Recebimento de agravo de Peticao', sigilo: 'nao', modelo: 'recebagp', juiz: '', responsavel: '', assinar: 'nao', cor: '#1d4ed8', vinculo: 'Nenhum', visibilidade: 'não', comandosEspeciais: '[intimar:sim;prazo:8;enviarpec:não;movimento:nenhum;perito:não;domicilio:não;]', petPreset: true },
+            { nm_botao: 'Pet AGP Interloc', tipo: 'Admissibilidade', descricao: 'Nao-Recebimento de agravo de Peticao', sigilo: 'nao', modelo: 'o interloc', juiz: '', responsavel: '', assinar: 'nao', cor: '#1d4ed8', vinculo: 'Nenhum', visibilidade: 'não', comandosEspeciais: '[intimar:sim;prazo:8;enviarpec:não;movimento:nenhum;perito:não;domicilio:não;]', petPreset: true },
+            { nm_botao: 'Pet Hom Acordo', tipo: 'Despacho', descricao: 'Homologacao de Acordo', sigilo: 'nao', modelo: 'homaco', juiz: '', responsavel: '', assinar: 'nao', cor: '#15803d', vinculo: 'Nenhum', visibilidade: 'não', comandosEspeciais: '[intimar:sim;prazo:5;destinatario:Polo Ativo;enviarpec:não;movimento:nenhum;perito:não;domicilio:não;]', petPreset: true },
+            { nm_botao: 'Pet Uber', tipo: 'Despacho', descricao: 'Oficio Uber', sigilo: 'nao', modelo: 'uberoficio', juiz: '', responsavel: '', assinar: 'nao', cor: '#0284c7', vinculo: 'Nenhum', visibilidade: 'não', comandosEspeciais: '[intimar:sim;prazo:5;destinatario:Polo Ativo;enviarpec:não;movimento:nenhum;perito:não;domicilio:não;]', petPreset: true },
+            { nm_botao: 'Pet Def CCS', tipo: 'Despacho', descricao: 'defere ccs', sigilo: 'nao', modelo: 'e ccs', juiz: '', responsavel: '', assinar: 'nao', cor: '#1d4ed8', vinculo: 'Nenhum', visibilidade: 'não', comandosEspeciais: '[intimar:sim;prazo:5;destinatario:Polo Ativo;enviarpec:não;movimento:nenhum;perito:não;domicilio:não;]', petPreset: true },
+            { nm_botao: 'Pet Def CENSEC', tipo: 'Despacho', descricao: 'defere censec', sigilo: 'nao', modelo: 'e censec', juiz: '', responsavel: '', assinar: 'nao', cor: '#1d4ed8', vinculo: 'Nenhum', visibilidade: 'não', comandosEspeciais: '[intimar:sim;prazo:5;destinatario:Polo Ativo;enviarpec:não;movimento:nenhum;perito:não;domicilio:não;]', petPreset: true },
+            { nm_botao: 'Pet Def SERP', tipo: 'Despacho', descricao: 'defere SERP', sigilo: 'nao', modelo: 'xserp', juiz: '', responsavel: '', assinar: 'nao', cor: '#1d4ed8', vinculo: 'Nenhum', visibilidade: 'não', comandosEspeciais: '[intimar:sim;prazo:5;destinatario:Polo Ativo;enviarpec:não;movimento:nenhum;perito:não;domicilio:não;]', petPreset: true },
+            { nm_botao: 'Pet Conv Triplo', tipo: 'Despacho', descricao: 'despacho', sigilo: 'nao', modelo: 'xconvx', juiz: '', responsavel: '', assinar: 'nao', cor: '#1d4ed8', vinculo: 'Nenhum', visibilidade: 'não', comandosEspeciais: '[intimar:sim;prazo:8;destinatario:Polo Ativo;enviarpec:não;movimento:nenhum;perito:não;domicilio:não;]', petPreset: true }
         ],
         aaMovimento: [
             { nm_botao: 'IniciaExec', destino: 'Iniciar execução', chip: '', responsavel: '', cor: '#0080ff', vinculo: 'Nenhum', visibilidade: 'sim' },
@@ -321,6 +359,24 @@
                     if (g.legacyKey || (meta && meta.legacyKey)) grp.legacyKey = g.legacyKey || meta.legacyKey;
                     return grp;
                 });
+            // Auto-merge seguro dos botões petPreset faltantes (sem sobrescrever customizações do usuário)
+            const mergeMap = [
+                { grpId: 'autogigs', legacyKey: 'aaAutogigs', acaoTipo: 'autogigs' },
+                { grpId: 'despacho', legacyKey: 'aaDespacho', acaoTipo: 'despacho' },
+            ];
+            for (const mm of mergeMap) {
+                const alvoGrp = grupos.find(g => g.id === mm.grpId || g.legacyKey === mm.legacyKey);
+                if (!alvoGrp || !Array.isArray(def[mm.legacyKey])) continue;
+                const existentes = new Set(alvoGrp.itens.map(i => String(i.nm_botao || '').trim().toLowerCase()));
+                for (const itDef of def[mm.legacyKey]) {
+                    if (!itDef || !itDef.petPreset) continue;
+                    const k = String(itDef.nm_botao || '').trim().toLowerCase();
+                    if (!existentes.has(k)) {
+                        alvoGrp.itens.push(_normalizarItem(itDef, mm.acaoTipo));
+                        existentes.add(k);
+                    }
+                }
+            }
             return {
                 versao: 2,
                 BackupDe: raw.BackupDe || new Date().toLocaleDateString('pt-BR'),
@@ -1729,6 +1785,20 @@
                     ' — verifique o texto do documento ou use seleção por polo.'
                 );
             }
+        } else if (modoDest === 'somente_domicilio' || modoDest === 'domicilio') {
+            const comDom = destLista.filter(d => Boolean(d && (d.domicilioEletronico === true || d.ehDomicilioEletronico === true)));
+            if (!comDom.length) {
+                throw new Error('Nenhum destinatário do polo possui Domicílio Eletrônico habilitado.');
+            }
+            alvosComQtd = comDom.map(d => ({ dest: d, qtd: 1 }));
+            avisoModoDest = `${comDom.length} parte(s) com Domicílio Eletrônico`;
+        } else if (modoDest === 'sem_domicilio') {
+            const semDom = destLista.filter(d => d && !(d.domicilioEletronico === true || d.ehDomicilioEletronico === true));
+            if (!semDom.length) {
+                throw new Error('Todos os destinatários do polo possuem Domicílio Eletrônico.');
+            }
+            alvosComQtd = semDom.map(d => ({ dest: d, qtd: 1 }));
+            avisoModoDest = `${semDom.length} parte(s) sem Domicílio (Correio)`;
         } else if (_sim(cmd.primeiro) || modoDest === 'primeiro') {
             alvosComQtd = [{ dest: destLista[0], qtd: 1 }];
         }
@@ -3974,6 +4044,8 @@
                     { value: 'informado_decisao_suscitados', label: 'Decisão — Padrão Suscitados (IDPJ)' },
                     { value: 'informado_despacho_suscitados', label: 'Despacho — Padrão Suscitados (IDPJ)' },
                     { value: 'primeiro', label: 'Apenas o 1º destinatário do polo' },
+                    { value: 'somente_domicilio', label: 'Somente Domicílio Eletrônico' },
+                    { value: 'sem_domicilio', label: 'Somente sem Domicílio (Correio)' },
                     { value: 'ultimas_cartas', label: 'Últimas cartas (em breve)' },
                 ]);
                 const inpProx = _mkInput(cmdMap.proximidade || '', { placeholder: 'Opcional (ex.: suscitad, socio)' });
@@ -5966,7 +6038,8 @@
 'use strict';
 // Script/pjeactions/robo_peticao_regras.js
 // Motor de Análise de Texto ("O texto contém" + E/OU/Não contém/Próximo de/Regex)
-// + Regras prontas transpostas de Peticao/regras_execucao.py para o Robô PJe.
+// + Filtros de Partes e Timeline editáveis com tooltips (transpostos de Peticao/regras_execucao.py e Peticao/helpers/helpers.py)
+// + Regras prontas quebradas 100% em botões reais do PJeActions (autogigs / despacho).
 
 (function () {
     function norm(s) {
@@ -6063,74 +6136,290 @@
         }
     }
 
+    function extrairNomeAssinante(texto) {
+        const linhas = String(texto || '').split(/\r?\n/);
+        for (let i = linhas.length - 1; i >= 0; i--) {
+            const l = linhas[i].trim();
+            const m = l.match(/Documento assinado eletronicamente por\s+(.+)/i);
+            if (m && m[1]) {
+                return m[1].trim().replace(/[.,;:!?]+$/, '');
+            }
+        }
+        // Fallback quando o PDF foi concatenado em linha única
+        const mInline = String(texto || '').match(/Documento assinado eletronicamente por\s+([^,.;\n]{3,80})/i);
+        return mInline ? mInline[1].trim() : '';
+    }
+
     const OPERADORES_TEXTO = [
-        { value: 'contem', label: 'O texto contém', precisaSegundo: false, placeholder: 'Termo (ex.: censec)' },
-        { value: 'nao_contem', label: 'Não contém', precisaSegundo: false, placeholder: 'Termo ausente (ex.: ccs)' },
-        { value: 'contem_qualquer', label: 'Contém qualquer um (OU)', precisaSegundo: false, placeholder: 'Termos separados por ; (ex.: uber; ifood; plataformas digitais)' },
-        { value: 'contem_todos', label: 'Contém todos (E)', precisaSegundo: false, placeholder: 'Termos separados por ; (ex.: ccs; censec; infojud)' },
-        { value: 'contem_proximo', label: 'Contém próximo de', precisaSegundo: true, placeholder: '1º termo (ex.: comprovante)' },
-        { value: 'nao_contem_proximo', label: 'Não contém próximo de', precisaSegundo: true, placeholder: '1º termo (ex.: acordo)' },
-        { value: 'regex', label: 'Expressão regular (Regex)', precisaSegundo: false, placeholder: 'Regex (ex.: comprovante|deposito|pagamento|guia)' },
+        { value: 'contem', label: 'O texto contém', precisaSegundo: false, placeholder: 'Termo (ex.: censec)', tooltip: 'Verdadeiro se o texto contiver o termo informado (ignora acentos e maiúsculas).' },
+        { value: 'nao_contem', label: 'Não contém', precisaSegundo: false, placeholder: 'Termo ausente (ex.: ccs)', tooltip: 'Verdadeiro se o termo NÃO aparecer no texto.' },
+        { value: 'contem_qualquer', label: 'Contém qualquer um (OU)', precisaSegundo: false, placeholder: 'Termos separados por ; (ex.: uber; ifood; plataformas digitais)', tooltip: 'Verdadeiro se PELO MENOS UM dos termos separados por ; aparecer.' },
+        { value: 'contem_todos', label: 'Contém todos (E)', precisaSegundo: false, placeholder: 'Termos separados por ; (ex.: ccs; censec; infojud)', tooltip: 'Verdadeiro se TODOS os termos separados por ; aparecerem.' },
+        { value: 'contem_proximo', label: 'Contém próximo de', precisaSegundo: true, placeholder: '1º termo (ex.: comprovante)', tooltip: 'Verdadeiro se o 1º termo aparecer a até N caracteres do 2º termo.' },
+        { value: 'nao_contem_proximo', label: 'Não contém próximo de', precisaSegundo: true, placeholder: '1º termo (ex.: acordo)', tooltip: 'Verdadeiro se o 1º termo NÃO aparecer próximo do 2º termo.' },
+        { value: 'regex', label: 'Expressão regular (Regex)', precisaSegundo: false, placeholder: 'Regex (ex.: comprovante|deposito|pagamento|guia)', tooltip: 'Avalia uma expressão regular (case-insensitive, texto sem acentos).' },
+    ];
+
+    const OPERADORES_NUM = [
+        { value: 'eq', label: 'igual a (=)' },
+        { value: 'gte', label: 'maior ou igual (>=)' },
+        { value: 'lte', label: 'menor ou igual (<=)' },
+        { value: 'neq', label: 'diferente de (!=)' },
     ];
 
     const CAMPOS_ALVO = [
-        { value: 'texto', label: '📄 Texto da petição' },
-        { value: 'tipo', label: '🏷️ Tipo da petição' },
-        { value: 'descricao', label: '📝 Descrição / Título' },
-        { value: 'fase', label: '⚖️ Fase do processo' },
-        { value: 'tarefa', label: '📌 Tarefa atual' },
-        { value: 'eh_perito', label: '🔬 É perito (sim/não)' },
+        // Petição & Processo
+        {
+            value: 'texto',
+            grupo: 'Petição & Processo',
+            label: '📄 Texto da petição',
+            tipoUi: 'texto',
+            defaultOp: 'contem',
+            defaultValor: '',
+            tooltip: 'Analisa o conteúdo completo (PDF/HTML) da última petição usando "O texto contém" e combinações (E / OU / Não contém / Próximo de / Regex).',
+        },
+        {
+            value: 'tipo',
+            grupo: 'Petição & Processo',
+            label: '🏷️ Tipo da petição',
+            tipoUi: 'texto',
+            defaultOp: 'contem',
+            defaultValor: '',
+            tooltip: 'Verifica o tipo da última petição juntada na timeline (ex.: Agravo de Instrumento, Contestação, Esclarecimentos, Habilitação).',
+        },
+        {
+            value: 'descricao',
+            grupo: 'Petição & Processo',
+            label: '📝 Descrição / Título da petição',
+            tipoUi: 'texto',
+            defaultOp: 'contem',
+            defaultValor: '',
+            tooltip: 'Verifica o título/descrição da última petição na timeline (ex.: parecer do assistente, ratificação do acordo, COAF, SIMBA, CAGED).',
+        },
+        {
+            value: 'eh_perito',
+            grupo: 'Petição & Processo',
+            label: '🔬 Signatário é perito',
+            tipoUi: 'booleano',
+            defaultOp: 'contem',
+            defaultValor: 'sim',
+            tooltip: 'Verifica se a última petição foi protocolada/assinada por perito do juízo (sim ou não).',
+        },
+        {
+            value: 'fase',
+            grupo: 'Petição & Processo',
+            label: '⚖️ Fase do processo',
+            tipoUi: 'texto',
+            defaultOp: 'contem',
+            defaultValor: '',
+            tooltip: 'Consulta a fase processual via API do PJe (ex.: Conhecimento, Liquidação, Execução, Triagem Inicial).',
+        },
+        {
+            value: 'tarefa',
+            grupo: 'Petição & Processo',
+            label: '📌 Tarefa atual do processo',
+            tipoUi: 'texto',
+            defaultOp: 'contem',
+            defaultValor: '',
+            tooltip: 'Consulta a tarefa atual do processo no PJe (ex.: Aguardando cumprimento de acordo, Análise).',
+        },
+        // Filtros de Partes (Peticao/regras_execucao.py + helpers.py)
+        {
+            value: 'partes_qtd_reus',
+            grupo: 'Partes (Módulo Petição)',
+            label: '👥 Qtd. de réus (polo passivo)',
+            tipoUi: 'numero',
+            defaultOp: 'eq',
+            defaultValor: '1',
+            tooltip: 'Conta quantos réus existem no polo passivo via API de partes do processo. Ex.: "= 1" (usado em um_reu_com_advogado / impugnação em liquidação).',
+        },
+        {
+            value: 'partes_reu_tem_adv',
+            grupo: 'Partes (Módulo Petição)',
+            label: '👔 Réu/Reclamada tem advogado',
+            tipoUi: 'booleano',
+            defaultOp: 'contem',
+            defaultValor: 'sim',
+            tooltip: 'Verifica se há advogado constituído no polo passivo (reclamada). Use "sim" para impugnação/contestar cálculos ou "não" para detectar revelia (contesta_calc).',
+        },
+        {
+            value: 'partes_terceiro_termo',
+            grupo: 'Partes (Módulo Petição)',
+            label: '🧑‍⚖️ Terceiros (nome/papel)',
+            tipoUi: 'texto',
+            defaultOp: 'nao_contem',
+            defaultValor: 'perito',
+            tooltip: 'Verifica os nomes e papéis de todos os terceiros cadastrados nas partes do processo. Ex.: "Não contém" + "perito" (equivalente a sem_perito_terceiro).',
+        },
+        {
+            value: 'partes_nome_termo',
+            grupo: 'Partes (Módulo Petição)',
+            label: '🪪 Qualquer parte (autor/réu/terceiro)',
+            tipoUi: 'texto',
+            defaultOp: 'nao_contem',
+            defaultValor: 'rogerio',
+            tooltip: 'Verifica os nomes de todas as partes do processo (autores, réus e terceiros). Ex.: "Não contém" + "rogerio" (equivalente a sem_perito_rogerio).',
+        },
+        {
+            value: 'pet_assinante_eh_adv',
+            grupo: 'Partes (Módulo Petição)',
+            label: '✍️ Assinante é advogado do processo',
+            tipoUi: 'booleano',
+            defaultOp: 'contem',
+            defaultValor: 'nao',
+            tooltip: 'Extrai "Documento assinado eletronicamente por ..." do PDF/texto da última petição e compara com os advogados cadastrados nas partes. Use "não" para advogado diverso (checar_habilitacao).',
+        },
+        // Filtros de Timeline (Peticao/helpers/helpers.py)
+        {
+            value: 'tl_existe_doc',
+            grupo: 'Timeline (Módulo Petição)',
+            label: '🗂️ Timeline contém documento (tipo/título)',
+            tipoUi: 'texto',
+            defaultOp: 'contem_todos',
+            defaultValor: 'ata; audiencia',
+            tooltip: 'Varre todos os documentos da timeline verificando se algum tipo/título casa com os termos informados. Ex.: "Contém todos (E)" + "ata; audiencia" (equivalente a tem_ata_audiencia em checar_habilitacao).',
+        },
+        {
+            value: 'tl_ultimo_ato_tipo',
+            grupo: 'Timeline (Módulo Petição)',
+            label: '⚖️ Último ato judicial (tipo)',
+            tipoUi: 'texto',
+            defaultOp: 'contem',
+            defaultValor: 'sentenca',
+            tooltip: 'Localiza na timeline o ato judicial mais recente (Sentença, Decisão ou Despacho) e verifica seu tipo. Ex.: "O texto contém" + "sentenca" (usado em agravo_peticao).',
+        },
+        {
+            value: 'tl_ultimo_ato_texto',
+            grupo: 'Timeline (Módulo Petição)',
+            label: '📜 Texto dos últimos atos judiciais',
+            tipoUi: 'ato_timeline',
+            defaultOp: 'contem',
+            defaultValor: 'para apresentar calculos de liquidacao',
+            defaultAtoTipo: 'despacho',
+            defaultAtoQtd: 1,
+            tooltip: 'Lê o conteúdo (HTML/PDF) dos últimos N atos judiciais da timeline (ex.: último despacho, 2 últimos despachos ou última sentença) e aplica "O texto contém" / combinações. Usado em contesta_calc, agravo_peticao e _desp_assist.',
+        },
     ];
 
-    function _obterValorCampo(ctx, campo) {
-        if (!ctx) return '';
-        switch (campo || 'texto') {
-            case 'tipo': return ctx.tipo || '';
-            case 'descricao': return ctx.descricao || ctx.titulo || '';
-            case 'fase': return ctx.fase || '';
-            case 'tarefa': return ctx.tarefa || '';
-            case 'eh_perito': return ctx.ehPerito ? 'sim' : 'nao';
-            case 'texto':
-            default:
-                return ctx.texto || ctx.textoConteudo || '';
+    function _aplicarOpTexto(alvo, op, valor, valor2, distancia) {
+        switch (op || 'contem') {
+            case 'contem': return oTextoContem(alvo, valor);
+            case 'nao_contem': return oTextoNaoContem(alvo, valor);
+            case 'contem_todos': return oTextoContemTodos(alvo, valor);
+            case 'contem_qualquer': return oTextoContemQualquer(alvo, valor);
+            case 'contem_proximo': return oTextoContemProximoDe(alvo, valor, valor2, distancia);
+            case 'nao_contem_proximo': return oTextoNaoContemProximoDe(alvo, valor, valor2, distancia);
+            case 'regex': return oTextoCasaRegex(alvo, valor);
+            default: return oTextoContem(alvo, valor);
         }
+    }
+
+    function _querSim(val) {
+        const n = norm(val || 'sim');
+        return n !== 'nao' && n !== 'false' && n !== '0';
     }
 
     function avaliarCondicao(ctx, cond) {
         if (!cond) return true;
-        // Subgrupo recursivo: { combinador: 'E'|'OU', condicoes: [...] }
         if (Array.isArray(cond.condicoes)) {
             return avaliarAnalise(ctx, cond);
         }
         const campo = cond.campo || 'texto';
         const op = cond.op || 'contem';
-        const alvo = _obterValorCampo(ctx, campo);
 
+        // Booleano: é perito
         if (campo === 'eh_perito') {
-            const esperado = norm(cond.valor || 'sim');
             const eh = Boolean(ctx && ctx.ehPerito);
-            const querSim = esperado !== 'nao' && esperado !== 'false' && esperado !== '0';
-            return op === 'nao_contem' ? (eh !== querSim) : (eh === querSim);
+            const quer = _querSim(cond.valor);
+            return op === 'nao_contem' ? (eh !== quer) : (eh === quer);
         }
 
-        switch (op) {
-            case 'contem':
-                return oTextoContem(alvo, cond.valor);
-            case 'nao_contem':
-                return oTextoNaoContem(alvo, cond.valor);
-            case 'contem_todos':
-                return oTextoContemTodos(alvo, cond.valor);
-            case 'contem_qualquer':
-                return oTextoContemQualquer(alvo, cond.valor);
-            case 'contem_proximo':
-                return oTextoContemProximoDe(alvo, cond.valor, cond.valor2, cond.distancia);
-            case 'nao_contem_proximo':
-                return oTextoNaoContemProximoDe(alvo, cond.valor, cond.valor2, cond.distancia);
-            case 'regex':
-                return oTextoCasaRegex(alvo, cond.valor);
-            default:
-                return oTextoContem(alvo, cond.valor);
+        // Partes: quantidade de réus
+        if (campo === 'partes_qtd_reus') {
+            const qtd = (ctx && ctx.partes && Array.isArray(ctx.partes.reus)) ? ctx.partes.reus.length : 0;
+            const alvo = Number(cond.valor);
+            if (!Number.isFinite(alvo)) return true;
+            if (op === 'gte') return qtd >= alvo;
+            if (op === 'lte') return qtd <= alvo;
+            if (op === 'neq') return qtd !== alvo;
+            return qtd === alvo;
         }
+
+        // Partes: réu tem advogado
+        if (campo === 'partes_reu_tem_adv') {
+            const tem = Boolean(ctx && ctx.partes && ctx.partes.reuTemAdvogado);
+            const quer = _querSim(cond.valor);
+            return op === 'nao_contem' ? (tem !== quer) : (tem === quer);
+        }
+
+        // Partes: terceiros
+        if (campo === 'partes_terceiro_termo') {
+            const txtTerc = (ctx && ctx.partes && ctx.partes.textoTerceiros) || '';
+            return _aplicarOpTexto(txtTerc, op, cond.valor, cond.valor2, cond.distancia);
+        }
+
+        // Partes: todos os nomes
+        if (campo === 'partes_nome_termo') {
+            const txtPartes = (ctx && ctx.partes && ctx.partes.textoTodasPartes) || '';
+            return _aplicarOpTexto(txtPartes, op, cond.valor, cond.valor2, cond.distancia);
+        }
+
+        // Partes + Petição: assinante é advogado cadastrado no processo
+        if (campo === 'pet_assinante_eh_adv') {
+            const assinante = norm((ctx && ctx.assinante) || extrairNomeAssinante(ctx && (ctx.textoConteudo || ctx.texto)));
+            const advs = (ctx && ctx.partes && Array.isArray(ctx.partes.advogados)) ? ctx.partes.advogados : [];
+            const quer = _querSim(cond.valor);
+            if (!assinante || !advs.length) return false;
+            const ehAdv = advs.some(a => {
+                const na = norm(a);
+                return na && (assinante.includes(na) || na.includes(assinante));
+            });
+            return op === 'nao_contem' ? (ehAdv !== quer) : (ehAdv === quer);
+        }
+
+        // Timeline: existe documento (tipo/título)
+        if (campo === 'tl_existe_doc') {
+            const docs = (ctx && Array.isArray(ctx.timelineDocs)) ? ctx.timelineDocs : [];
+            const algumCasa = docs.some(d => {
+                const rotulo = `${d.tipo || d.tipoDocumento || ''} ${d.titulo || d.descricao || ''}`;
+                if (op === 'nao_contem') return oTextoContem(rotulo, cond.valor);
+                return _aplicarOpTexto(rotulo, op, cond.valor, cond.valor2, cond.distancia);
+            });
+            return op === 'nao_contem' ? !algumCasa : algumCasa;
+        }
+
+        // Timeline: tipo do último ato judicial relevante (Sentença/Decisão/Despacho)
+        if (campo === 'tl_ultimo_ato_tipo') {
+            const tipoAto = (ctx && ctx.ultimoAtoJudicial && ctx.ultimoAtoJudicial.tipo) || '';
+            return _aplicarOpTexto(tipoAto, op, cond.valor, cond.valor2, cond.distancia);
+        }
+
+        // Timeline: texto dos últimos N atos judiciais (despacho/decisão/sentença/qualquer)
+        if (campo === 'tl_ultimo_ato_texto') {
+            const atoTipo = norm(cond.atoTipo || 'qualquer');
+            const atoQtd = Math.max(1, Math.min(5, Number(cond.atoQtd) || 1));
+            const mapa = (ctx && ctx.textosAtosJudiciais) || {};
+            const listaTextos = Array.isArray(mapa[atoTipo]) ? mapa[atoTipo].slice(0, atoQtd) : [];
+            if (!listaTextos.length) return op === 'nao_contem' || op === 'nao_contem_proximo';
+            if (op === 'nao_contem' || op === 'nao_contem_proximo') {
+                return listaTextos.every(t => _aplicarOpTexto(t, op, cond.valor, cond.valor2, cond.distancia));
+            }
+            return listaTextos.some(t => _aplicarOpTexto(t, op, cond.valor, cond.valor2, cond.distancia));
+        }
+
+        // Campos diretos da petição/processo
+        let alvo = '';
+        switch (campo) {
+            case 'tipo': alvo = (ctx && ctx.tipo) || ''; break;
+            case 'descricao': alvo = (ctx && (ctx.descricao || ctx.titulo)) || ''; break;
+            case 'fase': alvo = (ctx && ctx.fase) || ''; break;
+            case 'tarefa': alvo = (ctx && ctx.tarefa) || ''; break;
+            case 'texto':
+            default:
+                alvo = (ctx && (ctx.texto || ctx.textoConteudo)) || '';
+                break;
+        }
+        return _aplicarOpTexto(alvo, op, cond.valor, cond.valor2, cond.distancia);
     }
 
     function avaliarAnalise(ctx, analise) {
@@ -6143,7 +6432,7 @@
     }
 
     function analisePrecisaMeta(analise) {
-        const res = { fase: false, tarefa: false };
+        const res = { fase: false, tarefa: false, partes: false, timeline: false, atosJudiciais: {} };
         if (!analise || !Array.isArray(analise.condicoes)) return res;
         for (const c of analise.condicoes) {
             if (!c) continue;
@@ -6151,9 +6440,25 @@
                 const sub = analisePrecisaMeta(c);
                 res.fase = res.fase || sub.fase;
                 res.tarefa = res.tarefa || sub.tarefa;
+                res.partes = res.partes || sub.partes;
+                res.timeline = res.timeline || sub.timeline;
+                for (const [k, q] of Object.entries(sub.atosJudiciais)) {
+                    res.atosJudiciais[k] = Math.max(res.atosJudiciais[k] || 0, q);
+                }
             } else {
                 if (c.campo === 'fase') res.fase = true;
                 if (c.campo === 'tarefa') res.tarefa = true;
+                if (['partes_qtd_reus', 'partes_reu_tem_adv', 'partes_terceiro_termo', 'partes_nome_termo', 'pet_assinante_eh_adv'].includes(c.campo)) {
+                    res.partes = true;
+                }
+                if (['tl_existe_doc', 'tl_ultimo_ato_tipo', 'tl_ultimo_ato_texto'].includes(c.campo)) {
+                    res.timeline = true;
+                }
+                if (c.campo === 'tl_ultimo_ato_texto') {
+                    const k = norm(c.atoTipo || 'qualquer');
+                    const q = Math.max(1, Math.min(5, Number(c.atoQtd) || 1));
+                    res.atosJudiciais[k] = Math.max(res.atosJudiciais[k] || 0, q);
+                }
             }
         }
         return res;
@@ -6161,29 +6466,39 @@
 
     function descreverCondicao(cond) {
         if (!cond) return '';
-        if (Array.isArray(cond.condicoes)) {
-            return `(${descreverAnalise(cond)})`;
+        if (Array.isArray(cond.condicoes)) return `(${descreverAnalise(cond)})`;
+        const campo = cond.campo || 'texto';
+        const op = cond.op || 'contem';
+
+        if (campo === 'eh_perito') return _querSim(cond.valor) ? 'É perito' : 'Não é perito';
+        if (campo === 'partes_qtd_reus') {
+            const sym = { eq: '=', gte: '>=', lte: '<=', neq: '!=' }[op] || '=';
+            return `Qtd réus ${sym} ${cond.valor || 1}`;
         }
+        if (campo === 'partes_reu_tem_adv') return _querSim(cond.valor) ? 'Réu tem advogado' : 'Réu SEM advogado (revel)';
+        if (campo === 'pet_assinante_eh_adv') return _querSim(cond.valor) ? 'Assinante é adv. do processo' : 'Assinante é adv. DIVERSO';
+
         const campoLbl = {
             texto: 'Texto',
             tipo: 'Tipo',
             descricao: 'Descrição',
             fase: 'Fase',
             tarefa: 'Tarefa',
-            eh_perito: 'Perito',
-        }[cond.campo || 'texto'] || 'Texto';
+            partes_terceiro_termo: 'Terceiros',
+            partes_nome_termo: 'Partes',
+            tl_existe_doc: 'Timeline doc',
+            tl_ultimo_ato_tipo: 'Últ. ato judicial',
+            tl_ultimo_ato_texto: `Últ. ${cond.atoQtd || 1} ${cond.atoTipo || 'ato'}(s)`,
+        }[campo] || campo;
 
-        if (cond.campo === 'eh_perito') {
-            return norm(cond.valor || 'sim') === 'nao' ? 'Não é perito' : 'É perito';
-        }
-        switch (cond.op || 'contem') {
+        switch (op) {
             case 'contem': return `${campoLbl} contém "${cond.valor || ''}"`;
             case 'nao_contem': return `${campoLbl} não contém "${cond.valor || ''}"`;
             case 'contem_todos': return `${campoLbl} contém todos [${cond.valor || ''}]`;
             case 'contem_qualquer': return `${campoLbl} contém algum [${cond.valor || ''}]`;
-            case 'contem_proximo': return `${campoLbl} contém "${cond.valor || ''}" próximo (${cond.distancia || 120}c) de "${cond.valor2 || ''}"`;
-            case 'nao_contem_proximo': return `${campoLbl} não contém "${cond.valor || ''}" próximo (${cond.distancia || 120}c) de "${cond.valor2 || ''}"`;
-            case 'regex': return `${campoLbl} regex /${cond.valor || ''}/`;
+            case 'contem_proximo': return `${campoLbl} "${cond.valor || ''}" próximo(${cond.distancia || 120}c) de "${cond.valor2 || ''}"`;
+            case 'nao_contem_proximo': return `${campoLbl} "${cond.valor || ''}" não próximo(${cond.distancia || 120}c) de "${cond.valor2 || ''}"`;
+            case 'regex': return `${campoLbl} /${cond.valor || ''}/`;
             default: return `${campoLbl}: ${cond.valor || ''}`;
         }
     }
@@ -6194,96 +6509,45 @@
         return analise.condicoes.map(descreverCondicao).filter(Boolean).join(sep);
     }
 
-    // ── Factories de ações do módulo Petição (executáveis via PjeActionsApi) ─
-    function _acaoGigs(prazo, responsavel, observacao) {
-        const label = `GIGS (${prazo || '-'} | ${responsavel || 'sem resp.'} | ${observacao})`;
-        return {
-            origem: 'gigs',
-            id: `gigs::${prazo}::${responsavel}::${observacao}`,
-            nome: label,
-            prazo: String(prazo ?? ''),
-            responsavel: String(responsavel || ''),
-            observacao: String(observacao || ''),
-        };
+    // ── Referências a botões REAIS do PJeActions (config_default.js) ─────────
+    function _btnGigs(nome) {
+        return { origem: 'actions', id: `autogigs::${nome}`, nome };
     }
 
-    function _acaoDespacho({ conclusao = 'Despacho', modelo, prazo = null, descricao = 'Despacho', movimento = null, intimar = true, sigilo = false, primeiroDest = false }) {
-        const label = `${conclusao}: ${descricao}${modelo ? ` [${modelo}]` : ''}`;
-        return {
-            origem: 'despacho',
-            id: `desp::${conclusao}::${modelo || descricao}`,
-            nome: label,
-            conclusao,
-            modelo: modelo || '',
-            prazo: prazo !== null && prazo !== undefined ? String(prazo) : '',
-            descricao,
-            movimento: movimento !== null && movimento !== undefined ? String(movimento) : '',
-            intimar: intimar !== false,
-            sigilo: Boolean(sigilo),
-            primeiroDest: Boolean(primeiroDest),
-        };
+    function _btnDesp(nome) {
+        return { origem: 'actions', id: `despacho::${nome}`, nome };
     }
 
-    const ACAO_PET_APAGAR = _acaoGigs('-1', '', 'pet - apagar');
-
-    // Atos espelhados de Peticao/regras_execucao.py
-    const ATOS_PET = {
-        instc: _acaoDespacho({ conclusao: 'Admissibilidade', modelo: 'instrumento em r', prazo: 8, descricao: 'Recebimento de agravo de Instrumento' }),
-        inste: _acaoDespacho({ conclusao: 'Admissibilidade', modelo: 'instrumento em a', prazo: 8, descricao: 'Recebimento de agravo de Instrumento' }),
-        laudo: _acaoDespacho({ conclusao: 'Despacho', modelo: 'Geral - Ciencia do laudo pericial', prazo: 5, descricao: 'Ciência Laudo' }),
-        esc: _acaoDespacho({ conclusao: 'Despacho', modelo: 'Conhecimento - Ciencia dos esclarecimentos do Perito', prazo: 5, descricao: 'Ciência esclarecimentos' }),
-        escliq: _acaoDespacho({ conclusao: 'Despacho', modelo: 'aos esclare', prazo: 5, descricao: 'Ciência esclarecimentos (Liq.)' }),
-        datalocal: _acaoDespacho({ conclusao: 'Despacho', modelo: 'data da pericia', prazo: 5, descricao: 'Ciência dados perícia' }),
-        ceju: _acaoDespacho({ conclusao: 'Despacho', modelo: 'sse na rem', prazo: 5, descricao: 'Interesse CEJUSC' }),
-        respcalc: _acaoDespacho({ conclusao: 'Despacho', modelo: 'xrespcalc', prazo: 8, descricao: 'Contestar Cálculos' }),
-        concor: _acaoDespacho({ conclusao: 'Despacho', modelo: 'cia com os c', descricao: 'Informar Concordância' }),
-        prevjud: _acaoDespacho({ conclusao: 'Despacho', modelo: 'ere prevjud', descricao: 'Defere Previdenciário' }),
-        naocoaf: _acaoDespacho({ conclusao: 'Despacho', modelo: 'ere coaf', prazo: 8, primeiroDest: true, descricao: 'Indefere COAF' }),
-        naosimba: _acaoDespacho({ conclusao: 'Despacho', modelo: 'a - indeferime', prazo: 8, primeiroDest: true, descricao: 'Indefere Simba' }),
-        teim: _acaoDespacho({ conclusao: 'Despacho', modelo: 'e teimosinha', intimar: false, sigilo: true, descricao: 'Teimosinha' }),
-        adesivo: _acaoDespacho({ conclusao: 'Admissibilidade', modelo: 'recebade', prazo: 8, movimento: 1059, descricao: 'Recebimento de Recurso Adesivo' }),
-        agpet: _acaoDespacho({ conclusao: 'Admissibilidade', modelo: 'recebagp', prazo: 8, descricao: 'Recebimento de Agravo de Petição' }),
-        agpetidpj: _acaoDespacho({ conclusao: 'Admissibilidade', modelo: 'o em idpj', prazo: 8, descricao: 'Recebimento de Agravo de Petição em IDPJ' }),
-        agpinter: _acaoDespacho({ conclusao: 'Admissibilidade', modelo: 'o interloc', prazo: 8, descricao: 'Não-Recebimento de Agravo de Petição' }),
-        assistente: _acaoDespacho({ conclusao: 'Despacho', modelo: 'de assis', prazo: 1, descricao: 'Admissão de Assistentes' }),
-        homacordo: _acaoDespacho({ conclusao: 'Despacho', modelo: 'homaco', prazo: 5, primeiroDest: true, descricao: 'Homologação de Acordo' }),
-        uber: _acaoDespacho({ conclusao: 'Despacho', modelo: 'uberoficio', prazo: 5, primeiroDest: true, descricao: 'Ofício Uber / Plataformas' }),
-        ccs: _acaoDespacho({ conclusao: 'Despacho', modelo: 'e ccs', prazo: 5, primeiroDest: true, descricao: 'Defere CCS' }),
-        censec: _acaoDespacho({ conclusao: 'Despacho', modelo: 'e censec', prazo: 5, primeiroDest: true, descricao: 'Defere CENSEC' }),
-        serp: _acaoDespacho({ conclusao: 'Despacho', modelo: 'xserp', prazo: 5, primeiroDest: true, descricao: 'Defere SERP / CRC-JUD' }),
-        conv: _acaoDespacho({ conclusao: 'Despacho', modelo: 'xconvx', prazo: 8, primeiroDest: true, descricao: 'Despacho Convênios (CCS+CENSEC+INFOJUD)' }),
-    };
-
-    // ── Grupos prontos do módulo Petição ─────────────────────────────────────
+    // ── Grupos (apenas organização visual das regras específicas) ────────────
     const GRUPOS = [
-        { id: 'apagar', nome: 'Apagar', icone: '🗑️', descricao: 'Marca petições dispensáveis com GIGS "pet - apagar"' },
-        { id: 'pericias', nome: 'Perícias', icone: '🔬', descricao: 'Petições de perito (laudo, esclarecimentos, data da perícia)' },
-        { id: 'recurso', nome: 'Recurso', icone: '⚖️', descricao: 'Agravo de Instrumento e Agravo de Petição' },
-        { id: 'diretos', nome: 'Diretos', icone: '⚡', descricao: 'Despachos e GIGS diretos por tipo/descrição (COAF, SIMBA, Teimosinha, Cálculos, etc.)' },
+        { id: 'apagar', nome: 'Apagar', icone: '🗑️', descricao: 'Petições dispensáveis → botão AutoGigs "Pet Apagar"' },
+        { id: 'pericias', nome: 'Perícias', icone: '🔬', descricao: 'Petições de perito → botões Despacho/AutoGigs do PJeActions' },
+        { id: 'recurso', nome: 'Recurso', icone: '⚖️', descricao: 'Agravo de Instrumento e Agravo de Petição (inclui checagem de timeline)' },
+        { id: 'diretos', nome: 'Diretos', icone: '⚡', descricao: 'Regras diretas por tipo/descrição + partes/timeline (COAF, SIMBA, Habilitação, Quesitos, Cálculos, etc.)' },
         { id: 'analise', nome: 'Padrão Análise', icone: '🔍', descricao: 'Análise do texto da petição usando "O texto contém" + E / OU / Não contém / Próximo de' },
     ];
 
-    // ── Regras prontas (transpostas de Peticao/regras_execucao.py) ───────────
+    // ── Regras específicas (100% quebradas em botões PJeActions) ─────────────
     const REGRAS_PRONTAS = [
         // ── GRUPO: APAGAR ──
         {
             id: 'pet_apagar_parecer_assistente',
             grupo: 'apagar',
-            nome: 'Parecer do assistente → pet - apagar',
+            nome: 'Apagar: Parecer do assistente',
             analise: { combinador: 'E', condicoes: [{ campo: 'descricao', op: 'contem', valor: 'parecer do assistente' }] },
-            acoes: [ACAO_PET_APAGAR],
+            acoes: [_btnGigs('Pet Apagar')],
         },
         {
             id: 'pet_apagar_razoes_carta',
             grupo: 'apagar',
-            nome: 'Razões finais / Carta convite → pet - apagar',
+            nome: 'Apagar: Razões finais / Carta convite',
             analise: { combinador: 'E', condicoes: [{ campo: 'tipo', op: 'contem_qualquer', valor: 'razoes finais; carta convite' }] },
-            acoes: [ACAO_PET_APAGAR],
+            acoes: [_btnGigs('Pet Apagar')],
         },
         {
             id: 'pet_apagar_manif_conhec',
             grupo: 'apagar',
-            nome: 'Manifestação (réplica/razões/preposição/substab.) em Conhecimento → pet - apagar',
+            nome: 'Apagar: Manifestação (réplica/razões/preposição/substab.) em Conhecimento',
             analise: {
                 combinador: 'E',
                 condicoes: [
@@ -6292,12 +6556,12 @@
                     { campo: 'descricao', op: 'contem_qualquer', valor: 'replica; razoes finais; preposicao; substabelecimento' },
                 ],
             },
-            acoes: [ACAO_PET_APAGAR],
+            acoes: [_btnGigs('Pet Apagar')],
         },
         {
             id: 'pet_apagar_replica_conhec',
             grupo: 'apagar',
-            nome: 'Réplica em Conhecimento → pet - apagar',
+            nome: 'Apagar: Réplica em Conhecimento',
             analise: {
                 combinador: 'E',
                 condicoes: [
@@ -6305,19 +6569,19 @@
                     { campo: 'fase', op: 'contem', valor: 'conhecimento' },
                 ],
             },
-            acoes: [ACAO_PET_APAGAR],
+            acoes: [_btnGigs('Pet Apagar')],
         },
         {
             id: 'pet_apagar_aguard_acordo',
             grupo: 'apagar',
-            nome: 'Aguardando cumprimento de acordo → pet - apagar',
+            nome: 'Apagar: Tarefa Aguardando cumprimento de acordo',
             analise: { combinador: 'E', condicoes: [{ campo: 'tarefa', op: 'contem', valor: 'aguardando cumprimento de acordo' }] },
-            acoes: [ACAO_PET_APAGAR],
+            acoes: [_btnGigs('Pet Apagar')],
         },
         {
             id: 'pet_apagar_manif_prep_subst',
             grupo: 'apagar',
-            nome: 'Manifestação (carta de preposição / substabelecimento) → pet - apagar',
+            nome: 'Apagar: Manifestação (carta de preposição / substabelecimento)',
             analise: {
                 combinador: 'E',
                 condicoes: [
@@ -6325,26 +6589,26 @@
                     { campo: 'descricao', op: 'contem_qualquer', valor: 'carta de preposicao; substabelecimento' },
                 ],
             },
-            acoes: [ACAO_PET_APAGAR],
+            acoes: [_btnGigs('Pet Apagar')],
         },
         {
             id: 'pet_apagar_subst_reserva',
             grupo: 'apagar',
-            nome: 'Substabelecimento com reserva → pet - apagar',
+            nome: 'Apagar: Substabelecimento com reserva',
             analise: { combinador: 'E', condicoes: [{ campo: 'tipo', op: 'contem', valor: 'substabelecimento com reserva' }] },
-            acoes: [ACAO_PET_APAGAR],
+            acoes: [_btnGigs('Pet Apagar')],
         },
         {
             id: 'pet_apagar_triagem_inicial',
             grupo: 'apagar',
-            nome: 'Triagem inicial → pet - apagar',
+            nome: 'Apagar: Fase Triagem inicial',
             analise: { combinador: 'E', condicoes: [{ campo: 'fase', op: 'contem', valor: 'triagem inicial' }] },
-            acoes: [ACAO_PET_APAGAR],
+            acoes: [_btnGigs('Pet Apagar')],
         },
         {
             id: 'pet_apagar_contestacao_conhec',
             grupo: 'apagar',
-            nome: 'Contestação em Conhecimento → pet - apagar',
+            nome: 'Apagar: Contestação em Conhecimento',
             analise: {
                 combinador: 'E',
                 condicoes: [
@@ -6358,14 +6622,14 @@
                     },
                 ],
             },
-            acoes: [ACAO_PET_APAGAR],
+            acoes: [_btnGigs('Pet Apagar')],
         },
 
         // ── GRUPO: PERÍCIAS ──
         {
             id: 'pet_pericia_escl_liq',
             grupo: 'pericias',
-            nome: 'Perito: Esclarecimentos em Liquidação → Ciência esclarecimentos (Liq.)',
+            nome: 'Perícias: Esclarecimentos em Liquidação → Despacho escl rogerio',
             analise: {
                 combinador: 'E',
                 condicoes: [
@@ -6374,12 +6638,12 @@
                     { campo: 'fase', op: 'contem', valor: 'liquidacao' },
                 ],
             },
-            acoes: [ATOS_PET.escliq],
+            acoes: [_btnDesp('escl rogerio')],
         },
         {
             id: 'pet_pericia_escl',
             grupo: 'pericias',
-            nome: 'Perito: Esclarecimentos → Ciência esclarecimentos',
+            nome: 'Perícias: Esclarecimentos (geral) → Despacho Pet Escl Perito',
             analise: {
                 combinador: 'E',
                 condicoes: [
@@ -6387,12 +6651,12 @@
                     { campo: 'tipo', op: 'contem', valor: 'esclarecimentos' },
                 ],
             },
-            acoes: [ATOS_PET.esc],
+            acoes: [_btnDesp('Pet Escl Perito')],
         },
         {
             id: 'pet_pericia_laudo',
             grupo: 'pericias',
-            nome: 'Perito: Apresentação de laudo pericial → Ciência Laudo',
+            nome: 'Perícias: Apresentação de laudo pericial → Despacho Laudo',
             analise: {
                 combinador: 'E',
                 condicoes: [
@@ -6400,12 +6664,12 @@
                     { campo: 'tipo', op: 'contem', valor: 'apresentacao de laudo pericial' },
                 ],
             },
-            acoes: [ATOS_PET.laudo],
+            acoes: [_btnDesp('Laudo')],
         },
         {
             id: 'pet_pericia_data',
             grupo: 'pericias',
-            nome: 'Perito: Indicação de data → GIGS xs aud + Ciência dados perícia',
+            nome: 'Perícias: Indicação de data → GIGS Pet Aud -1 + Despacho Pet Data Pericia',
             analise: {
                 combinador: 'E',
                 condicoes: [
@@ -6413,24 +6677,24 @@
                     { campo: 'tipo', op: 'contem', valor: 'indicacao de data' },
                 ],
             },
-            acoes: [_acaoGigs('-1', '', 'xs aud'), ATOS_PET.datalocal],
+            acoes: [_btnGigs('Pet Aud -1'), _btnDesp('Pet Data Pericia')],
         },
         {
             id: 'pet_pericia_geral',
             grupo: 'pericias',
-            nome: 'Perito: Outra petição de perito → Ciência Laudo',
+            nome: 'Perícias: Outra petição de perito → Despacho Laudo',
             analise: {
                 combinador: 'E',
                 condicoes: [{ campo: 'eh_perito', op: 'contem', valor: 'sim' }],
             },
-            acoes: [ATOS_PET.laudo],
+            acoes: [_btnDesp('Laudo')],
         },
 
         // ── GRUPO: RECURSO ──
         {
             id: 'pet_rec_ai_liq_exec',
             grupo: 'recurso',
-            nome: 'Agravo de Instrumento (Liquidação/Execução) → Admissibilidade (instrumento em a)',
+            nome: 'Recurso: Agravo de Instrumento (Liq./Exec.) → Pet AI Liq/Exec',
             analise: {
                 combinador: 'E',
                 condicoes: [
@@ -6438,110 +6702,240 @@
                     { campo: 'fase', op: 'contem_qualquer', valor: 'liquidacao; execucao' },
                 ],
             },
-            acoes: [ATOS_PET.inste],
+            acoes: [_btnDesp('Pet AI Liq/Exec')],
         },
         {
             id: 'pet_rec_ai_conhec',
             grupo: 'recurso',
-            nome: 'Agravo de Instrumento (Conhecimento) → Admissibilidade (instrumento em r)',
+            nome: 'Recurso: Agravo de Instrumento (Conhecimento) → Pet AI Conhec',
             analise: {
                 combinador: 'E',
                 condicoes: [{ campo: 'tipo', op: 'contem', valor: 'agravo de instrumento' }],
             },
-            acoes: [ATOS_PET.instc],
+            acoes: [_btnDesp('Pet AI Conhec')],
         },
         {
-            id: 'pet_rec_agravo_peticao',
+            id: 'pet_rec_agp_idpj',
             grupo: 'recurso',
-            nome: 'Agravo de Petição → Admissibilidade (recebagp)',
+            nome: 'Recurso: Agravo de Petição (Sentença IDPJ) → Pet AGP IDPJ',
             analise: {
                 combinador: 'E',
-                condicoes: [{ campo: 'tipo', op: 'contem', valor: 'agravo de peticao' }],
+                condicoes: [
+                    { campo: 'tipo', op: 'contem', valor: 'agravo de peticao' },
+                    { campo: 'tl_ultimo_ato_tipo', op: 'contem', valor: 'sentenca' },
+                    { campo: 'tl_ultimo_ato_texto', op: 'contem', valor: 'desconsideracao', atoTipo: 'sentenca', atoQtd: 1 },
+                    { campo: 'tl_ultimo_ato_texto', op: 'contem_qualquer', valor: 'defiro; indefiro', atoTipo: 'sentenca', atoQtd: 1 },
+                ],
             },
-            acoes: [ATOS_PET.agpet],
+            acoes: [_btnDesp('Pet AGP IDPJ')],
+        },
+        {
+            id: 'pet_rec_agp_sentenca',
+            grupo: 'recurso',
+            nome: 'Recurso: Agravo de Petição (Sentença geral) → Pet AGP',
+            analise: {
+                combinador: 'E',
+                condicoes: [
+                    { campo: 'tipo', op: 'contem', valor: 'agravo de peticao' },
+                    { campo: 'tl_ultimo_ato_tipo', op: 'contem', valor: 'sentenca' },
+                ],
+            },
+            acoes: [_btnDesp('Pet AGP')],
+        },
+        {
+            id: 'pet_rec_agp_interloc',
+            grupo: 'recurso',
+            nome: 'Recurso: Agravo de Petição (Decisão/Despacho interloc.) → Pet AGP Interloc',
+            analise: {
+                combinador: 'E',
+                condicoes: [
+                    { campo: 'tipo', op: 'contem', valor: 'agravo de peticao' },
+                    { campo: 'tl_ultimo_ato_tipo', op: 'nao_contem', valor: 'sentenca' },
+                ],
+            },
+            acoes: [_btnDesp('Pet AGP Interloc')],
         },
 
         // ── GRUPO: DIRETOS ──
         {
-            id: 'pet_dir_habilitacao',
+            id: 'pet_dir_hab_div_excl',
             grupo: 'diretos',
-            nome: 'Habilitação → Interesse CEJUSC (sse na rem)',
-            analise: { combinador: 'E', condicoes: [{ campo: 'tipo', op: 'contem', valor: 'habilitacao' }] },
-            acoes: [ATOS_PET.ceju],
+            nome: 'Diretos: Habilitação (adv. diverso + pede exclusão) → Pet Hab Div+Excl',
+            analise: {
+                combinador: 'E',
+                condicoes: [
+                    { campo: 'tipo', op: 'contem', valor: 'habilitacao' },
+                    { campo: 'pet_assinante_eh_adv', op: 'contem', valor: 'nao' },
+                    { campo: 'texto', op: 'contem_qualquer', valor: 'excluir; exclusao' },
+                ],
+            },
+            acoes: [_btnGigs('Pet Hab Div+Excl')],
+        },
+        {
+            id: 'pet_dir_hab_div',
+            grupo: 'diretos',
+            nome: 'Diretos: Habilitação (adv. diverso) → Pet Hab Adv Div',
+            analise: {
+                combinador: 'E',
+                condicoes: [
+                    { campo: 'tipo', op: 'contem', valor: 'habilitacao' },
+                    { campo: 'pet_assinante_eh_adv', op: 'contem', valor: 'nao' },
+                ],
+            },
+            acoes: [_btnGigs('Pet Hab Adv Div')],
+        },
+        {
+            id: 'pet_dir_hab_excl',
+            grupo: 'diretos',
+            nome: 'Diretos: Habilitação (pede exclusão) → Pet Hab Exclusao',
+            analise: {
+                combinador: 'E',
+                condicoes: [
+                    { campo: 'tipo', op: 'contem', valor: 'habilitacao' },
+                    { campo: 'texto', op: 'contem_qualquer', valor: 'excluir; exclusao' },
+                ],
+            },
+            acoes: [_btnGigs('Pet Hab Exclusao')],
+        },
+        {
+            id: 'pet_dir_hab_cejusc',
+            grupo: 'diretos',
+            nome: 'Diretos: Habilitação (com Ata de Audiência na timeline) → Pet CEJUSC',
+            analise: {
+                combinador: 'E',
+                condicoes: [
+                    { campo: 'tipo', op: 'contem', valor: 'habilitacao' },
+                    { campo: 'tl_existe_doc', op: 'contem_todos', valor: 'ata; audiencia' },
+                ],
+            },
+            acoes: [_btnDesp('Pet CEJUSC')],
         },
         {
             id: 'pet_dir_ratificacao_acordo',
             grupo: 'diretos',
-            nome: 'Ratificação do acordo → Homologação de Acordo',
+            nome: 'Diretos: Ratificação do acordo → Pet Hom Acordo',
             analise: { combinador: 'E', condicoes: [{ campo: 'descricao', op: 'contem', valor: 'ratificacao do acordo' }] },
-            acoes: [ATOS_PET.homacordo],
+            acoes: [_btnDesp('Pet Hom Acordo')],
+        },
+        {
+            id: 'pet_dir_quesitos_assist',
+            grupo: 'diretos',
+            nome: 'Diretos: Quesitos em Conhecimento (indica assistente, sem despacho futuro) → Assist',
+            analise: {
+                combinador: 'E',
+                condicoes: [
+                    { campo: 'fase', op: 'contem', valor: 'conhecimento' },
+                    {
+                        combinador: 'OU',
+                        condicoes: [
+                            { campo: 'tipo', op: 'contem', valor: 'quesitos' },
+                            { campo: 'descricao', op: 'contem', valor: 'quesitos' },
+                        ],
+                    },
+                    { campo: 'texto', op: 'contem_qualquer', valor: 'indicar assistente; indicar assistentes; assistente tecnico; assistentes tecnicos' },
+                    { campo: 'tl_ultimo_ato_texto', op: 'nao_contem', valor: 'venham a ser nomeados futuramente', atoTipo: 'despacho', atoQtd: 2 },
+                ],
+            },
+            acoes: [_btnDesp('Assist')],
         },
         {
             id: 'pet_dir_coaf',
             grupo: 'diretos',
-            nome: 'COAF → Indefere COAF',
+            nome: 'Diretos: COAF → Pet Nao COAF',
             analise: { combinador: 'E', condicoes: [{ campo: 'descricao', op: 'contem', valor: 'coaf' }] },
-            acoes: [ATOS_PET.naocoaf],
+            acoes: [_btnDesp('Pet Nao COAF')],
         },
         {
             id: 'pet_dir_simba',
             grupo: 'diretos',
-            nome: 'SIMBA → Indefere Simba',
+            nome: 'Diretos: SIMBA → Pet Nao SIMBA',
             analise: { combinador: 'E', condicoes: [{ campo: 'descricao', op: 'contem', valor: 'simba' }] },
-            acoes: [ATOS_PET.naosimba],
+            acoes: [_btnDesp('Pet Nao SIMBA')],
         },
         {
             id: 'pet_dir_teimosinha',
             grupo: 'diretos',
-            nome: 'Teimosinha / SISBAJUD → GIGS xs teimosinha + Despacho Teimosinha',
+            nome: 'Diretos: Teimosinha / SISBAJUD → GIGS Pet Teimosinha + Despacho Teim',
             analise: { combinador: 'E', condicoes: [{ campo: 'descricao', op: 'contem_qualquer', valor: 'teimosinha; sisbajud' }] },
-            acoes: [_acaoGigs('1', '', 'xs teimosinha'), ATOS_PET.teim],
+            acoes: [_btnGigs('Pet Teimosinha'), _btnDesp('Teim')],
         },
         {
             id: 'pet_dir_recurso_adesivo',
             grupo: 'diretos',
-            nome: 'Recurso Adesivo → Admissibilidade (recebade)',
+            nome: 'Diretos: Recurso Adesivo → Pet Rec Adesivo',
             analise: { combinador: 'E', condicoes: [{ campo: 'tipo', op: 'contem', valor: 'recurso adesivo' }] },
-            acoes: [ATOS_PET.adesivo],
+            acoes: [_btnDesp('Pet Rec Adesivo')],
+        },
+        {
+            id: 'pet_dir_calc_contestar',
+            grupo: 'diretos',
+            nome: 'Diretos: Cálculos (despacho p/ cálculos + réu com adv.) → Pet Contestar Calc',
+            analise: {
+                combinador: 'E',
+                condicoes: [
+                    { campo: 'tipo', op: 'contem', valor: 'calculos' },
+                    { campo: 'tl_ultimo_ato_texto', op: 'contem', valor: 'para apresentar calculos de liquidacao', atoTipo: 'despacho', atoQtd: 1 },
+                    { campo: 'partes_reu_tem_adv', op: 'contem', valor: 'sim' },
+                ],
+            },
+            acoes: [_btnDesp('Pet Contestar Calc')],
+        },
+        {
+            id: 'pet_dir_calc_revel',
+            grupo: 'diretos',
+            nome: 'Diretos: Cálculos (despacho p/ cálculos + réu revel) → Pet Revel Calc',
+            analise: {
+                combinador: 'E',
+                condicoes: [
+                    { campo: 'tipo', op: 'contem', valor: 'calculos' },
+                    { campo: 'tl_ultimo_ato_texto', op: 'contem', valor: 'para apresentar calculos de liquidacao', atoTipo: 'despacho', atoQtd: 1 },
+                    { campo: 'partes_reu_tem_adv', op: 'contem', valor: 'nao' },
+                ],
+            },
+            acoes: [_btnDesp('Pet Revel Calc')],
         },
         {
             id: 'pet_dir_calculos',
             grupo: 'diretos',
-            nome: 'Cálculos → Contestar Cálculos (xrespcalc)',
+            nome: 'Diretos: Cálculos (geral) → Pet Resp Calc',
             analise: { combinador: 'E', condicoes: [{ campo: 'tipo', op: 'contem', valor: 'calculos' }] },
-            acoes: [ATOS_PET.respcalc],
+            acoes: [_btnDesp('Pet Resp Calc')],
         },
         {
             id: 'pet_dir_assistente',
             grupo: 'diretos',
-            nome: 'Assistente (tipo) → GIGS xs aud + Admissão de Assistentes',
+            nome: 'Diretos: Assistente (tipo) → GIGS Pet Aud 1 + Despacho Assist',
             analise: { combinador: 'E', condicoes: [{ campo: 'tipo', op: 'contem', valor: 'assistente' }] },
-            acoes: [_acaoGigs('1', '', 'xs aud'), ATOS_PET.assistente],
+            acoes: [_btnGigs('Pet Aud 1'), _btnDesp('Assist')],
         },
         {
             id: 'pet_dir_impugnacao_liq',
             grupo: 'diretos',
-            nome: 'Impugnação em Liquidação → Informar Concordância (cia com os c)',
+            nome: 'Diretos: Impugnação em Liquidação (1 réu c/ adv, sem perito/Rogério) → Concordar',
             analise: {
                 combinador: 'E',
                 condicoes: [
                     { campo: 'tipo', op: 'contem', valor: 'impugnacao' },
                     { campo: 'fase', op: 'contem', valor: 'liquidacao' },
+                    { campo: 'partes_qtd_reus', op: 'eq', valor: '1' },
+                    { campo: 'partes_reu_tem_adv', op: 'contem', valor: 'sim' },
+                    { campo: 'partes_terceiro_termo', op: 'nao_contem', valor: 'perito' },
+                    { campo: 'partes_nome_termo', op: 'nao_contem', valor: 'rogerio' },
                 ],
             },
-            acoes: [ATOS_PET.concor],
+            acoes: [_btnDesp('Concordar')],
         },
         {
             id: 'pet_dir_caged',
             grupo: 'diretos',
-            nome: 'CAGED → GIGS xs pec + Defere Previdenciário',
+            nome: 'Diretos: CAGED → GIGS pec + Despacho Pet Prevjud',
             analise: { combinador: 'E', condicoes: [{ campo: 'descricao', op: 'contem', valor: 'caged' }] },
-            acoes: [_acaoGigs('-1', '', 'xs pec'), ATOS_PET.prevjud],
+            acoes: [_btnGigs('pec'), _btnDesp('Pet Prevjud')],
         },
         {
             id: 'pet_dir_concordancia_liq',
             grupo: 'diretos',
-            nome: 'Concordância em Liquidação → GIGS Silas / Homologação',
+            nome: 'Diretos: Concordância em Liquidação → GIGS Pet Homologacao',
             analise: {
                 combinador: 'E',
                 condicoes: [
@@ -6549,31 +6943,31 @@
                     { campo: 'fase', op: 'contem', valor: 'liquidacao' },
                 ],
             },
-            acoes: [_acaoGigs('1', 'Silas', 'Homologacao')],
+            acoes: [_btnGigs('Pet Homologacao')],
         },
         {
             id: 'pet_dir_comprovante',
             grupo: 'diretos',
-            nome: 'Comprovante / Depósito / Pagamento / Guia → GIGS Bruna Liberação',
+            nome: 'Diretos: Comprovante / Depósito / Pagamento / Guia → GIGS Pet Bruna Lib',
             analise: { combinador: 'E', condicoes: [{ campo: 'descricao', op: 'regex', valor: 'comprovante|deposito|pagamento|guia' }] },
-            acoes: [_acaoGigs('-1', '', 'Bruna Liberacao')],
+            acoes: [_btnGigs('Pet Bruna Lib')],
         },
 
         // ── GRUPO: PADRÃO ANÁLISE (texto da petição — _detectar_acao_analise) ──
         {
             id: 'pet_analise_conv_triplo',
             grupo: 'analise',
-            nome: 'Análise: CCS + CENSEC + INFOJUD → GIGS xs cumprir + Despacho xconvx',
+            nome: 'Análise: CCS + CENSEC + INFOJUD → GIGS Pet Cumprir + Despacho Pet Conv Triplo',
             analise: {
                 combinador: 'E',
                 condicoes: [{ campo: 'texto', op: 'contem_todos', valor: 'ccs; censec; infojud' }],
             },
-            acoes: [_acaoGigs('1', '', 'xs cumprir'), ATOS_PET.conv],
+            acoes: [_btnGigs('Pet Cumprir'), _btnDesp('Pet Conv Triplo')],
         },
         {
             id: 'pet_analise_censec_sem_ccs',
             grupo: 'analise',
-            nome: 'Análise: CENSEC (sem CCS) → GIGS xs censec + Defere CENSEC',
+            nome: 'Análise: CENSEC (sem CCS) → GIGS Pet CENSEC + Despacho Pet Def CENSEC',
             analise: {
                 combinador: 'E',
                 condicoes: [
@@ -6581,62 +6975,62 @@
                     { campo: 'texto', op: 'nao_contem', valor: 'ccs' },
                 ],
             },
-            acoes: [_acaoGigs('1', '', 'xs censec'), ATOS_PET.censec],
+            acoes: [_btnGigs('Pet CENSEC'), _btnDesp('Pet Def CENSEC')],
         },
         {
             id: 'pet_analise_ccs',
             grupo: 'analise',
-            nome: 'Análise: CCS → GIGS xs ccs + Defere CCS',
+            nome: 'Análise: CCS → GIGS Pet CCS + Despacho Pet Def CCS',
             analise: {
                 combinador: 'E',
                 condicoes: [{ campo: 'texto', op: 'contem', valor: 'ccs' }],
             },
-            acoes: [_acaoGigs('1', '', 'xs ccs'), ATOS_PET.ccs],
+            acoes: [_btnGigs('Pet CCS'), _btnDesp('Pet Def CCS')],
         },
         {
             id: 'pet_analise_plataformas',
             grupo: 'analise',
-            nome: 'Análise: Plataformas digitais / Uber / iFood → Ofício Uber',
+            nome: 'Análise: Plataformas digitais / Uber / iFood → Despacho Pet Uber',
             analise: {
                 combinador: 'E',
                 condicoes: [{ campo: 'texto', op: 'contem_qualquer', valor: 'plataformas digitais; uber; ifood' }],
             },
-            acoes: [ATOS_PET.uber],
+            acoes: [_btnDesp('Pet Uber')],
         },
         {
             id: 'pet_analise_crcjud',
             grupo: 'analise',
-            nome: 'Análise: CRC-JUD → GIGS xs serp + Defere SERP',
+            nome: 'Análise: CRC-JUD → GIGS Pet SERP + Despacho Pet Def SERP',
             analise: {
                 combinador: 'E',
                 condicoes: [{ campo: 'texto', op: 'contem_qualquer', valor: 'crcjud; crc-jud; crc jud' }],
             },
-            acoes: [_acaoGigs('1', '', 'xs serp'), ATOS_PET.serp],
+            acoes: [_btnGigs('Pet SERP'), _btnDesp('Pet Def SERP')],
         },
         {
             id: 'pet_analise_discordancia_escl',
             grupo: 'analise',
-            nome: 'Análise: Discordância aos esclarecimentos → pet - apagar',
+            nome: 'Análise: Discordância aos esclarecimentos → GIGS Pet Apagar',
             analise: {
                 combinador: 'E',
                 condicoes: [{ campo: 'texto', op: 'contem', valor: 'discordancia aos esclarecimentos' }],
             },
-            acoes: [ACAO_PET_APAGAR],
+            acoes: [_btnGigs('Pet Apagar')],
         },
         {
             id: 'pet_analise_assistente_texto',
             grupo: 'analise',
-            nome: 'Análise: Assistente técnico (no texto) → Admissão de Assistentes',
+            nome: 'Análise: Assistente técnico (no texto) → Despacho Assist',
             analise: {
                 combinador: 'E',
                 condicoes: [{ campo: 'texto', op: 'contem', valor: 'assistente tecnico' }],
             },
-            acoes: [ATOS_PET.assistente],
+            acoes: [_btnDesp('Assist')],
         },
         {
             id: 'pet_analise_comprovante_exec',
             grupo: 'analise',
-            nome: 'Análise: Comprovante de pagamento em Execução → GIGS Bruna Liberação',
+            nome: 'Análise: Comprovante de pagamento em Execução → GIGS Pet Bruna Lib',
             analise: {
                 combinador: 'E',
                 condicoes: [
@@ -6644,7 +7038,7 @@
                     { campo: 'fase', op: 'contem', valor: 'execucao' },
                 ],
             },
-            acoes: [_acaoGigs('-1', '', 'Bruna Liberacao')],
+            acoes: [_btnGigs('Pet Bruna Lib')],
         },
     ];
 
@@ -6671,17 +7065,23 @@
         return REGRAS_PRONTAS.find(r => r.id === id) || null;
     }
 
-    function listarAcoesProntasPeticao() {
-        const vistos = new Set();
-        const out = [];
-        for (const r of REGRAS_PRONTAS) {
-            for (const a of (r.acoes || [])) {
-                if (vistos.has(a.id)) continue;
-                vistos.add(a.id);
-                out.push({ ...a, label: (a.origem === 'gigs' ? '📋 ' : '⚖️ ') + a.nome });
-            }
-        }
-        return out;
+    function converterRegraProntaParaRobo(rg) {
+        if (!rg) return null;
+        return {
+            id: `regra_${rg.id}`,
+            nome: rg.nome,
+            ativa: true,
+            gatilho: 'ao_abrir_processo',
+            etapa2: {
+                tipo: 'ler_ultima_peticao',
+                filtro: '',
+                rotinaId: 'resumo_processo',
+                modoPeticao: 'analise',
+                grupoPeticao: rg.grupo || 'analise',
+                analise: JSON.parse(JSON.stringify(rg.analise || { combinador: 'E', condicoes: [] })),
+            },
+            acoes: JSON.parse(JSON.stringify(rg.acoes || [])),
+        };
     }
 
     window.PjeRoboTexto = {
@@ -6693,7 +7093,9 @@
         oTextoContemProximoDe,
         oTextoNaoContemProximoDe,
         oTextoCasaRegex,
+        extrairNomeAssinante,
         OPERADORES_TEXTO,
+        OPERADORES_NUM,
         CAMPOS_ALVO,
         avaliarCondicao,
         avaliarAnalise,
@@ -6705,11 +7107,10 @@
     window.PjeRoboPeticao = {
         GRUPOS,
         REGRAS_PRONTAS,
-        ATOS_PET,
         obterRegrasDoGrupo,
         obterRegraPorId,
         avaliarGrupoPeticao,
-        listarAcoesProntasPeticao,
+        converterRegraProntaParaRobo,
     };
 })();
 ;
@@ -6717,7 +7118,7 @@
 // ═══ [Script/pjeactions/robo_pje.js] ═══
 'use strict';
 // Script/pjeactions/robo_pje.js — Robô PJe: regras automáticas "Ao abrir processo"
-// Etapas: 1) Ao abrir processo -> 2) Leitura/Condição (GIGS, Tarefa, Última Petição [Grupos Prontos + Padrão Análise], Rotina) -> 3+) N ações
+// Etapas: 1) Ao abrir processo -> 2) Leitura/Condição (GIGS, Tarefa, Última Petição [Regras Prontas + Padrão Análise + Partes/Timeline], Rotina) -> 3+) Ações PJeActions / Módulos
 
 (function () {
     const STORAGE_KEY = 'pjeactions_robo_regras_v1';
@@ -6726,7 +7127,7 @@
     const OPCOES_ETAPA2 = [
         { value: 'ler_gigs', label: '📋 Ler os GIGS ativos', placeholder: 'Filtro opcional (ex.: xs; prazo; homolog) — vazio sempre passa' },
         { value: 'ler_tarefa', label: '📌 Ler tarefa do Processo', placeholder: 'Filtro opcional (ex.: Análise; Sobrestamento) — vazio sempre passa' },
-        { value: 'ler_ultima_peticao', label: '📄 Ler última petição', placeholder: 'Filtro simples opcional — ou use Grupos Prontos / Padrão Análise abaixo' },
+        { value: 'ler_ultima_peticao', label: '📄 Ler última petição', placeholder: 'Filtro simples opcional — ou use Regras Prontas / Padrão Análise abaixo' },
         { value: 'executar_rotina', label: '⚙️ Executar Rotina', placeholder: 'Parâmetro opcional para a rotina' },
     ];
 
@@ -6792,6 +7193,26 @@
         } catch (e) {
             console.warn('[RoboPJe] Erro ao salvar regras:', e);
         }
+    }
+
+    function importarGrupoPeticaoComoRegras(grupoId) {
+        const petApi = window.PjeRoboPeticao;
+        if (!petApi) return 0;
+        const prontas = petApi.obterRegrasDoGrupo(grupoId);
+        const atuais = carregarRegras();
+        let adicionadas = 0;
+        for (const rg of prontas) {
+            const conv = petApi.converterRegraProntaParaRobo(rg);
+            if (!conv) continue;
+            const idx = atuais.findIndex(x => x.id === conv.id);
+            if (idx >= 0) atuais[idx] = conv;
+            else {
+                atuais.push(conv);
+                adicionadas++;
+            }
+        }
+        salvarRegras(atuais);
+        return adicionadas || prontas.length;
     }
 
     // ── Registro extensível de rotinas futuras ───────────────────────────────
@@ -6866,6 +7287,41 @@
         };
     }
 
+    async function lerPartesProcesso(idProc) {
+        const res = await window.PjeActionsApi.pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/partes`);
+        const data = (res && res.data && typeof res.data === 'object') ? res.data : {};
+        const autores = Array.isArray(data.ATIVO) ? data.ATIVO : [];
+        const reus = Array.isArray(data.PASSIVO) ? data.PASSIVO : [];
+        const terceiros = Array.isArray(data.TERCEIROS) ? data.TERCEIROS
+            : (Array.isArray(data.OUTROS) ? data.OUTROS : []);
+
+        const advogados = [];
+        for (const p of [...autores, ...reus]) {
+            for (const rep of (p && Array.isArray(p.representantes) ? p.representantes : [])) {
+                if (rep && rep.nome) advogados.push(String(rep.nome).trim());
+            }
+        }
+        const reuTemAdvogado = reus.some(r =>
+            r && Array.isArray(r.representantes) && r.representantes.some(rep => rep && String(rep.nome || '').trim())
+        );
+        const textoTerceiros = terceiros
+            .map(t => `${(t && t.nome) || ''} ${(t && t.tipo) || ''} ${(t && t.papel) || ''}`.trim())
+            .join(' | ');
+        const textoTodasPartes = [...autores, ...reus, ...terceiros]
+            .map(p => `${(p && p.nome) || ''} ${(p && p.tipo) || ''}`.trim())
+            .join(' | ');
+
+        return {
+            autores,
+            reus,
+            terceiros,
+            advogados,
+            reuTemAdvogado,
+            textoTerceiros,
+            textoTodasPartes,
+        };
+    }
+
     function _ehDocumentoInternoJuizo(doc) {
         const tipo = _norm(doc.tipo || doc.tipoDocumento || '');
         const titulo = _norm(doc.titulo || doc.descricao || '');
@@ -6877,16 +7333,9 @@
         if (!doc || typeof doc !== 'object') return false;
         if (doc.ehPerito === true || doc.perito === true) return true;
         const campos = [
-            doc.papelUsuario,
-            doc.tipoUsuario,
-            doc.perfilUsuario,
-            doc.nomeUsuario,
-            doc.criador,
-            doc.signatario,
-            doc.tipo,
-            doc.tipoDocumento,
-            doc.titulo,
-            doc.descricao,
+            doc.papelUsuario, doc.tipoUsuario, doc.perfilUsuario,
+            doc.nomeUsuario, doc.criador, doc.signatario,
+            doc.tipo, doc.tipoDocumento, doc.titulo, doc.descricao,
         ];
         return campos.some(v => _norm(v).includes('perito'));
     }
@@ -6924,7 +7373,6 @@
             }
         }
 
-        // HTML ou texto plano
         const rawText = new TextDecoder('utf-8').decode(buf);
         const div = document.createElement('div');
         div.innerHTML = rawText;
@@ -6939,10 +7387,12 @@
             if (item.id || item.idDocumento) docs.push(item);
         }
 
-        // Timeline do PJe vem do mais recente para o mais antigo; seleciona a primeira peça que não é ato interno do juízo
         const pet = docs.find(d => !_ehDocumentoInternoJuizo(d)) || docs[0] || null;
         if (!pet) {
-            return { encontrada: false, texto: '', textoConteudo: '', tipo: '', titulo: '', descricao: '', ehPerito: false, resumo: 'Nenhuma petição encontrada na timeline' };
+            return {
+                encontrada: false, texto: '', textoConteudo: '', tipo: '', titulo: '', descricao: '',
+                ehPerito: false, timelineDocs: docs, resumo: 'Nenhuma petição encontrada na timeline',
+            };
         }
 
         const idDoc = pet.id || pet.idDocumento;
@@ -6965,12 +7415,104 @@
             ehPerito,
             textoConteudo,
             texto: textoCompleto,
+            assinante: (window.PjeRoboTexto && window.PjeRoboTexto.extrairNomeAssinante(textoConteudo)) || '',
+            timelineDocs: docs,
             preview: textoConteudo.slice(0, 160),
             resumo: `${tipo}${titulo ? ' — ' + titulo : ''} (Id ${idUnico})`,
         };
     }
 
-    // ── Catálogo de ações disponíveis (Etapa 3+) ─────────────────────────────
+    async function _enriquecerContextoPeticao(idProc, leitura, meta) {
+        const ctx = { ...leitura };
+        if (!meta) return ctx;
+
+        const promessas = [];
+        if (meta.tarefa) {
+            promessas.push(
+                lerTarefaProcesso(idProc)
+                    .then(t => { ctx.tarefa = t.nomeTarefa || ''; if (!ctx.fase) ctx.fase = t.fase || ''; })
+                    .catch(() => {})
+            );
+        }
+        if (meta.fase && !meta.tarefa) {
+            promessas.push(
+                window.PjeActionsApi.getFaseProcesso(idProc)
+                    .then(f => { ctx.fase = f || ''; })
+                    .catch(() => {})
+            );
+        }
+        if (meta.partes) {
+            promessas.push(
+                lerPartesProcesso(idProc)
+                    .then(p => { ctx.partes = p; })
+                    .catch(() => {})
+            );
+        }
+        await Promise.all(promessas);
+
+        if (meta.timeline) {
+            const docs = Array.isArray(ctx.timelineDocs) ? ctx.timelineDocs : [];
+            const _tipoAto = (d) => {
+                const t = _norm(d && (d.tipo || d.tipoDocumento || d.titulo || ''));
+                if (t.startsWith('sentenca')) return 'sentenca';
+                if (t.startsWith('decisao')) return 'decisao';
+                if (t.startsWith('despacho')) return 'despacho';
+                return '';
+            };
+            const ultAtoDoc = docs.find(d => Boolean(_tipoAto(d)));
+            if (ultAtoDoc) {
+                ctx.ultimoAtoJudicial = {
+                    id: ultAtoDoc.id || ultAtoDoc.idDocumento,
+                    tipo: _tipoAto(ultAtoDoc),
+                    titulo: ultAtoDoc.titulo || ultAtoDoc.descricao || '',
+                };
+            }
+
+            const pedidos = meta.atosJudiciais || {};
+            ctx.textosAtosJudiciais = {};
+            const cacheTextoDoc = new Map();
+            const lerDoc = async (doc) => {
+                const idD = doc && (doc.id || doc.idDocumento);
+                if (!idD) return '';
+                if (cacheTextoDoc.has(idD)) return cacheTextoDoc.get(idD);
+                const txt = await _extrairTextoConteudoDoc(idProc, idD).catch(() => '');
+                cacheTextoDoc.set(idD, txt);
+                return txt;
+            };
+
+            for (const [tipoPedido, qtd] of Object.entries(pedidos)) {
+                const filtrados = docs.filter(d => {
+                    const ta = _tipoAto(d);
+                    if (!ta) return false;
+                    return tipoPedido === 'qualquer' ? true : ta === tipoPedido;
+                }).slice(0, qtd);
+                const textos = [];
+                for (const d of filtrados) {
+                    textos.push(await lerDoc(d));
+                }
+                ctx.textosAtosJudiciais[tipoPedido] = textos;
+            }
+        }
+        return ctx;
+    }
+
+    function _combinarMetasGrupo(grupoId) {
+        const res = { fase: false, tarefa: false, partes: false, timeline: false, atosJudiciais: {} };
+        if (!window.PjeRoboPeticao || !window.PjeRoboTexto) return res;
+        for (const rg of window.PjeRoboPeticao.obterRegrasDoGrupo(grupoId)) {
+            const m = window.PjeRoboTexto.analisePrecisaMeta(rg.analise);
+            res.fase = res.fase || m.fase;
+            res.tarefa = res.tarefa || m.tarefa;
+            res.partes = res.partes || m.partes;
+            res.timeline = res.timeline || m.timeline;
+            for (const [k, q] of Object.entries(m.atosJudiciais || {})) {
+                res.atosJudiciais[k] = Math.max(res.atosJudiciais[k] || 0, q);
+            }
+        }
+        return res;
+    }
+
+    // ── Catálogo de ações disponíveis (Etapa 3+) — 100% PJeActions + Módulos ─
     function listarAcoesDisponiveis() {
         const gruposOut = [];
         try {
@@ -6990,13 +7532,6 @@
             console.warn('[RoboPJe] Erro ao ler PjeActionsConfig:', e);
         }
 
-        if (window.PjeRoboPeticao && typeof window.PjeRoboPeticao.listarAcoesProntasPeticao === 'function') {
-            const itensPet = window.PjeRoboPeticao.listarAcoesProntasPeticao();
-            if (itensPet.length) {
-                gruposOut.push({ grupo: '📄 Ações Prontas — Módulo Petição', itens: itensPet });
-            }
-        }
-
         gruposOut.push({
             grupo: '🧩 Módulos Integrados',
             itens: [
@@ -7010,54 +7545,14 @@
                 { origem: 'modulo', id: 'mod_argos_nova', nome: 'Argos: Nova', label: '⚖️ Argos: Nova' },
                 { origem: 'modulo', id: 'mod_argos_poupa', nome: 'Argos: Poupa', label: '⚖️ Argos: Poupa' },
                 { origem: 'modulo', id: 'mod_debito', nome: 'Registrar Débito', label: '💰 Registrar Débito' },
-                { origem: 'modulo', id: 'mod_triagem_executar_fluxo', nome: 'Triagem: Executar fluxo automático', label: '⚡ Triagem: Executar fluxo automático' },
-                { origem: 'modulo', id: 'mod_triagem_comentar', nome: 'Triagem: Salvar comentário GIGS', label: '📝 Triagem: Salvar comentário GIGS' },
-                { origem: 'modulo', id: 'mod_triagem_copiar', nome: 'Triagem: Copiar relatório', label: '📋 Triagem: Copiar relatório' },
             ],
         });
 
         return gruposOut;
     }
 
-    async function executarAcaoPasso(acao, idProc) {
+    async function executarAcaoPasso(acao) {
         if (!acao) return { ok: false, erro: 'Ação inválida' };
-        const procId = idProc || (window.PjeActionsApi && typeof window.PjeActionsApi.getIdProcesso === 'function'
-            ? window.PjeActionsApi.getIdProcesso()
-            : null);
-
-        if (acao.origem === 'gigs') {
-            if (!window.PjeActionsApi || typeof window.PjeActionsApi.executarAcao !== 'function') {
-                throw new Error('PjeActionsApi.executarAcao indisponível');
-            }
-            return window.PjeActionsApi.executarAcao('gigs', {
-                tipo: 'prazo',
-                tipo_atividade: 'Prazo',
-                prazo: acao.prazo !== undefined ? String(acao.prazo) : '',
-                responsavel: acao.responsavel || '',
-                observacao: acao.observacao || '',
-                salvar: 'sim',
-            }, procId);
-        }
-
-        if (acao.origem === 'despacho') {
-            if (!window.PjeActionsApi || typeof window.PjeActionsApi.executarAcao !== 'function') {
-                throw new Error('PjeActionsApi.executarAcao indisponível');
-            }
-            const cmds = [];
-            if (acao.prazo) cmds.push(`prazo:${acao.prazo}`);
-            if (acao.movimento) cmds.push(`movimento:${acao.movimento}`);
-            if (acao.intimar === false) cmds.push('intimar:não');
-            if (acao.primeiroDest) cmds.push('destinatario:ativo');
-            return window.PjeActionsApi.executarAcao('despacho', {
-                nm_botao: acao.nome || acao.descricao || 'Despacho',
-                tipo: acao.conclusao || 'Despacho',
-                modelo: acao.modelo || '',
-                descricao: acao.descricao || 'Despacho',
-                sigilo: acao.sigilo ? 'sim' : 'não',
-                comandosEspeciais: cmds.join('; '),
-            }, procId);
-        }
-
         if (acao.origem === 'modulo') {
             if (window.PjeActionsModulos && typeof window.PjeActionsModulos.garantirBasePjeTools === 'function') {
                 window.PjeActionsModulos.garantirBasePjeTools();
@@ -7078,23 +7573,6 @@
                 case 'mod_argos_nova': window.executarArgos?.(); return { ok: true };
                 case 'mod_argos_poupa': window.executarArgosPoupa?.(); return { ok: true };
                 case 'mod_debito': window.PjeRegistrarDebito?.executar?.(); return { ok: true };
-                case 'mod_triagem_executar_fluxo':
-                    if (window.PjeTriagem && typeof window.PjeTriagem.executarFluxoAutomatico === 'function') {
-                        await window.PjeTriagem.executarFluxoAutomatico();
-                        return { ok: true };
-                    }
-                    throw new Error('PjeTriagem não disponível');
-                case 'mod_triagem_comentar':
-                    if (window.PjeTriagem && typeof window.PjeTriagem.salvarComentarioGigs === 'function') {
-                        await window.PjeTriagem.salvarComentarioGigs();
-                        return { ok: true };
-                    }
-                    throw new Error('PjeTriagem não disponível');
-                case 'mod_triagem_copiar':
-                    if (window.PjeTriagem && typeof window.PjeTriagem.copiarRelatorio === 'function') {
-                        return { ok: window.PjeTriagem.copiarRelatorio() };
-                    }
-                    throw new Error('PjeTriagem não disponível');
                 default: throw new Error(`Módulo desconhecido: ${acao.id}`);
             }
         }
@@ -7104,7 +7582,6 @@
         throw new Error('PjeActionsApi.executarPorNome indisponível');
     }
 
-    // ── Descrição resumida para a lista de regras no dock ────────────────────
     function descreverRegra(reg) {
         if (!reg) return '';
         const et2 = reg.etapa2 || {};
@@ -7120,7 +7597,7 @@
                 detalhe = ` [🔍 ${window.PjeRoboTexto.descreverAnalise(et2.analise)}]`;
             }
         }
-        const acsTxt = (reg.acoes && reg.acoes.length) ? ` → ${reg.acoes.length} ação(ões)` : '';
+        const acsTxt = (reg.acoes && reg.acoes.length) ? ` → ${reg.acoes.map(a => a.nome).join(' + ')}` : '';
         return `Ao abrir → ${base}${detalhe}${acsTxt}`;
     }
 
@@ -7150,15 +7627,8 @@
                 casou = false;
             } else if (etapa2.modoPeticao === 'grupo' && window.PjeRoboPeticao) {
                 const grpId = etapa2.grupoPeticao || 'todos';
-                const [tarefaInfo, faseApi] = await Promise.all([
-                    lerTarefaProcesso(idProc).catch(() => ({ nomeTarefa: '', fase: '' })),
-                    window.PjeActionsApi.getFaseProcesso(idProc).catch(() => ''),
-                ]);
-                const ctxPet = {
-                    ...leitura,
-                    fase: faseApi || tarefaInfo.fase || '',
-                    tarefa: tarefaInfo.nomeTarefa || '',
-                };
+                const meta = _combinarMetasGrupo(grpId);
+                const ctxPet = await _enriquecerContextoPeticao(idProc, leitura, meta);
                 const resGrp = window.PjeRoboPeticao.avaliarGrupoPeticao(grpId, ctxPet);
                 casou = resGrp.casou;
                 if (resGrp.casou && resGrp.regra) {
@@ -7167,18 +7637,8 @@
                 }
             } else if (etapa2.modoPeticao === 'analise' && window.PjeRoboTexto) {
                 const analise = etapa2.analise || { combinador: 'E', condicoes: [] };
-                const precisa = window.PjeRoboTexto.analisePrecisaMeta(analise);
-                let fase = '';
-                let tarefa = '';
-                if (precisa.tarefa) {
-                    const tInfo = await lerTarefaProcesso(idProc).catch(() => ({ nomeTarefa: '', fase: '' }));
-                    tarefa = tInfo.nomeTarefa || '';
-                    fase = tInfo.fase || '';
-                }
-                if (precisa.fase && !fase) {
-                    fase = await window.PjeActionsApi.getFaseProcesso(idProc).catch(() => '');
-                }
-                const ctxPet = { ...leitura, fase, tarefa };
+                const meta = window.PjeRoboTexto.analisePrecisaMeta(analise);
+                const ctxPet = await _enriquecerContextoPeticao(idProc, leitura, meta);
                 casou = window.PjeRoboTexto.avaliarAnalise(ctxPet, analise);
                 if (etapa2.filtro && casou) {
                     casou = _casarFiltro(leitura.texto, etapa2.filtro);
@@ -7210,7 +7670,7 @@
         const resultadosAcoes = [];
         for (const acao of acoes) {
             try {
-                const r = await executarAcaoPasso(acao, idProc);
+                const r = await executarAcaoPasso(acao);
                 resultadosAcoes.push({ acao: acao.nome, ok: true, resultado: r });
             } catch (err) {
                 console.error('[RoboPJe] Erro na ação', acao.nome, err);
@@ -7272,16 +7732,16 @@
                     tipo: 'ler_gigs',
                     filtro: '',
                     rotinaId: 'resumo_processo',
-                    modoPeticao: 'grupo',
-                    grupoPeticao: 'todos',
+                    modoPeticao: 'analise',
+                    grupoPeticao: 'apagar',
                     analise: { combinador: 'E', condicoes: [{ campo: 'texto', op: 'contem', valor: '' }] },
                 },
                 acoes: [],
             };
 
         if (!r.etapa2) r.etapa2 = { tipo: 'ler_gigs', filtro: '', rotinaId: 'resumo_processo' };
-        if (!r.etapa2.modoPeticao) r.etapa2.modoPeticao = r.etapa2.filtro ? 'simples' : 'grupo';
-        if (!r.etapa2.grupoPeticao) r.etapa2.grupoPeticao = 'todos';
+        if (!r.etapa2.modoPeticao) r.etapa2.modoPeticao = r.etapa2.filtro ? 'simples' : 'analise';
+        if (!r.etapa2.grupoPeticao) r.etapa2.grupoPeticao = 'apagar';
         if (!r.etapa2.analise || !Array.isArray(r.etapa2.analise.condicoes)) {
             r.etapa2.analise = { combinador: 'E', condicoes: [{ campo: 'texto', op: 'contem', valor: '' }] };
         }
@@ -7296,7 +7756,7 @@
             'display:flex;align-items:center;justify-content:center;padding:16px;font-family:system-ui,-apple-system,sans-serif;';
 
         const dlg = document.createElement('div');
-        dlg.style.cssText = 'width:620px;max-width:96vw;max-height:92vh;background:#fff;border-radius:12px;' +
+        dlg.style.cssText = 'width:660px;max-width:96vw;max-height:92vh;background:#fff;border-radius:12px;' +
             'box-shadow:0 24px 60px rgba(0,0,0,.42);display:flex;flex-direction:column;overflow:hidden;color:#0f172a;';
 
         const hdr = document.createElement('div');
@@ -7319,7 +7779,7 @@
         const inpNome = document.createElement('input');
         inpNome.id = 'robo-inp-nome';
         inpNome.type = 'text';
-        inpNome.placeholder = 'Nome da regra (ex.: Petições — Grupo Apagar)';
+        inpNome.placeholder = 'Nome da regra (ex.: Análise: CENSEC sem CCS → Pet CENSEC + Pet Def CENSEC)';
         inpNome.value = r.nome || '';
         inpNome.style.cssText = 'flex:1;padding:7px 9px;border:1px solid #cbd5e1;border-radius:7px;font-size:12.5px;';
         const lblAtiva = document.createElement('label');
@@ -7371,7 +7831,7 @@
         inpFiltro.value = (r.etapa2 && r.etapa2.filtro) || '';
         inpFiltro.style.cssText = 'padding:7px 9px;border:1px solid #cbd5e1;border-radius:7px;font-size:12px;background:#fff;';
 
-        // ── Painel dedicado de "Ler última petição" (Grupos Prontos + Padrão Análise) ──
+        // ── Painel dedicado de "Ler última petição" ──
         const petBox = document.createElement('div');
         petBox.id = 'robo-peticao-box';
         petBox.style.cssText = 'display:none;flex-direction:column;gap:8px;padding:9px 10px;border-radius:8px;background:#fff;border:1px solid #cbd5e1;';
@@ -7379,22 +7839,24 @@
         const rowModoPet = document.createElement('div');
         rowModoPet.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap;';
         const modosPet = [
-            { id: 'grupo', label: '📦 Grupos prontos (Petição)' },
-            { id: 'analise', label: '🔍 Padrão Análise ("O texto contém")' },
+            { id: 'analise', label: '🔍 Regras Prontas & Padrão Análise' },
+            { id: 'grupo', label: '📦 Grupo em cascata (1 regra)' },
             { id: 'simples', label: '✏️ Filtro simples' },
         ];
-        let modoPetState = r.etapa2.modoPeticao || 'grupo';
+        let modoPetState = r.etapa2.modoPeticao || 'analise';
         const modoBtns = new Map();
 
-        // Painel: Grupo pronto
+        // Painel: Grupo em cascata + botão importar como regras individuais
         const grpPanel = document.createElement('div');
         grpPanel.style.cssText = 'display:flex;flex-direction:column;gap:6px;';
+        const rowGrpSel = document.createElement('div');
+        rowGrpSel.style.cssText = 'display:flex;gap:6px;align-items:center;';
         const selGrupoPet = document.createElement('select');
         selGrupoPet.id = 'robo-sel-grupo-pet';
-        selGrupoPet.style.cssText = 'padding:7px 9px;border:1px solid #cbd5e1;border-radius:7px;font-size:12px;background:#fff;';
+        selGrupoPet.style.cssText = 'flex:1;padding:7px 9px;border:1px solid #cbd5e1;border-radius:7px;font-size:12px;background:#fff;';
         const optTodos = document.createElement('option');
         optTodos.value = 'todos';
-        optTodos.textContent = `📦 Todos os grupos do Módulo Petição (${petApi ? petApi.REGRAS_PRONTAS.length : 0} regras em cascata)`;
+        optTodos.textContent = `📦 Todos os grupos (${petApi ? petApi.REGRAS_PRONTAS.length : 0} regras específicas)`;
         if (r.etapa2.grupoPeticao === 'todos') optTodos.selected = true;
         selGrupoPet.appendChild(optTodos);
         if (petApi && Array.isArray(petApi.GRUPOS)) {
@@ -7407,19 +7869,26 @@
                 selGrupoPet.appendChild(o);
             }
         }
+        const btnImportarGrupo = document.createElement('button');
+        btnImportarGrupo.type = 'button';
+        btnImportarGrupo.textContent = '📥 Importar individuais';
+        btnImportarGrupo.title = 'Cria todas as regras específicas deste grupo individualmente no Robô PJe (já quebradas em botões do PJeActions e editáveis)';
+        btnImportarGrupo.style.cssText = 'padding:6px 10px;border:none;border-radius:6px;background:#0f766e;color:#fff;font:700 11px system-ui;cursor:pointer;white-space:nowrap;';
+        rowGrpSel.append(selGrupoPet, btnImportarGrupo);
+
         const grpInfo = document.createElement('div');
-        grpInfo.style.cssText = 'font:11px system-ui;color:#475569;background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;padding:7px 9px;max-height:110px;overflow-y:auto;';
+        grpInfo.style.cssText = 'font:11px system-ui;color:#475569;background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;padding:7px 9px;max-height:125px;overflow-y:auto;';
         function syncGrupoInfo() {
             if (!petApi) return;
             const lista = petApi.obterRegrasDoGrupo(selGrupoPet.value);
-            grpInfo.innerHTML = `<div style="font-weight:700;color:#0f172a;margin-bottom:4px;">Regras avaliadas em ordem (executa ações da 1ª que casar):</div>` +
-                lista.map((rg, i) => `<div style="margin:2px 0;">${i + 1}. <b>${rg.nome}</b></div>`).join('');
+            grpInfo.innerHTML = `<div style="font-weight:700;color:#0f172a;margin-bottom:4px;">Regras avaliadas em ordem (cada uma dispara botões reais do PJeActions):</div>` +
+                lista.map((rg, i) => `<div style="margin:2px 0;">${i + 1}. <b>${rg.nome}</b> <span style="color:#0f766e;">[${(rg.acoes || []).map(a => a.nome).join(' + ')}]</span></div>`).join('');
         }
         selGrupoPet.addEventListener('change', syncGrupoInfo);
         syncGrupoInfo();
-        grpPanel.append(selGrupoPet, grpInfo);
+        grpPanel.append(rowGrpSel, grpInfo);
 
-        // Painel: Padrão Análise ("O texto contém" + E / OU / Não contém / Próximo de)
+        // Painel: Padrão Análise + Regras Prontas individuais + Filtros Partes/Timeline
         const analisePanel = document.createElement('div');
         analisePanel.style.cssText = 'display:flex;flex-direction:column;gap:8px;';
 
@@ -7430,7 +7899,7 @@
                 : [{ campo: 'texto', op: 'contem', valor: '' }],
         };
 
-        // Carregar template de regra pronta (Módulo Petição)
+        // Seletor de regra específica pronta (organizada por grupo)
         const rowPreset = document.createElement('div');
         rowPreset.style.cssText = 'display:flex;gap:6px;align-items:center;';
         const selPreset = document.createElement('select');
@@ -7438,7 +7907,7 @@
         selPreset.style.cssText = 'flex:1;padding:6px 8px;border:1px solid #93c5fd;border-radius:6px;font-size:11.5px;background:#eff6ff;color:#1e3a8a;';
         const optVazio = document.createElement('option');
         optVazio.value = '';
-        optVazio.textContent = '✨ Carregar regra pronta do Módulo Petição (opcional)...';
+        optVazio.textContent = '✨ Escolher regra pronta do Módulo Petição (carrega condições + botões PJeActions)...';
         selPreset.appendChild(optVazio);
         if (petApi) {
             for (const g of petApi.GRUPOS) {
@@ -7456,6 +7925,7 @@
         const btnAplicarPreset = document.createElement('button');
         btnAplicarPreset.type = 'button';
         btnAplicarPreset.textContent = 'Aplicar';
+        btnAplicarPreset.title = 'Preenche nome, filtros editáveis e os botões reais do PJeActions desta regra';
         btnAplicarPreset.style.cssText = 'padding:6px 10px;border:none;border-radius:6px;background:#1d4ed8;color:#fff;font:700 11px system-ui;cursor:pointer;';
         rowPreset.append(selPreset, btnAplicarPreset);
 
@@ -7483,7 +7953,8 @@
         const btnAddCond = document.createElement('button');
         btnAddCond.id = 'robo-btn-add-cond';
         btnAddCond.type = 'button';
-        btnAddCond.textContent = '➕ Adicionar condição';
+        btnAddCond.textContent = '➕ Adicionar filtro / condição';
+        btnAddCond.title = 'Adiciona uma condição de Texto ("O texto contém"), Partes ou Timeline';
         btnAddCond.style.cssText = 'padding:5px 9px;border:none;border-radius:6px;background:#0f766e;color:#fff;font:700 11px system-ui;cursor:pointer;';
         rowComb.append(selComb, btnAddCond);
 
@@ -7500,11 +7971,19 @@
 
         function renderCondicoes() {
             listaCondsEl.innerHTML = '';
-            const campos = (txtApi && txtApi.CAMPOS_ALVO) || [{ value: 'texto', label: '📄 Texto da petição' }];
-            const ops = (txtApi && txtApi.OPERADORES_TEXTO) || [{ value: 'contem', label: 'O texto contém', precisaSegundo: false, placeholder: 'Termo' }];
+            const campos = (txtApi && txtApi.CAMPOS_ALVO) || [{ value: 'texto', grupo: 'Petição', label: '📄 Texto da petição', tipoUi: 'texto', tooltip: '' }];
+            const opsTexto = (txtApi && txtApi.OPERADORES_TEXTO) || [{ value: 'contem', label: 'O texto contém', precisaSegundo: false, placeholder: 'Termo' }];
+            const opsNum = (txtApi && txtApi.OPERADORES_NUM) || [{ value: 'eq', label: 'igual a (=)' }];
+
+            const gruposCampos = [];
+            for (const c of campos) {
+                const gn = c.grupo || 'Outros';
+                let g = gruposCampos.find(x => x.nome === gn);
+                if (!g) { g = { nome: gn, itens: [] }; gruposCampos.push(g); }
+                g.itens.push(c);
+            }
 
             analiseState.condicoes.forEach((cond, idx) => {
-                // Se for subgrupo aninhado vindo de preset (ex: Contestação em Conhecimento), exibe resumo editável/removível
                 if (Array.isArray(cond.condicoes)) {
                     const rowSub = document.createElement('div');
                     rowSub.style.cssText = 'display:flex;align-items:center;gap:6px;padding:6px 8px;background:#f8fafc;border:1px dashed #94a3b8;border-radius:6px;';
@@ -7528,24 +8007,27 @@
                 r1.style.cssText = 'display:flex;gap:5px;align-items:center;flex-wrap:wrap;';
 
                 const selCampo = document.createElement('select');
-                selCampo.style.cssText = 'padding:5px 6px;border:1px solid #cbd5e1;border-radius:5px;font-size:11.5px;background:#fff;';
-                for (const c of campos) {
-                    const o = document.createElement('option');
-                    o.value = c.value;
-                    o.textContent = c.label;
-                    if ((cond.campo || 'texto') === c.value) o.selected = true;
-                    selCampo.appendChild(o);
+                selCampo.style.cssText = 'padding:5px 6px;border:1px solid #cbd5e1;border-radius:5px;font-size:11.5px;background:#fff;max-width:240px;';
+                for (const g of gruposCampos) {
+                    const og = document.createElement('optgroup');
+                    og.label = g.nome;
+                    for (const c of g.itens) {
+                        const o = document.createElement('option');
+                        o.value = c.value;
+                        o.textContent = c.label;
+                        o.title = c.tooltip || '';
+                        if ((cond.campo || 'texto') === c.value) o.selected = true;
+                        og.appendChild(o);
+                    }
+                    selCampo.appendChild(og);
                 }
 
+                const tipBadge = document.createElement('span');
+                tipBadge.textContent = 'ℹ️';
+                tipBadge.style.cssText = 'font-size:12px;cursor:help;user-select:none;';
+
                 const selOp = document.createElement('select');
-                selOp.style.cssText = 'flex:1;min-width:155px;padding:5px 6px;border:1px solid #cbd5e1;border-radius:5px;font-size:11.5px;background:#fff;';
-                for (const op of ops) {
-                    const o = document.createElement('option');
-                    o.value = op.value;
-                    o.textContent = op.label;
-                    if ((cond.op || 'contem') === op.value) o.selected = true;
-                    selOp.appendChild(o);
-                }
+                selOp.style.cssText = 'flex:1;min-width:140px;padding:5px 6px;border:1px solid #cbd5e1;border-radius:5px;font-size:11.5px;background:#fff;';
 
                 const btnDelC = document.createElement('button');
                 btnDelC.type = 'button';
@@ -7558,10 +8040,48 @@
                     renderCondicoes();
                 };
 
-                r1.append(selCampo, selOp, btnDelC);
+                r1.append(selCampo, tipBadge, selOp, btnDelC);
 
+                // Linha 2: parâmetros editáveis (adaptados ao tipo de filtro!)
                 const r2 = document.createElement('div');
                 r2.style.cssText = 'display:flex;gap:5px;align-items:center;flex-wrap:wrap;';
+
+                const selAtoTipo = document.createElement('select');
+                selAtoTipo.title = 'Tipo de ato judicial na timeline a ser lido';
+                selAtoTipo.style.cssText = 'padding:5px 6px;border:1px solid #cbd5e1;border-radius:5px;font-size:11.5px;background:#fff;display:none;';
+                [
+                    { v: 'despacho', l: 'Despacho' },
+                    { v: 'sentenca', l: 'Sentença' },
+                    { v: 'decisao', l: 'Decisão' },
+                    { v: 'qualquer', l: 'Qualquer ato' },
+                ].forEach(it => {
+                    const o = document.createElement('option');
+                    o.value = it.v;
+                    o.textContent = it.l;
+                    if ((cond.atoTipo || 'despacho') === it.v) o.selected = true;
+                    selAtoTipo.appendChild(o);
+                });
+
+                const inpAtoQtd = document.createElement('input');
+                inpAtoQtd.type = 'number';
+                inpAtoQtd.min = '1';
+                inpAtoQtd.max = '5';
+                inpAtoQtd.title = 'Quantos últimos atos judiciais verificar (1 a 5)';
+                inpAtoQtd.value = cond.atoQtd || 1;
+                inpAtoQtd.style.cssText = 'width:54px;padding:5px 6px;border:1px solid #cbd5e1;border-radius:5px;font-size:11.5px;background:#fff;display:none;';
+
+                const selBool = document.createElement('select');
+                selBool.style.cssText = 'flex:1;padding:5px 7px;border:1px solid #cbd5e1;border-radius:5px;font-size:12px;background:#fff;display:none;';
+                [
+                    { v: 'sim', l: 'Sim (verdadeiro)' },
+                    { v: 'nao', l: 'Não (falso)' },
+                ].forEach(it => {
+                    const o = document.createElement('option');
+                    o.value = it.v;
+                    o.textContent = it.l;
+                    if (_norm(cond.valor || 'sim') === it.v) o.selected = true;
+                    selBool.appendChild(o);
+                });
 
                 const inpVal1 = document.createElement('input');
                 inpVal1.type = 'text';
@@ -7582,25 +8102,90 @@
                 inpDist.value = cond.distancia || 120;
                 inpDist.style.cssText = 'width:70px;padding:5px 6px;border:1px solid #cbd5e1;border-radius:5px;font-size:12px;background:#fff;display:none;';
 
-                function syncRowOp() {
-                    const opMeta = ops.find(x => x.value === selOp.value) || ops[0];
-                    inpVal1.placeholder = selCampo.value === 'eh_perito' ? 'sim ou nao' : (opMeta.placeholder || 'Termo');
-                    const show2 = Boolean(opMeta.precisaSegundo) && selCampo.value !== 'eh_perito';
+                const tipText = document.createElement('div');
+                tipText.style.cssText = 'font:10.5px system-ui;color:#64748b;line-height:1.3;';
+
+                function popularOps(tipoUi) {
+                    selOp.innerHTML = '';
+                    if (tipoUi === 'numero') {
+                        for (const op of opsNum) {
+                            const o = document.createElement('option');
+                            o.value = op.value;
+                            o.textContent = op.label;
+                            if (cond.op === op.value) o.selected = true;
+                            selOp.appendChild(o);
+                        }
+                        if (!opsNum.some(x => x.value === cond.op)) cond.op = 'eq';
+                        selOp.value = cond.op;
+                    } else {
+                        for (const op of opsTexto) {
+                            const o = document.createElement('option');
+                            o.value = op.value;
+                            o.textContent = op.label;
+                            o.title = op.tooltip || '';
+                            if ((cond.op || 'contem') === op.value) o.selected = true;
+                            selOp.appendChild(o);
+                        }
+                        if (!opsTexto.some(x => x.value === cond.op)) cond.op = 'contem';
+                        selOp.value = cond.op;
+                    }
+                }
+
+                function syncRow(trocouCampo) {
+                    const meta = campos.find(x => x.value === selCampo.value) || campos[0];
+                    if (trocouCampo) {
+                        cond.campo = meta.value;
+                        cond.op = meta.defaultOp || 'contem';
+                        if (meta.defaultValor !== undefined) cond.valor = meta.defaultValor;
+                        if (meta.defaultAtoTipo) cond.atoTipo = meta.defaultAtoTipo;
+                        if (meta.defaultAtoQtd) cond.atoQtd = meta.defaultAtoQtd;
+                        inpVal1.value = cond.valor || '';
+                        selBool.value = _norm(cond.valor || 'sim') === 'nao' ? 'nao' : 'sim';
+                        selAtoTipo.value = cond.atoTipo || 'despacho';
+                        inpAtoQtd.value = cond.atoQtd || 1;
+                    }
+
+                    popularOps(meta.tipoUi);
+                    tipBadge.title = meta.tooltip || '';
+                    selCampo.title = meta.tooltip || '';
+                    tipText.textContent = meta.tooltip || '';
+
+                    const ehBool = meta.tipoUi === 'booleano';
+                    const ehNum = meta.tipoUi === 'numero';
+                    const ehAto = meta.tipoUi === 'ato_timeline';
+
+                    selOp.style.display = ehBool ? 'none' : '';
+                    selBool.style.display = ehBool ? '' : 'none';
+                    inpVal1.style.display = ehBool ? 'none' : '';
+                    inpVal1.type = ehNum ? 'number' : 'text';
+                    selAtoTipo.style.display = ehAto ? '' : 'none';
+                    inpAtoQtd.style.display = ehAto ? '' : 'none';
+
+                    const opMeta = opsTexto.find(x => x.value === selOp.value) || opsTexto[0];
+                    selOp.title = (opMeta && opMeta.tooltip) || '';
+                    if (!ehBool && !ehNum) {
+                        inpVal1.placeholder = opMeta.placeholder || 'Termo';
+                    } else if (ehNum) {
+                        inpVal1.placeholder = 'Quantidade (ex.: 1)';
+                    }
+                    const show2 = !ehBool && !ehNum && Boolean(opMeta && opMeta.precisaSegundo);
                     inpVal2.style.display = show2 ? '' : 'none';
                     inpDist.style.display = show2 ? '' : 'none';
-                    selOp.disabled = selCampo.value === 'eh_perito';
                     atualizarPreviewAnalise();
                 }
 
-                selCampo.onchange = () => { cond.campo = selCampo.value; syncRowOp(); };
-                selOp.onchange = () => { cond.op = selOp.value; syncRowOp(); };
+                selCampo.onchange = () => syncRow(true);
+                selOp.onchange = () => { cond.op = selOp.value; syncRow(false); };
+                selBool.onchange = () => { cond.valor = selBool.value; atualizarPreviewAnalise(); };
+                selAtoTipo.onchange = () => { cond.atoTipo = selAtoTipo.value; atualizarPreviewAnalise(); };
+                inpAtoQtd.oninput = () => { cond.atoQtd = Math.max(1, Math.min(5, Number(inpAtoQtd.value) || 1)); atualizarPreviewAnalise(); };
                 inpVal1.oninput = () => { cond.valor = inpVal1.value; atualizarPreviewAnalise(); };
                 inpVal2.oninput = () => { cond.valor2 = inpVal2.value; atualizarPreviewAnalise(); };
                 inpDist.oninput = () => { cond.distancia = Number(inpDist.value) || 120; atualizarPreviewAnalise(); };
 
-                syncRowOp();
-                r2.append(inpVal1, inpVal2, inpDist);
-                card.append(r1, r2);
+                syncRow(false);
+                r2.append(selAtoTipo, inpAtoQtd, selBool, inpVal1, inpVal2, inpDist);
+                card.append(r1, r2, tipText);
                 listaCondsEl.appendChild(card);
             });
             atualizarPreviewAnalise();
@@ -7621,6 +8206,7 @@
             b.onclick = () => {
                 modoPetState = mp.id;
                 syncPeticaoSubUI();
+                renderAcoesModal();
             };
             modoBtns.set(mp.id, b);
             rowModoPet.appendChild(b);
@@ -7638,7 +8224,7 @@
             inpFiltro.style.display = (selEtapa2.value !== 'ler_ultima_peticao' || modoPetState === 'simples') ? '' : 'none';
         }
 
-        petBox.append(rowModoPet, grpPanel, analisePanel);
+        petBox.append(rowModoPet, analisePanel, grpPanel);
 
         function syncEtapa2UI() {
             const op = OPCOES_ETAPA2.find(x => x.value === selEtapa2.value) || OPCOES_ETAPA2[0];
@@ -7646,24 +8232,21 @@
             selRotina.style.display = selEtapa2.value === 'executar_rotina' ? '' : 'none';
             const ehPet = selEtapa2.value === 'ler_ultima_peticao';
             petBox.style.display = ehPet ? 'flex' : 'none';
-            if (ehPet) {
-                syncPeticaoSubUI();
-            } else {
-                inpFiltro.style.display = '';
-            }
+            if (ehPet) syncPeticaoSubUI();
+            else inpFiltro.style.display = '';
         }
         selEtapa2.addEventListener('change', syncEtapa2UI);
         renderCondicoes();
         syncEtapa2UI();
         box2.append(tit2, selEtapa2, selRotina, petBox, inpFiltro);
 
-        // Etapa 3+ (Ações sem limite)
+        // Etapa 3+ (Ações PJeActions / Módulos — sem limite)
         const box3 = document.createElement('div');
         box3.style.cssText = 'padding:10px 12px;border-radius:8px;background:#f8fafc;border:1px solid #cbd5e1;display:flex;flex-direction:column;gap:8px;';
         const hdr3 = document.createElement('div');
         hdr3.style.cssText = 'display:flex;align-items:center;justify-content:space-between;';
         const tit3 = document.createElement('div');
-        tit3.textContent = '3. Ações a executar (sem limite)';
+        tit3.textContent = '3. Ações PJeActions / Módulos a executar (sem limite)';
         tit3.style.cssText = 'font:700 11px system-ui;color:#334155;text-transform:uppercase;letter-spacing:.3px;';
         const btnAddAcao = document.createElement('button');
         btnAddAcao.id = 'robo-btn-add-acao';
@@ -7682,8 +8265,8 @@
             if (!acoesState.length) {
                 const vz = document.createElement('div');
                 vz.textContent = (selEtapa2.value === 'ler_ultima_peticao' && modoPetState === 'grupo')
-                    ? 'O Grupo Pronto já executa automaticamente as ações de cada regra casada. Você pode adicionar ações extras aqui se desejar.'
-                    : 'Nenhuma ação adicionada (a regra fará apenas a leitura da etapa 2). Clique em "➕ Adicionar ação" para encadear ações.';
+                    ? 'O Grupo em cascata já dispara os botões PJeActions de cada regra casada. Você pode adicionar ações extras aqui se desejar.'
+                    : 'Nenhuma ação adicionada. Escolha uma regra pronta acima ou clique em "➕ Adicionar ação" para encadear botões do PJeActions.';
                 vz.style.cssText = 'font:11.5px system-ui;color:#64748b;padding:4px 2px;';
                 listaAcoesEl.appendChild(vz);
                 return;
@@ -7697,25 +8280,23 @@
 
                 const sel = document.createElement('select');
                 sel.style.cssText = 'flex:1;padding:6px 8px;border:1px solid #cbd5e1;border-radius:6px;font-size:12px;background:#fff;';
-                let achouNoCatalogo = false;
+                let achou = false;
                 for (const g of catalogo) {
                     const og = document.createElement('optgroup');
                     og.label = g.grupo;
                     for (const it of g.itens) {
                         const o = document.createElement('option');
-                        const payload = { ...it };
-                        delete payload.label;
-                        o.value = JSON.stringify(payload);
+                        o.value = JSON.stringify({ origem: it.origem, id: it.id, nome: it.nome });
                         o.textContent = it.label;
                         if (ac.id === it.id || (ac.origem === it.origem && ac.nome === it.nome)) {
                             o.selected = true;
-                            achouNoCatalogo = true;
+                            achou = true;
                         }
                         og.appendChild(o);
                     }
                     sel.appendChild(og);
                 }
-                if (!achouNoCatalogo && ac && ac.nome) {
+                if (!achou && ac && ac.nome) {
                     const oCust = document.createElement('option');
                     oCust.value = JSON.stringify(ac);
                     oCust.textContent = `⭐ ${ac.nome}`;
@@ -7741,7 +8322,7 @@
             });
         }
 
-        // Aplicar preset selecionado do Módulo Petição (preenche nome, condições e ações!)
+        // Aplicar regra específica pronta (carrega condições editáveis + botões reais PJeActions!)
         btnAplicarPreset.onclick = () => {
             if (!petApi || !selPreset.value) return;
             const rg = petApi.obterRegraPorId(selPreset.value);
@@ -7756,9 +8337,17 @@
             renderAcoesModal();
         };
 
+        btnImportarGrupo.onclick = () => {
+            const grpId = selGrupoPet.value || 'todos';
+            const qtd = importarGrupoPeticaoComoRegras(grpId);
+            fechar();
+            _toast(`📥 ${qtd} regra(s) específica(s) importada(s) no Robô PJe com ações PJeActions!`, '#15803d', 4200);
+            if (typeof onSaved === 'function') onSaved();
+        };
+
         btnAddAcao.onclick = () => {
             const primeiro = catalogo[0] && catalogo[0].itens[0]
-                ? (() => { const p = { ...catalogo[0].itens[0] }; delete p.label; return p; })()
+                ? { origem: catalogo[0].itens[0].origem, id: catalogo[0].itens[0].id, nome: catalogo[0].itens[0].nome }
                 : { origem: 'modulo', id: 'mod_hcalc', nome: 'Homologação de Cálculos' };
             acoesState.push(primeiro);
             renderAcoesModal();
@@ -7809,7 +8398,11 @@
                 } else if (modoPetState === 'analise') {
                     etapa2Out.analise = {
                         combinador: analiseState.combinador || 'E',
-                        condicoes: analiseState.condicoes.filter(c => c && (Array.isArray(c.condicoes) || String(c.valor || '').trim() || c.campo === 'eh_perito')),
+                        condicoes: analiseState.condicoes.filter(c => c && (
+                            Array.isArray(c.condicoes) ||
+                            String(c.valor || '').trim() ||
+                            ['eh_perito', 'partes_reu_tem_adv', 'pet_assinante_eh_adv'].includes(c.campo)
+                        )),
                     };
                     if (txtApi) nomeDefault = `Análise: ${txtApi.descreverAnalise(etapa2Out.analise).slice(0, 55)}`;
                 }
@@ -7843,9 +8436,11 @@
         OPCOES_ETAPA2,
         carregarRegras,
         salvarRegras,
+        importarGrupoPeticaoComoRegras,
         registrarRotina,
         lerGigsAtivos,
         lerTarefaProcesso,
+        lerPartesProcesso,
         lerUltimaPeticao,
         descreverRegra,
         executarRegra,
@@ -7942,7 +8537,7 @@
     const CFG_PECS = {
         pec_ord: {
             acaoTipo: 'comunicacao',
-            nm_botao: 'pec_ord',
+            nm_botao: 'ordD',
             tipo: 'Notificação Inicial',
             subtipo: 'Notificação',
             tipo_prazo: 'Dias Úteis',
@@ -7951,11 +8546,11 @@
             sigilo: 'nao',
             modelo: 'zordd',
             salvar: 'nao',
-            comandosEspeciais: '[ativo:não;passivo:sim;terceiros:não;assinar:não;]',
+            comandosEspeciais: '[ativo:não;passivo:sim;terceiros:não;assinar:não;destinatarios:somente_domicilio;]',
         },
         pec_sum: {
             acaoTipo: 'comunicacao',
-            nm_botao: 'pec_sum',
+            nm_botao: 'sumD',
             tipo: 'Notificação Inicial',
             subtipo: 'Notificação',
             tipo_prazo: 'Dias Úteis',
@@ -7964,33 +8559,33 @@
             sigilo: 'nao',
             modelo: 'zsumd',
             salvar: 'nao',
-            comandosEspeciais: '[ativo:não;passivo:sim;terceiros:não;assinar:não;]',
+            comandosEspeciais: '[ativo:não;passivo:sim;terceiros:não;assinar:não;destinatarios:somente_domicilio;]',
         },
-        pec_ordc: {
+        pec_ordv: {
             acaoTipo: 'comunicacao',
-            nm_botao: 'pec_ordc',
+            nm_botao: 'ordVD',
             tipo: 'Notificação Inicial',
             subtipo: 'Notificação',
             tipo_prazo: 'Dias Úteis',
             prazo: '5',
             descricao: '',
             sigilo: 'nao',
-            modelo: 'zordc',
+            modelo: 'vord.',
             salvar: 'nao',
-            comandosEspeciais: '[ativo:não;passivo:sim;terceiros:não;assinar:não;]',
+            comandosEspeciais: '[ativo:não;passivo:sim;terceiros:não;assinar:não;destinatarios:somente_domicilio;]',
         },
-        pec_sumc: {
+        pec_sumv: {
             acaoTipo: 'comunicacao',
-            nm_botao: 'pec_sumc',
+            nm_botao: 'sumVD',
             tipo: 'Notificação Inicial',
             subtipo: 'Notificação',
             tipo_prazo: 'Dias Úteis',
             prazo: '5',
             descricao: 'Not UNA',
             sigilo: 'nao',
-            modelo: 'zsumc',
+            modelo: 'v.sum',
             salvar: 'nao',
-            comandosEspeciais: '[ativo:não;passivo:sim;terceiros:não;assinar:não;]',
+            comandosEspeciais: '[ativo:não;passivo:sim;terceiros:não;assinar:não;destinatarios:somente_domicilio;]',
         },
     };
 
@@ -8171,30 +8766,19 @@
         const diaSem = _diaSemanaPython(dtAud);
         const isSegTerSex = diaSem === 0 || diaSem === 1 || diaSem === 4;
 
-        let gigsObs;
-        let pecList;
-        if (isSegTerSex) {
-            if (comDom >= 1) {
-                gigsObs = [base === 'ord' ? 'xs ordv' : 'xs sumv'];
-                pecList = [`pec_${base}`];
-            } else {
-                gigsObs = [base === 'ord' ? 'xs ordcv' : 'xs sumcv'];
-                pecList = [`pec_${base}c`];
-            }
-        } else {
-            if (comDom >= 1) {
-                gigsObs = [base === 'ord' ? 'xs ord' : 'xs sum'];
-                pecList = [`pec_${base}`];
-            } else {
-                gigsObs = [base === 'ord' ? 'xs ordc' : 'xs sumc'];
-                pecList = [`pec_${base}c`];
-            }
-        }
+        const pecDomicilio = isSegTerSex
+            ? (base === 'ord' ? 'pec_ordv' : 'pec_sumv')
+            : (base === 'ord' ? 'pec_ord' : 'pec_sum');
+
+        let modoCitacao = 'todos_correio';
+        if (comDom > 0 && semDom === 0) modoCitacao = 'todos_domicilio';
+        else if (comDom > 0 && semDom > 0) modoCitacao = 'misto_domicilio_correio';
 
         return {
             sucesso: true,
-            gigs_obs: gigsObs,
-            pec_wrappers: pecList,
+            base,
+            modoCitacao,
+            pecDomicilio,
             com_domicilio: comDom,
             sem_domicilio: semDom,
             total: lista.length,
@@ -8204,14 +8788,51 @@
     }
 
     // ── Helpers de execução via PJeActionsApi / PjeMarcarAud ─────────────────
-    async function _criarGigsTriagem(idProc, obs, responsavel = 'Bianca', dias = 1) {
-        return window.PjeActionsApi.executarAcao('autogigs', {
-            acaoTipo: 'autogigs',
-            nm_botao: `GIGS ${obs}`,
-            dias: String(dias),
-            responsavel,
-            observacao: obs,
-        }, idProc);
+    async function _criarComentarioGigs(idProc, texto) {
+        const r = await window.PjeActionsApi.pjeFetch('/pje-gigs-api/api/comentario', {
+            method: 'POST',
+            body: {
+                idProcesso: Number(idProc),
+                descricao: String(texto || '').slice(0, 3900),
+                visibilidade: 'LOCAL',
+            },
+        });
+        if (!r || !r.ok) {
+            throw new Error(`Falha ao gravar comentário GIGS "${texto}" (HTTP ${r ? r.status : '?'})`);
+        }
+        return r;
+    }
+
+    async function _executarCitacaoPosTriagem(res, dataAud) {
+        const passos = [];
+        const cit = await calcularCitacao(res.idProc, {
+            passivos: res.passivos,
+            tipoClasse: res.classeSigla,
+            dataAudiencia: dataAud,
+        });
+        if (!cit.sucesso) {
+            return { ok: false, erro: 'Polo passivo vazio', acoes: passos, citacao: cit };
+        }
+
+        if (cit.modoCitacao === 'todos_domicilio') {
+            // 1) Todos por domicílio eletrônico -> executa PEC agora + comentário "Bianca assinar"
+            await _executarPecTriagem(res.idProc, cit.pecDomicilio);
+            passos.push(cit.pecDomicilio);
+            await _criarComentarioGigs(res.idProc, 'Bianca assinar');
+            passos.push('comentario:Bianca assinar');
+        } else if (cit.modoCitacao === 'misto_domicilio_correio') {
+            // 3) Domicílio + correio -> cria PEC apenas para os de domicílio + comentário "Bianca citação correio"
+            await _executarPecTriagem(res.idProc, cit.pecDomicilio);
+            passos.push(`${cit.pecDomicilio}(domicilio)`);
+            await _criarComentarioGigs(res.idProc, 'Bianca citação correio');
+            passos.push('comentario:Bianca citação correio');
+        } else {
+            // 2) Todos por correio -> comentário "Bianca Citação"
+            await _criarComentarioGigs(res.idProc, 'Bianca Citação');
+            passos.push('comentario:Bianca Citação');
+        }
+
+        return { ok: true, acoes: passos, citacao: cit };
     }
 
     async function _executarDespachoTriagem(idProc, chaveAto) {
@@ -8591,82 +9212,59 @@
         },
         bucket_a: {
             nome: 'Fluxo Bucket A — Sem Audiência (Marcar Aud + Citação + Despacho)',
-            descricao: 'Marca audiência (inclui 100% digital), calcula def_citacao, cria GIGS e elabora despacho (ato_v100 / ato_100 / ato_vpp).',
+            descricao: 'Marca audiência (inclui 100% digital), executa citação (domicílio -> PEC + comentário; correio -> comentário) e elabora despacho (ato_v100 / ato_100 / ato_vpp).',
             executar: async (res) => {
                 const passos = [];
                 const audNova = await _marcarAudienciaSeNecessario(res.idProc);
                 passos.push('marcar_audiencia');
                 const dataAud = (audNova && (audNova.dataInicio || audNova.data || audNova.dataAudiencia)) || res.dataAudiencia;
-                const cit = await calcularCitacao(res.idProc, {
-                    passivos: res.passivos,
-                    tipoClasse: res.classeSigla,
-                    dataAudiencia: dataAud,
-                });
-                if (!cit.sucesso) return { ok: false, erro: 'Polo passivo vazio', acoes: passos };
+                const rCit = await _executarCitacaoPosTriagem(res, dataAud);
+                passos.push(...rCit.acoes);
+                if (!rCit.ok) return { ok: false, erro: rCit.erro, acoes: passos };
 
-                for (const obs of cit.gigs_obs) {
-                    await _criarGigsTriagem(res.idProc, obs, 'Bianca', 1);
-                    passos.push(`gigs:${obs}`);
-                }
-                const chaveAto = cit.is_seg_ter_sex
+                const chaveAto = rCit.citacao.is_seg_ter_sex
                     ? (res.juizo100 ? 'ato_v100' : 'ato_vpp')
                     : 'ato_100';
                 await _executarDespachoTriagem(res.idProc, chaveAto);
                 passos.push(chaveAto);
-                return { ok: true, acoes: passos, citacao: cit };
+                return { ok: true, acoes: passos, citacao: rCit.citacao };
             },
         },
         bucket_b: {
             nome: 'Fluxo Bucket B — Com Audiência + 100% Digital',
-            descricao: 'Calcula def_citacao, cria GIGS Bianca e elabora ato_v100 (seg/ter/sex) ou ato_100 (qua/qui).',
+            descricao: 'Executa citação (domicílio -> PEC + comentário; correio -> comentário) e elabora ato_v100 (seg/ter/sex) ou ato_100 (qua/qui).',
             executar: async (res) => {
                 const passos = [];
-                const cit = await calcularCitacao(res.idProc, {
-                    passivos: res.passivos,
-                    tipoClasse: res.classeSigla,
-                    dataAudiencia: res.dataAudiencia,
-                });
-                if (!cit.sucesso) return { ok: false, erro: 'Polo passivo vazio', acoes: passos };
+                const rCit = await _executarCitacaoPosTriagem(res, res.dataAudiencia);
+                passos.push(...rCit.acoes);
+                if (!rCit.ok) return { ok: false, erro: rCit.erro, acoes: passos };
 
-                for (const obs of cit.gigs_obs) {
-                    await _criarGigsTriagem(res.idProc, obs, 'Bianca', 1);
-                    passos.push(`gigs:${obs}`);
-                }
-                const chaveAto = cit.is_seg_ter_sex ? 'ato_v100' : 'ato_100';
+                const chaveAto = rCit.citacao.is_seg_ter_sex ? 'ato_v100' : 'ato_100';
                 await _executarDespachoTriagem(res.idProc, chaveAto);
                 passos.push(chaveAto);
-                return { ok: true, acoes: passos, citacao: cit };
+                return { ok: true, acoes: passos, citacao: rCit.citacao };
             },
         },
         bucket_c: {
             nome: 'Fluxo Bucket C — Com Audiência, Sem 100% Digital',
-            descricao: 'Seg/ter/sex: GIGS + ato_vpp. Qua/qui: comunicação pec_ord/sum/ordc/sumc + Ag Aud.',
+            descricao: 'Executa citação (domicílio -> PEC + comentário; correio -> comentário). Seg/ter/sex: ato_vpp. Qua/qui (todos domicílio): Ag Aud.',
             executar: async (res) => {
                 const passos = [];
-                const cit = await calcularCitacao(res.idProc, {
-                    passivos: res.passivos,
-                    tipoClasse: res.classeSigla,
-                    dataAudiencia: res.dataAudiencia,
-                });
-                if (!cit.sucesso) return { ok: false, erro: 'Polo passivo vazio', acoes: passos };
+                const rCit = await _executarCitacaoPosTriagem(res, res.dataAudiencia);
+                passos.push(...rCit.acoes);
+                if (!rCit.ok) return { ok: false, erro: rCit.erro, acoes: passos };
 
-                if (cit.is_seg_ter_sex) {
-                    for (const obs of cit.gigs_obs) {
-                        await _criarGigsTriagem(res.idProc, obs, 'Bianca', 1);
-                        passos.push(`gigs:${obs}`);
-                    }
+                if (rCit.citacao.is_seg_ter_sex) {
                     await _executarDespachoTriagem(res.idProc, 'ato_vpp');
                     passos.push('ato_vpp');
-                    return { ok: true, acoes: passos, citacao: cit };
+                    return { ok: true, acoes: passos, citacao: rCit.citacao };
                 }
 
-                for (const pecNome of cit.pec_wrappers) {
-                    await _executarPecTriagem(res.idProc, pecNome);
-                    passos.push(pecNome);
+                if (rCit.citacao.modoCitacao === 'todos_domicilio') {
+                    await _executarMovAudTriagem(res.idProc);
+                    passos.push('mov_aud');
                 }
-                await _executarMovAudTriagem(res.idProc);
-                passos.push('mov_aud');
-                return { ok: true, acoes: passos, citacao: cit };
+                return { ok: true, acoes: passos, citacao: rCit.citacao };
             },
         },
     };

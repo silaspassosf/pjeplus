@@ -2210,12 +2210,12 @@
                 return isXs1 || (isVencida && hasXsOrSilas) || (isSemPrazo && (hasXsOrSilas || hasDomE));
             });
 
-            // 3) Comentários GIGS (xs, silas, [com, bianca)
+            // 3) Comentários GIGS (xs, silas, [com)
             const coms = Array.isArray(comsRes.data) ? comsRes.data : [];
             const comsAlvo = coms.filter(c => {
                 if (!c || !c.id) return false;
                 const txt = String(c.descricao || c.observacao || '').trim().toLowerCase();
-                return txt.includes('xs') || txt.includes('silas') || txt.includes('[com') || txt.includes('bianca');
+                return txt.includes('xs') || txt.includes('silas') || txt.includes('[com');
             });
 
             // 4) Chips Domicílio Eletrônico

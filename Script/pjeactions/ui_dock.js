@@ -1376,10 +1376,25 @@
             'border-radius:999px;padding:7px 13px;font:700 12px/1 system-ui,sans-serif;cursor:pointer;' +
             'box-shadow:0 6px 20px rgba(15,23,42,.35);display:flex;align-items:center;gap:6px;user-select:none;';
 
+        const SIZE_KEY = 'pjeactions_dock_size_v1';
+
         const panel = document.createElement('div');
-        panel.style.cssText = 'display:none;margin-top:8px;width:470px;max-width:94vw;max-height:74vh;' +
+        panel.style.cssText = 'display:none;position:relative;margin-top:8px;width:470px;min-width:310px;max-width:94vw;' +
+            'min-height:190px;max-height:86vh;' +
             'background:#ffffff;border:1px solid #cbd5e1;border-radius:12px;box-shadow:0 16px 44px rgba(15,23,42,.28);' +
             'overflow:hidden;flex-direction:column;';
+
+        try {
+            const savedSize = JSON.parse(localStorage.getItem(SIZE_KEY) || 'null');
+            if (savedSize) {
+                if (typeof savedSize.width === 'number' && savedSize.width >= 310) {
+                    panel.style.width = Math.min(Math.round(window.innerWidth * 0.94), savedSize.width) + 'px';
+                }
+                if (typeof savedSize.height === 'number' && savedSize.height >= 190) {
+                    panel.style.height = Math.min(Math.round(window.innerHeight * 0.86), savedSize.height) + 'px';
+                }
+            }
+        } catch (_) {}
 
         const hdr = document.createElement('div');
         hdr.style.cssText = 'padding:8px 10px;background:#f8fafc;border-bottom:1px solid #e2e8f0;display:flex;align-items:center;gap:5px;';
@@ -1420,9 +1435,82 @@
         tabsBar.style.cssText = 'display:flex;border-bottom:1px solid #e2e8f0;background:#f1f5f9;padding:0 6px;gap:2px;overflow-x:auto;';
 
         const body = document.createElement('div');
-        body.style.cssText = 'padding:10px;overflow-y:auto;display:flex;flex-wrap:wrap;gap:6px;align-content:flex-start;max-height:54vh;';
+        body.style.cssText = 'flex:1;min-height:0;padding:10px;overflow-y:auto;display:flex;flex-wrap:wrap;gap:6px;align-content:flex-start;';
 
         panel.append(hdr, tabsBar, body);
+
+        // Alças de redimensionamento do dock (bordas direita, esquerda, inferior e cantos)
+        const resizeHandles = [
+            { dir: 'e', css: 'position:absolute;top:6px;right:0;bottom:10px;width:6px;cursor:ew-resize;z-index:5;' },
+            { dir: 'w', css: 'position:absolute;top:6px;left:0;bottom:10px;width:6px;cursor:ew-resize;z-index:5;' },
+            { dir: 's', css: 'position:absolute;left:10px;right:10px;bottom:0;height:6px;cursor:ns-resize;z-index:5;' },
+            { dir: 'se', css: 'position:absolute;right:0;bottom:0;width:13px;height:13px;cursor:nwse-resize;z-index:6;background:linear-gradient(135deg,transparent 55%,#94a3b8 55%,#94a3b8 70%,transparent 70%,transparent 82%,#94a3b8 82%);border-bottom-right-radius:12px;opacity:.65;' },
+            { dir: 'sw', css: 'position:absolute;left:0;bottom:0;width:12px;height:12px;cursor:nesw-resize;z-index:6;' },
+        ];
+        for (const rh of resizeHandles) {
+            const h = document.createElement('div');
+            h.style.cssText = rh.css;
+            h.title = 'Arraste para redimensionar o painel';
+            h.addEventListener('pointerdown', e => {
+                if (e.button !== 0) return;
+                e.preventDefault();
+                e.stopPropagation();
+                const startX = e.clientX;
+                const startY = e.clientY;
+                const pRect = panel.getBoundingClientRect();
+                const rRect = root.getBoundingClientRect();
+                const startW = pRect.width;
+                const startH = pRect.height;
+                const startLeft = rRect.left;
+                const hasLeft = root.style.left && root.style.left !== 'auto';
+                h.setPointerCapture(e.pointerId);
+
+                const onMove = ev => {
+                    const dx = ev.clientX - startX;
+                    const dy = ev.clientY - startY;
+                    const maxW = Math.round(window.innerWidth * 0.94);
+                    const maxH = Math.round(window.innerHeight * 0.86);
+                    if (rh.dir.includes('e')) {
+                        const nw = Math.max(310, Math.min(maxW, Math.round(startW + dx)));
+                        panel.style.width = nw + 'px';
+                    }
+                    if (rh.dir.includes('w')) {
+                        const nw = Math.max(310, Math.min(maxW, Math.round(startW - dx)));
+                        const deltaW = nw - startW;
+                        panel.style.width = nw + 'px';
+                        if (hasLeft) {
+                            root.style.left = Math.max(8, Math.round(startLeft - deltaW)) + 'px';
+                        }
+                    }
+                    if (rh.dir.includes('s')) {
+                        const nh = Math.max(190, Math.min(maxH, Math.round(startH + dy)));
+                        panel.style.height = nh + 'px';
+                    }
+                };
+                const onUp = ev => {
+                    h.removeEventListener('pointermove', onMove);
+                    h.removeEventListener('pointerup', onUp);
+                    h.removeEventListener('pointercancel', onUp);
+                    try { h.releasePointerCapture(ev.pointerId); } catch (_) {}
+                    const rFinal = panel.getBoundingClientRect();
+                    try {
+                        localStorage.setItem(SIZE_KEY, JSON.stringify({
+                            width: Math.round(rFinal.width),
+                            height: Math.round(rFinal.height),
+                        }));
+                        if (hasLeft && rh.dir.includes('w')) {
+                            const rr = root.getBoundingClientRect();
+                            localStorage.setItem(POS_KEY, JSON.stringify({ top: rr.top, left: rr.left }));
+                        }
+                    } catch (_) {}
+                };
+                h.addEventListener('pointermove', onMove);
+                h.addEventListener('pointerup', onUp);
+                h.addEventListener('pointercancel', onUp);
+            });
+            panel.appendChild(h);
+        }
+
         root.append(fab, panel);
         document.body.appendChild(root);
 
@@ -1577,6 +1665,67 @@
             return res;
         }
 
+        function abrirModalMoverOuCopiar(nomeBotao, nomeGrupoDestino) {
+            return new Promise(resolve => {
+                const ID_MC = 'pjeactions-mover-copiar-modal';
+                const prev = document.getElementById(ID_MC);
+                if (prev) prev.remove();
+
+                const ov = document.createElement('div');
+                ov.id = ID_MC;
+                ov.style.cssText = 'position:fixed;inset:0;z-index:2147483647;background:rgba(15,23,42,.55);' +
+                    'display:flex;align-items:center;justify-content:center;font-family:system-ui,-apple-system,sans-serif;padding:16px;';
+
+                const box = document.createElement('div');
+                box.style.cssText = 'width:380px;max-width:92vw;background:#fff;border-radius:12px;' +
+                    'box-shadow:0 20px 50px rgba(0,0,0,.4);overflow:hidden;display:flex;flex-direction:column;';
+
+                const h = document.createElement('div');
+                h.style.cssText = 'padding:10px 14px;background:#0f172a;color:#fff;font:700 13px system-ui;';
+                h.textContent = `📦 Soltar "${nomeBotao}" em "${nomeGrupoDestino}"`;
+
+                const p = document.createElement('div');
+                p.style.cssText = 'padding:14px 16px;font:12.5px/1.45 system-ui;color:#334155;';
+                p.textContent = `Deseja mover o botão para o grupo "${nomeGrupoDestino}" ou criar uma cópia nele?`;
+
+                const acoes = document.createElement('div');
+                acoes.style.cssText = 'padding:10px 14px;background:#f8fafc;border-top:1px solid #e2e8f0;display:flex;justify-content:flex-end;gap:7px;flex-wrap:wrap;';
+
+                const btnCanc = document.createElement('button');
+                btnCanc.type = 'button';
+                btnCanc.textContent = 'Cancelar';
+                btnCanc.style.cssText = 'padding:7px 12px;border:1px solid #cbd5e1;border-radius:7px;background:#fff;color:#334155;font:600 12px system-ui;cursor:pointer;';
+
+                const btnCopiar = document.createElement('button');
+                btnCopiar.type = 'button';
+                btnCopiar.textContent = '📋 Criar cópia';
+                btnCopiar.style.cssText = 'padding:7px 12px;border:none;border-radius:7px;background:#0284c7;color:#fff;font:700 12px system-ui;cursor:pointer;';
+
+                const btnMover = document.createElement('button');
+                btnMover.type = 'button';
+                btnMover.textContent = '➡️ Mover';
+                btnMover.style.cssText = 'padding:7px 14px;border:none;border-radius:7px;background:#15803d;color:#fff;font:700 12px system-ui;cursor:pointer;';
+
+                function fechar(res) {
+                    document.removeEventListener('keydown', onKey);
+                    ov.remove();
+                    resolve(res);
+                }
+                function onKey(e) { if (e.key === 'Escape') fechar(null); }
+                document.addEventListener('keydown', onKey);
+                btnCanc.onclick = () => fechar(null);
+                btnMover.onclick = () => fechar('mover');
+                btnCopiar.onclick = () => fechar('copiar');
+                ov.addEventListener('click', e => { if (e.target === ov) fechar(null); });
+
+                acoes.append(btnCanc, btnCopiar, btnMover);
+                box.append(h, p, acoes);
+                ov.appendChild(box);
+                document.body.appendChild(ov);
+                setTimeout(() => btnMover.focus(), 20);
+            });
+        }
+
         function render() {
             const grupos = fullCfg.grupos || [];
             if (!grupos.some(g => g.id === grupoAtivoId) && grupos.length) {
@@ -1584,18 +1733,19 @@
             }
 
             tabsBar.innerHTML = '';
-            for (const g of grupos) {
+            grupos.forEach((g, gIdx) => {
                 const count = (g.itens || []).filter(i => _visivelNaFase(i, faseAtual, mostrarTodos)).length;
                 const b = document.createElement('button');
                 b.type = 'button';
+                b.dataset.pjeTabGrpIdx = String(gIdx);
                 b.textContent = `${g.nome} (${count})`;
                 const active = !filtroTexto && g.id === grupoAtivoId;
                 b.style.cssText = `padding:7px 8px;border:none;white-space:nowrap;background:${active ? '#fff' : 'transparent'};` +
                     `border-bottom:2px solid ${active ? '#1d4ed8' : 'transparent'};font-size:11px;` +
-                    `font-weight:${active ? '700' : '500'};color:${active ? '#1d4ed8' : '#475569'};cursor:pointer;`;
+                    `font-weight:${active ? '700' : '500'};color:${active ? '#1d4ed8' : '#475569'};cursor:pointer;transition:background .1s,outline .1s;`;
                 b.onclick = () => { grupoAtivoId = g.id; filtroTexto = ''; inpBusca.value = ''; render(); };
                 tabsBar.appendChild(b);
-            }
+            });
 
             body.innerHTML = '';
             const lista = obterListaFiltrada();
@@ -1610,16 +1760,185 @@
             for (const { grpIdx, itemIdx, item } of lista) {
                 const btn = document.createElement('button');
                 btn.type = 'button';
+                btn.dataset.pjeBtnGrpIdx = String(grpIdx);
+                btn.dataset.pjeBtnItemIdx = String(itemIdx);
                 const cor = item.cor || '#1e293b';
                 const temVinculo = item.vinculo && _norm(item.vinculo) !== 'nenhum';
-                btn.textContent = item.nm_botao + (temVinculo ? ' 🔗' : '');
-                btn.title = _tooltip(item);
-                btn.style.cssText = `background:${cor};color:${_corTexto(cor)};border:none;border-radius:6px;` +
+                const labelTxt = item.nm_botao + (temVinculo ? ' 🔗' : '');
+                btn.title = _tooltip(item) + '\n(Segure e arraste para mover/reordenar · Botão direito para editar)';
+                btn.style.cssText = `position:relative;overflow:hidden;user-select:none;background:${cor};color:${_corTexto(cor)};border:none;border-radius:6px;` +
                     `padding:6px 10px;font:600 11.5px/1.2 system-ui,sans-serif;cursor:pointer;` +
-                    `box-shadow:0 1px 3px rgba(0,0,0,.18);transition:filter .12s;`;
+                    `box-shadow:0 1px 3px rgba(0,0,0,.18);transition:filter .12s,box-shadow .1s;`;
+
+                const spLabel = document.createElement('span');
+                spLabel.textContent = labelTxt;
+                const ovMover = document.createElement('span');
+                ovMover.textContent = 'Mover';
+                ovMover.style.cssText = 'display:none;position:absolute;inset:0;background:rgba(15,23,42,.48);color:#fff;' +
+                    'font:700 11px/1 system-ui;align-items:center;justify-content:center;letter-spacing:.3px;' +
+                    'pointer-events:none;text-shadow:0 1px 2px rgba(0,0,0,.65);';
+                btn.append(spLabel, ovMover);
+
                 btn.onmouseenter = () => { btn.style.filter = 'brightness(1.1)'; };
                 btn.onmouseleave = () => { btn.style.filter = ''; };
-                btn.onclick = () => dispararAcao(item);
+
+                // Clique rápido executa; segurar/arrastar com botão esquerdo move ou copia
+                let dragAtivo = false;
+                let arrastou = false;
+                let holdTimer = null;
+                let ghost = null;
+                let lastTabEl = null;
+                let lastBtnEl = null;
+                let dropPosDepois = false;
+
+                function limparHighlights() {
+                    if (lastTabEl) {
+                        lastTabEl.style.outline = '';
+                        const idxT = Number(lastTabEl.dataset.pjeTabGrpIdx);
+                        const gT = grupos[idxT];
+                        const isAct = !filtroTexto && gT && gT.id === grupoAtivoId;
+                        lastTabEl.style.background = isAct ? '#fff' : 'transparent';
+                        lastTabEl = null;
+                    }
+                    if (lastBtnEl) {
+                        lastBtnEl.style.boxShadow = '0 1px 3px rgba(0,0,0,.18)';
+                        lastBtnEl = null;
+                    }
+                }
+
+                btn.addEventListener('pointerdown', e => {
+                    if (e.button !== 0) return;
+                    const startX = e.clientX;
+                    const startY = e.clientY;
+                    dragAtivo = false;
+                    arrastou = false;
+
+                    const ativarModoMover = (evX, evY) => {
+                        if (dragAtivo) return;
+                        dragAtivo = true;
+                        ovMover.style.display = 'flex';
+                        btn.style.cursor = 'grabbing';
+                        ghost = document.createElement('div');
+                        ghost.style.cssText = `position:fixed;left:${evX + 10}px;top:${evY + 10}px;z-index:2147483647;pointer-events:none;` +
+                            `background:${cor};color:${_corTexto(cor)};border-radius:6px;padding:6px 10px;` +
+                            `font:600 11.5px/1.2 system-ui;box-shadow:0 10px 24px rgba(15,23,42,.35);opacity:.92;overflow:hidden;`;
+                        const gLbl = document.createElement('span');
+                        gLbl.textContent = labelTxt;
+                        const gOv = document.createElement('span');
+                        gOv.textContent = 'Mover';
+                        gOv.style.cssText = 'position:absolute;inset:0;display:flex;align-items:center;justify-content:center;' +
+                            'background:rgba(15,23,42,.48);color:#fff;font:700 11px/1 system-ui;text-shadow:0 1px 2px rgba(0,0,0,.65);';
+                        ghost.append(gLbl, gOv);
+                        document.body.appendChild(ghost);
+                    };
+
+                    holdTimer = setTimeout(() => ativarModoMover(startX, startY), 220);
+
+                    const onMove = ev => {
+                        const dist = Math.hypot(ev.clientX - startX, ev.clientY - startY);
+                        if (!dragAtivo && dist > 6) {
+                            clearTimeout(holdTimer);
+                            ativarModoMover(ev.clientX, ev.clientY);
+                        }
+                        if (!dragAtivo) return;
+                        if (dist > 6) arrastou = true;
+                        if (ghost) {
+                            ghost.style.left = (ev.clientX + 12) + 'px';
+                            ghost.style.top = (ev.clientY + 12) + 'px';
+                        }
+
+                        limparHighlights();
+                        const sob = document.elementsFromPoint(ev.clientX, ev.clientY);
+                        const tabAlvo = sob.find(el => el && el.dataset && el.dataset.pjeTabGrpIdx !== undefined);
+                        if (tabAlvo && Number(tabAlvo.dataset.pjeTabGrpIdx) !== grpIdx) {
+                            lastTabEl = tabAlvo;
+                            tabAlvo.style.outline = '2px solid #2563eb';
+                            tabAlvo.style.background = '#dbeafe';
+                            return;
+                        }
+                        const btnAlvo = sob.find(el =>
+                            el && el !== btn && el.dataset && el.dataset.pjeBtnItemIdx !== undefined &&
+                            Number(el.dataset.pjeBtnGrpIdx) === grpIdx
+                        );
+                        if (btnAlvo) {
+                            lastBtnEl = btnAlvo;
+                            const rAlvo = btnAlvo.getBoundingClientRect();
+                            dropPosDepois = ev.clientX > (rAlvo.left + rAlvo.width / 2);
+                            btnAlvo.style.boxShadow = dropPosDepois
+                                ? 'inset -3px 0 0 #2563eb, 0 1px 3px rgba(0,0,0,.18)'
+                                : 'inset 3px 0 0 #2563eb, 0 1px 3px rgba(0,0,0,.18)';
+                        }
+                    };
+
+                    const onUp = async ev => {
+                        clearTimeout(holdTimer);
+                        window.removeEventListener('pointermove', onMove);
+                        window.removeEventListener('pointerup', onUp);
+                        window.removeEventListener('pointercancel', onUp);
+                        ovMover.style.display = 'none';
+                        btn.style.cursor = 'pointer';
+                        if (ghost) { ghost.remove(); ghost = null; }
+
+                        const tabDrop = lastTabEl;
+                        const btnDrop = lastBtnEl;
+                        const depoisDrop = dropPosDepois;
+                        limparHighlights();
+
+                        if (!dragAtivo) {
+                            return; // deixa o click normal executar a ação
+                        }
+
+                        if (tabDrop) {
+                            const destGrpIdx = Number(tabDrop.dataset.pjeTabGrpIdx);
+                            const destGrp = grupos[destGrpIdx];
+                            if (destGrp && destGrpIdx !== grpIdx) {
+                                const escolha = await abrirModalMoverOuCopiar(item.nm_botao, destGrp.nome);
+                                if (escolha === 'mover') {
+                                    const [removido] = grupos[grpIdx].itens.splice(itemIdx, 1);
+                                    destGrp.itens.push(removido);
+                                    fullCfg = window.PjeActionsConfig.save(fullCfg);
+                                    mostrarToast(`➡️ "${item.nm_botao}" movido para "${destGrp.nome}".`, '#15803d', 3000);
+                                    render();
+                                } else if (escolha === 'copiar') {
+                                    const copia = JSON.parse(JSON.stringify(item));
+                                    destGrp.itens.push(copia);
+                                    fullCfg = window.PjeActionsConfig.save(fullCfg);
+                                    mostrarToast(`📋 Cópia de "${item.nm_botao}" criada em "${destGrp.nome}".`, '#0284c7', 3000);
+                                    render();
+                                }
+                            }
+                            return;
+                        }
+
+                        if (btnDrop && arrastou) {
+                            const alvoIdx = Number(btnDrop.dataset.pjeBtnItemIdx);
+                            const arrItens = grupos[grpIdx].itens;
+                            if (alvoIdx !== itemIdx && alvoIdx >= 0 && alvoIdx < arrItens.length) {
+                                const [movido] = arrItens.splice(itemIdx, 1);
+                                let posDestino = alvoIdx;
+                                if (itemIdx < alvoIdx) posDestino--;
+                                if (depoisDrop) posDestino++;
+                                posDestino = Math.max(0, Math.min(arrItens.length, posDestino));
+                                arrItens.splice(posDestino, 0, movido);
+                                fullCfg = window.PjeActionsConfig.save(fullCfg);
+                                render();
+                            }
+                        }
+                    };
+
+                    window.addEventListener('pointermove', onMove);
+                    window.addEventListener('pointerup', onUp);
+                    window.addEventListener('pointercancel', onUp);
+                });
+
+                btn.onclick = () => {
+                    if (dragAtivo || arrastou) {
+                        dragAtivo = false;
+                        arrastou = false;
+                        return;
+                    }
+                    dispararAcao(item);
+                };
                 btn.oncontextmenu = e => {
                     e.preventDefault();
                     abrirModalBotaoIndividual(

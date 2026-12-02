@@ -1,6 +1,6 @@
 'use strict';
 // Script/pjeactions/robo_pje.js — Robô PJe: regras automáticas "Ao abrir processo"
-// Etapas: 1) Ao abrir processo -> 2) Leitura/Condição (GIGS, Tarefa, Última Petição [Grupos Prontos + Padrão Análise], Rotina) -> 3+) N ações
+// Etapas: 1) Ao abrir processo -> 2) Leitura/Condição (GIGS, Tarefa, Última Petição [Regras Prontas + Padrão Análise + Partes/Timeline], Rotina) -> 3+) Ações PJeActions / Módulos
 
 (function () {
     const STORAGE_KEY = 'pjeactions_robo_regras_v1';
@@ -9,7 +9,7 @@
     const OPCOES_ETAPA2 = [
         { value: 'ler_gigs', label: '📋 Ler os GIGS ativos', placeholder: 'Filtro opcional (ex.: xs; prazo; homolog) — vazio sempre passa' },
         { value: 'ler_tarefa', label: '📌 Ler tarefa do Processo', placeholder: 'Filtro opcional (ex.: Análise; Sobrestamento) — vazio sempre passa' },
-        { value: 'ler_ultima_peticao', label: '📄 Ler última petição', placeholder: 'Filtro simples opcional — ou use Grupos Prontos / Padrão Análise abaixo' },
+        { value: 'ler_ultima_peticao', label: '📄 Ler última petição', placeholder: 'Filtro simples opcional — ou use Regras Prontas / Padrão Análise abaixo' },
         { value: 'executar_rotina', label: '⚙️ Executar Rotina', placeholder: 'Parâmetro opcional para a rotina' },
     ];
 
@@ -75,6 +75,26 @@
         } catch (e) {
             console.warn('[RoboPJe] Erro ao salvar regras:', e);
         }
+    }
+
+    function importarGrupoPeticaoComoRegras(grupoId) {
+        const petApi = window.PjeRoboPeticao;
+        if (!petApi) return 0;
+        const prontas = petApi.obterRegrasDoGrupo(grupoId);
+        const atuais = carregarRegras();
+        let adicionadas = 0;
+        for (const rg of prontas) {
+            const conv = petApi.converterRegraProntaParaRobo(rg);
+            if (!conv) continue;
+            const idx = atuais.findIndex(x => x.id === conv.id);
+            if (idx >= 0) atuais[idx] = conv;
+            else {
+                atuais.push(conv);
+                adicionadas++;
+            }
+        }
+        salvarRegras(atuais);
+        return adicionadas || prontas.length;
     }
 
     // ── Registro extensível de rotinas futuras ───────────────────────────────
@@ -149,6 +169,41 @@
         };
     }
 
+    async function lerPartesProcesso(idProc) {
+        const res = await window.PjeActionsApi.pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/partes`);
+        const data = (res && res.data && typeof res.data === 'object') ? res.data : {};
+        const autores = Array.isArray(data.ATIVO) ? data.ATIVO : [];
+        const reus = Array.isArray(data.PASSIVO) ? data.PASSIVO : [];
+        const terceiros = Array.isArray(data.TERCEIROS) ? data.TERCEIROS
+            : (Array.isArray(data.OUTROS) ? data.OUTROS : []);
+
+        const advogados = [];
+        for (const p of [...autores, ...reus]) {
+            for (const rep of (p && Array.isArray(p.representantes) ? p.representantes : [])) {
+                if (rep && rep.nome) advogados.push(String(rep.nome).trim());
+            }
+        }
+        const reuTemAdvogado = reus.some(r =>
+            r && Array.isArray(r.representantes) && r.representantes.some(rep => rep && String(rep.nome || '').trim())
+        );
+        const textoTerceiros = terceiros
+            .map(t => `${(t && t.nome) || ''} ${(t && t.tipo) || ''} ${(t && t.papel) || ''}`.trim())
+            .join(' | ');
+        const textoTodasPartes = [...autores, ...reus, ...terceiros]
+            .map(p => `${(p && p.nome) || ''} ${(p && p.tipo) || ''}`.trim())
+            .join(' | ');
+
+        return {
+            autores,
+            reus,
+            terceiros,
+            advogados,
+            reuTemAdvogado,
+            textoTerceiros,
+            textoTodasPartes,
+        };
+    }
+
     function _ehDocumentoInternoJuizo(doc) {
         const tipo = _norm(doc.tipo || doc.tipoDocumento || '');
         const titulo = _norm(doc.titulo || doc.descricao || '');
@@ -160,16 +215,9 @@
         if (!doc || typeof doc !== 'object') return false;
         if (doc.ehPerito === true || doc.perito === true) return true;
         const campos = [
-            doc.papelUsuario,
-            doc.tipoUsuario,
-            doc.perfilUsuario,
-            doc.nomeUsuario,
-            doc.criador,
-            doc.signatario,
-            doc.tipo,
-            doc.tipoDocumento,
-            doc.titulo,
-            doc.descricao,
+            doc.papelUsuario, doc.tipoUsuario, doc.perfilUsuario,
+            doc.nomeUsuario, doc.criador, doc.signatario,
+            doc.tipo, doc.tipoDocumento, doc.titulo, doc.descricao,
         ];
         return campos.some(v => _norm(v).includes('perito'));
     }
@@ -207,7 +255,6 @@
             }
         }
 
-        // HTML ou texto plano
         const rawText = new TextDecoder('utf-8').decode(buf);
         const div = document.createElement('div');
         div.innerHTML = rawText;
@@ -222,10 +269,12 @@
             if (item.id || item.idDocumento) docs.push(item);
         }
 
-        // Timeline do PJe vem do mais recente para o mais antigo; seleciona a primeira peça que não é ato interno do juízo
         const pet = docs.find(d => !_ehDocumentoInternoJuizo(d)) || docs[0] || null;
         if (!pet) {
-            return { encontrada: false, texto: '', textoConteudo: '', tipo: '', titulo: '', descricao: '', ehPerito: false, resumo: 'Nenhuma petição encontrada na timeline' };
+            return {
+                encontrada: false, texto: '', textoConteudo: '', tipo: '', titulo: '', descricao: '',
+                ehPerito: false, timelineDocs: docs, resumo: 'Nenhuma petição encontrada na timeline',
+            };
         }
 
         const idDoc = pet.id || pet.idDocumento;
@@ -248,12 +297,104 @@
             ehPerito,
             textoConteudo,
             texto: textoCompleto,
+            assinante: (window.PjeRoboTexto && window.PjeRoboTexto.extrairNomeAssinante(textoConteudo)) || '',
+            timelineDocs: docs,
             preview: textoConteudo.slice(0, 160),
             resumo: `${tipo}${titulo ? ' — ' + titulo : ''} (Id ${idUnico})`,
         };
     }
 
-    // ── Catálogo de ações disponíveis (Etapa 3+) ─────────────────────────────
+    async function _enriquecerContextoPeticao(idProc, leitura, meta) {
+        const ctx = { ...leitura };
+        if (!meta) return ctx;
+
+        const promessas = [];
+        if (meta.tarefa) {
+            promessas.push(
+                lerTarefaProcesso(idProc)
+                    .then(t => { ctx.tarefa = t.nomeTarefa || ''; if (!ctx.fase) ctx.fase = t.fase || ''; })
+                    .catch(() => {})
+            );
+        }
+        if (meta.fase && !meta.tarefa) {
+            promessas.push(
+                window.PjeActionsApi.getFaseProcesso(idProc)
+                    .then(f => { ctx.fase = f || ''; })
+                    .catch(() => {})
+            );
+        }
+        if (meta.partes) {
+            promessas.push(
+                lerPartesProcesso(idProc)
+                    .then(p => { ctx.partes = p; })
+                    .catch(() => {})
+            );
+        }
+        await Promise.all(promessas);
+
+        if (meta.timeline) {
+            const docs = Array.isArray(ctx.timelineDocs) ? ctx.timelineDocs : [];
+            const _tipoAto = (d) => {
+                const t = _norm(d && (d.tipo || d.tipoDocumento || d.titulo || ''));
+                if (t.startsWith('sentenca')) return 'sentenca';
+                if (t.startsWith('decisao')) return 'decisao';
+                if (t.startsWith('despacho')) return 'despacho';
+                return '';
+            };
+            const ultAtoDoc = docs.find(d => Boolean(_tipoAto(d)));
+            if (ultAtoDoc) {
+                ctx.ultimoAtoJudicial = {
+                    id: ultAtoDoc.id || ultAtoDoc.idDocumento,
+                    tipo: _tipoAto(ultAtoDoc),
+                    titulo: ultAtoDoc.titulo || ultAtoDoc.descricao || '',
+                };
+            }
+
+            const pedidos = meta.atosJudiciais || {};
+            ctx.textosAtosJudiciais = {};
+            const cacheTextoDoc = new Map();
+            const lerDoc = async (doc) => {
+                const idD = doc && (doc.id || doc.idDocumento);
+                if (!idD) return '';
+                if (cacheTextoDoc.has(idD)) return cacheTextoDoc.get(idD);
+                const txt = await _extrairTextoConteudoDoc(idProc, idD).catch(() => '');
+                cacheTextoDoc.set(idD, txt);
+                return txt;
+            };
+
+            for (const [tipoPedido, qtd] of Object.entries(pedidos)) {
+                const filtrados = docs.filter(d => {
+                    const ta = _tipoAto(d);
+                    if (!ta) return false;
+                    return tipoPedido === 'qualquer' ? true : ta === tipoPedido;
+                }).slice(0, qtd);
+                const textos = [];
+                for (const d of filtrados) {
+                    textos.push(await lerDoc(d));
+                }
+                ctx.textosAtosJudiciais[tipoPedido] = textos;
+            }
+        }
+        return ctx;
+    }
+
+    function _combinarMetasGrupo(grupoId) {
+        const res = { fase: false, tarefa: false, partes: false, timeline: false, atosJudiciais: {} };
+        if (!window.PjeRoboPeticao || !window.PjeRoboTexto) return res;
+        for (const rg of window.PjeRoboPeticao.obterRegrasDoGrupo(grupoId)) {
+            const m = window.PjeRoboTexto.analisePrecisaMeta(rg.analise);
+            res.fase = res.fase || m.fase;
+            res.tarefa = res.tarefa || m.tarefa;
+            res.partes = res.partes || m.partes;
+            res.timeline = res.timeline || m.timeline;
+            for (const [k, q] of Object.entries(m.atosJudiciais || {})) {
+                res.atosJudiciais[k] = Math.max(res.atosJudiciais[k] || 0, q);
+            }
+        }
+        return res;
+    }
+
+    // ── Catálogo de ações disponíveis (Etapa 3+) — 100% PJeActions + Módulos ─
     function listarAcoesDisponiveis() {
         const gruposOut = [];
         try {
@@ -273,13 +414,6 @@
             console.warn('[RoboPJe] Erro ao ler PjeActionsConfig:', e);
         }
 
-        if (window.PjeRoboPeticao && typeof window.PjeRoboPeticao.listarAcoesProntasPeticao === 'function') {
-            const itensPet = window.PjeRoboPeticao.listarAcoesProntasPeticao();
-            if (itensPet.length) {
-                gruposOut.push({ grupo: '📄 Ações Prontas — Módulo Petição', itens: itensPet });
-            }
-        }
-
         gruposOut.push({
             grupo: '🧩 Módulos Integrados',
             itens: [
@@ -293,54 +427,14 @@
                 { origem: 'modulo', id: 'mod_argos_nova', nome: 'Argos: Nova', label: '⚖️ Argos: Nova' },
                 { origem: 'modulo', id: 'mod_argos_poupa', nome: 'Argos: Poupa', label: '⚖️ Argos: Poupa' },
                 { origem: 'modulo', id: 'mod_debito', nome: 'Registrar Débito', label: '💰 Registrar Débito' },
-                { origem: 'modulo', id: 'mod_triagem_executar_fluxo', nome: 'Triagem: Executar fluxo automático', label: '⚡ Triagem: Executar fluxo automático' },
-                { origem: 'modulo', id: 'mod_triagem_comentar', nome: 'Triagem: Salvar comentário GIGS', label: '📝 Triagem: Salvar comentário GIGS' },
-                { origem: 'modulo', id: 'mod_triagem_copiar', nome: 'Triagem: Copiar relatório', label: '📋 Triagem: Copiar relatório' },
             ],
         });
 
         return gruposOut;
     }
 
-    async function executarAcaoPasso(acao, idProc) {
+    async function executarAcaoPasso(acao) {
         if (!acao) return { ok: false, erro: 'Ação inválida' };
-        const procId = idProc || (window.PjeActionsApi && typeof window.PjeActionsApi.getIdProcesso === 'function'
-            ? window.PjeActionsApi.getIdProcesso()
-            : null);
-
-        if (acao.origem === 'gigs') {
-            if (!window.PjeActionsApi || typeof window.PjeActionsApi.executarAcao !== 'function') {
-                throw new Error('PjeActionsApi.executarAcao indisponível');
-            }
-            return window.PjeActionsApi.executarAcao('gigs', {
-                tipo: 'prazo',
-                tipo_atividade: 'Prazo',
-                prazo: acao.prazo !== undefined ? String(acao.prazo) : '',
-                responsavel: acao.responsavel || '',
-                observacao: acao.observacao || '',
-                salvar: 'sim',
-            }, procId);
-        }
-
-        if (acao.origem === 'despacho') {
-            if (!window.PjeActionsApi || typeof window.PjeActionsApi.executarAcao !== 'function') {
-                throw new Error('PjeActionsApi.executarAcao indisponível');
-            }
-            const cmds = [];
-            if (acao.prazo) cmds.push(`prazo:${acao.prazo}`);
-            if (acao.movimento) cmds.push(`movimento:${acao.movimento}`);
-            if (acao.intimar === false) cmds.push('intimar:não');
-            if (acao.primeiroDest) cmds.push('destinatario:ativo');
-            return window.PjeActionsApi.executarAcao('despacho', {
-                nm_botao: acao.nome || acao.descricao || 'Despacho',
-                tipo: acao.conclusao || 'Despacho',
-                modelo: acao.modelo || '',
-                descricao: acao.descricao || 'Despacho',
-                sigilo: acao.sigilo ? 'sim' : 'não',
-                comandosEspeciais: cmds.join('; '),
-            }, procId);
-        }
-
         if (acao.origem === 'modulo') {
             if (window.PjeActionsModulos && typeof window.PjeActionsModulos.garantirBasePjeTools === 'function') {
                 window.PjeActionsModulos.garantirBasePjeTools();
@@ -361,23 +455,6 @@
                 case 'mod_argos_nova': window.executarArgos?.(); return { ok: true };
                 case 'mod_argos_poupa': window.executarArgosPoupa?.(); return { ok: true };
                 case 'mod_debito': window.PjeRegistrarDebito?.executar?.(); return { ok: true };
-                case 'mod_triagem_executar_fluxo':
-                    if (window.PjeTriagem && typeof window.PjeTriagem.executarFluxoAutomatico === 'function') {
-                        await window.PjeTriagem.executarFluxoAutomatico();
-                        return { ok: true };
-                    }
-                    throw new Error('PjeTriagem não disponível');
-                case 'mod_triagem_comentar':
-                    if (window.PjeTriagem && typeof window.PjeTriagem.salvarComentarioGigs === 'function') {
-                        await window.PjeTriagem.salvarComentarioGigs();
-                        return { ok: true };
-                    }
-                    throw new Error('PjeTriagem não disponível');
-                case 'mod_triagem_copiar':
-                    if (window.PjeTriagem && typeof window.PjeTriagem.copiarRelatorio === 'function') {
-                        return { ok: window.PjeTriagem.copiarRelatorio() };
-                    }
-                    throw new Error('PjeTriagem não disponível');
                 default: throw new Error(`Módulo desconhecido: ${acao.id}`);
             }
         }
@@ -387,7 +464,6 @@
         throw new Error('PjeActionsApi.executarPorNome indisponível');
     }
 
-    // ── Descrição resumida para a lista de regras no dock ────────────────────
     function descreverRegra(reg) {
         if (!reg) return '';
         const et2 = reg.etapa2 || {};
@@ -403,7 +479,7 @@
                 detalhe = ` [🔍 ${window.PjeRoboTexto.descreverAnalise(et2.analise)}]`;
             }
         }
-        const acsTxt = (reg.acoes && reg.acoes.length) ? ` → ${reg.acoes.length} ação(ões)` : '';
+        const acsTxt = (reg.acoes && reg.acoes.length) ? ` → ${reg.acoes.map(a => a.nome).join(' + ')}` : '';
         return `Ao abrir → ${base}${detalhe}${acsTxt}`;
     }
 
@@ -433,15 +509,8 @@
                 casou = false;
             } else if (etapa2.modoPeticao === 'grupo' && window.PjeRoboPeticao) {
                 const grpId = etapa2.grupoPeticao || 'todos';
-                const [tarefaInfo, faseApi] = await Promise.all([
-                    lerTarefaProcesso(idProc).catch(() => ({ nomeTarefa: '', fase: '' })),
-                    window.PjeActionsApi.getFaseProcesso(idProc).catch(() => ''),
-                ]);
-                const ctxPet = {
-                    ...leitura,
-                    fase: faseApi || tarefaInfo.fase || '',
-                    tarefa: tarefaInfo.nomeTarefa || '',
-                };
+                const meta = _combinarMetasGrupo(grpId);
+                const ctxPet = await _enriquecerContextoPeticao(idProc, leitura, meta);
                 const resGrp = window.PjeRoboPeticao.avaliarGrupoPeticao(grpId, ctxPet);
                 casou = resGrp.casou;
                 if (resGrp.casou && resGrp.regra) {
@@ -450,18 +519,8 @@
                 }
             } else if (etapa2.modoPeticao === 'analise' && window.PjeRoboTexto) {
                 const analise = etapa2.analise || { combinador: 'E', condicoes: [] };
-                const precisa = window.PjeRoboTexto.analisePrecisaMeta(analise);
-                let fase = '';
-                let tarefa = '';
-                if (precisa.tarefa) {
-                    const tInfo = await lerTarefaProcesso(idProc).catch(() => ({ nomeTarefa: '', fase: '' }));
-                    tarefa = tInfo.nomeTarefa || '';
-                    fase = tInfo.fase || '';
-                }
-                if (precisa.fase && !fase) {
-                    fase = await window.PjeActionsApi.getFaseProcesso(idProc).catch(() => '');
-                }
-                const ctxPet = { ...leitura, fase, tarefa };
+                const meta = window.PjeRoboTexto.analisePrecisaMeta(analise);
+                const ctxPet = await _enriquecerContextoPeticao(idProc, leitura, meta);
                 casou = window.PjeRoboTexto.avaliarAnalise(ctxPet, analise);
                 if (etapa2.filtro && casou) {
                     casou = _casarFiltro(leitura.texto, etapa2.filtro);
@@ -493,7 +552,7 @@
         const resultadosAcoes = [];
         for (const acao of acoes) {
             try {
-                const r = await executarAcaoPasso(acao, idProc);
+                const r = await executarAcaoPasso(acao);
                 resultadosAcoes.push({ acao: acao.nome, ok: true, resultado: r });
             } catch (err) {
                 console.error('[RoboPJe] Erro na ação', acao.nome, err);
@@ -555,16 +614,16 @@
                     tipo: 'ler_gigs',
                     filtro: '',
                     rotinaId: 'resumo_processo',
-                    modoPeticao: 'grupo',
-                    grupoPeticao: 'todos',
+                    modoPeticao: 'analise',
+                    grupoPeticao: 'apagar',
                     analise: { combinador: 'E', condicoes: [{ campo: 'texto', op: 'contem', valor: '' }] },
                 },
                 acoes: [],
             };
 
         if (!r.etapa2) r.etapa2 = { tipo: 'ler_gigs', filtro: '', rotinaId: 'resumo_processo' };
-        if (!r.etapa2.modoPeticao) r.etapa2.modoPeticao = r.etapa2.filtro ? 'simples' : 'grupo';
-        if (!r.etapa2.grupoPeticao) r.etapa2.grupoPeticao = 'todos';
+        if (!r.etapa2.modoPeticao) r.etapa2.modoPeticao = r.etapa2.filtro ? 'simples' : 'analise';
+        if (!r.etapa2.grupoPeticao) r.etapa2.grupoPeticao = 'apagar';
         if (!r.etapa2.analise || !Array.isArray(r.etapa2.analise.condicoes)) {
             r.etapa2.analise = { combinador: 'E', condicoes: [{ campo: 'texto', op: 'contem', valor: '' }] };
         }
@@ -579,7 +638,7 @@
             'display:flex;align-items:center;justify-content:center;padding:16px;font-family:system-ui,-apple-system,sans-serif;';
 
         const dlg = document.createElement('div');
-        dlg.style.cssText = 'width:620px;max-width:96vw;max-height:92vh;background:#fff;border-radius:12px;' +
+        dlg.style.cssText = 'width:660px;max-width:96vw;max-height:92vh;background:#fff;border-radius:12px;' +
             'box-shadow:0 24px 60px rgba(0,0,0,.42);display:flex;flex-direction:column;overflow:hidden;color:#0f172a;';
 
         const hdr = document.createElement('div');
@@ -602,7 +661,7 @@
         const inpNome = document.createElement('input');
         inpNome.id = 'robo-inp-nome';
         inpNome.type = 'text';
-        inpNome.placeholder = 'Nome da regra (ex.: Petições — Grupo Apagar)';
+        inpNome.placeholder = 'Nome da regra (ex.: Análise: CENSEC sem CCS → Pet CENSEC + Pet Def CENSEC)';
         inpNome.value = r.nome || '';
         inpNome.style.cssText = 'flex:1;padding:7px 9px;border:1px solid #cbd5e1;border-radius:7px;font-size:12.5px;';
         const lblAtiva = document.createElement('label');
@@ -654,7 +713,7 @@
         inpFiltro.value = (r.etapa2 && r.etapa2.filtro) || '';
         inpFiltro.style.cssText = 'padding:7px 9px;border:1px solid #cbd5e1;border-radius:7px;font-size:12px;background:#fff;';
 
-        // ── Painel dedicado de "Ler última petição" (Grupos Prontos + Padrão Análise) ──
+        // ── Painel dedicado de "Ler última petição" ──
         const petBox = document.createElement('div');
         petBox.id = 'robo-peticao-box';
         petBox.style.cssText = 'display:none;flex-direction:column;gap:8px;padding:9px 10px;border-radius:8px;background:#fff;border:1px solid #cbd5e1;';
@@ -662,22 +721,24 @@
         const rowModoPet = document.createElement('div');
         rowModoPet.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap;';
         const modosPet = [
-            { id: 'grupo', label: '📦 Grupos prontos (Petição)' },
-            { id: 'analise', label: '🔍 Padrão Análise ("O texto contém")' },
+            { id: 'analise', label: '🔍 Regras Prontas & Padrão Análise' },
+            { id: 'grupo', label: '📦 Grupo em cascata (1 regra)' },
             { id: 'simples', label: '✏️ Filtro simples' },
         ];
-        let modoPetState = r.etapa2.modoPeticao || 'grupo';
+        let modoPetState = r.etapa2.modoPeticao || 'analise';
         const modoBtns = new Map();
 
-        // Painel: Grupo pronto
+        // Painel: Grupo em cascata + botão importar como regras individuais
         const grpPanel = document.createElement('div');
         grpPanel.style.cssText = 'display:flex;flex-direction:column;gap:6px;';
+        const rowGrpSel = document.createElement('div');
+        rowGrpSel.style.cssText = 'display:flex;gap:6px;align-items:center;';
         const selGrupoPet = document.createElement('select');
         selGrupoPet.id = 'robo-sel-grupo-pet';
-        selGrupoPet.style.cssText = 'padding:7px 9px;border:1px solid #cbd5e1;border-radius:7px;font-size:12px;background:#fff;';
+        selGrupoPet.style.cssText = 'flex:1;padding:7px 9px;border:1px solid #cbd5e1;border-radius:7px;font-size:12px;background:#fff;';
         const optTodos = document.createElement('option');
         optTodos.value = 'todos';
-        optTodos.textContent = `📦 Todos os grupos do Módulo Petição (${petApi ? petApi.REGRAS_PRONTAS.length : 0} regras em cascata)`;
+        optTodos.textContent = `📦 Todos os grupos (${petApi ? petApi.REGRAS_PRONTAS.length : 0} regras específicas)`;
         if (r.etapa2.grupoPeticao === 'todos') optTodos.selected = true;
         selGrupoPet.appendChild(optTodos);
         if (petApi && Array.isArray(petApi.GRUPOS)) {
@@ -690,19 +751,26 @@
                 selGrupoPet.appendChild(o);
             }
         }
+        const btnImportarGrupo = document.createElement('button');
+        btnImportarGrupo.type = 'button';
+        btnImportarGrupo.textContent = '📥 Importar individuais';
+        btnImportarGrupo.title = 'Cria todas as regras específicas deste grupo individualmente no Robô PJe (já quebradas em botões do PJeActions e editáveis)';
+        btnImportarGrupo.style.cssText = 'padding:6px 10px;border:none;border-radius:6px;background:#0f766e;color:#fff;font:700 11px system-ui;cursor:pointer;white-space:nowrap;';
+        rowGrpSel.append(selGrupoPet, btnImportarGrupo);
+
         const grpInfo = document.createElement('div');
-        grpInfo.style.cssText = 'font:11px system-ui;color:#475569;background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;padding:7px 9px;max-height:110px;overflow-y:auto;';
+        grpInfo.style.cssText = 'font:11px system-ui;color:#475569;background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;padding:7px 9px;max-height:125px;overflow-y:auto;';
         function syncGrupoInfo() {
             if (!petApi) return;
             const lista = petApi.obterRegrasDoGrupo(selGrupoPet.value);
-            grpInfo.innerHTML = `<div style="font-weight:700;color:#0f172a;margin-bottom:4px;">Regras avaliadas em ordem (executa ações da 1ª que casar):</div>` +
-                lista.map((rg, i) => `<div style="margin:2px 0;">${i + 1}. <b>${rg.nome}</b></div>`).join('');
+            grpInfo.innerHTML = `<div style="font-weight:700;color:#0f172a;margin-bottom:4px;">Regras avaliadas em ordem (cada uma dispara botões reais do PJeActions):</div>` +
+                lista.map((rg, i) => `<div style="margin:2px 0;">${i + 1}. <b>${rg.nome}</b> <span style="color:#0f766e;">[${(rg.acoes || []).map(a => a.nome).join(' + ')}]</span></div>`).join('');
         }
         selGrupoPet.addEventListener('change', syncGrupoInfo);
         syncGrupoInfo();
-        grpPanel.append(selGrupoPet, grpInfo);
+        grpPanel.append(rowGrpSel, grpInfo);
 
-        // Painel: Padrão Análise ("O texto contém" + E / OU / Não contém / Próximo de)
+        // Painel: Padrão Análise + Regras Prontas individuais + Filtros Partes/Timeline
         const analisePanel = document.createElement('div');
         analisePanel.style.cssText = 'display:flex;flex-direction:column;gap:8px;';
 
@@ -713,7 +781,7 @@
                 : [{ campo: 'texto', op: 'contem', valor: '' }],
         };
 
-        // Carregar template de regra pronta (Módulo Petição)
+        // Seletor de regra específica pronta (organizada por grupo)
         const rowPreset = document.createElement('div');
         rowPreset.style.cssText = 'display:flex;gap:6px;align-items:center;';
         const selPreset = document.createElement('select');
@@ -721,7 +789,7 @@
         selPreset.style.cssText = 'flex:1;padding:6px 8px;border:1px solid #93c5fd;border-radius:6px;font-size:11.5px;background:#eff6ff;color:#1e3a8a;';
         const optVazio = document.createElement('option');
         optVazio.value = '';
-        optVazio.textContent = '✨ Carregar regra pronta do Módulo Petição (opcional)...';
+        optVazio.textContent = '✨ Escolher regra pronta do Módulo Petição (carrega condições + botões PJeActions)...';
         selPreset.appendChild(optVazio);
         if (petApi) {
             for (const g of petApi.GRUPOS) {
@@ -739,6 +807,7 @@
         const btnAplicarPreset = document.createElement('button');
         btnAplicarPreset.type = 'button';
         btnAplicarPreset.textContent = 'Aplicar';
+        btnAplicarPreset.title = 'Preenche nome, filtros editáveis e os botões reais do PJeActions desta regra';
         btnAplicarPreset.style.cssText = 'padding:6px 10px;border:none;border-radius:6px;background:#1d4ed8;color:#fff;font:700 11px system-ui;cursor:pointer;';
         rowPreset.append(selPreset, btnAplicarPreset);
 
@@ -766,7 +835,8 @@
         const btnAddCond = document.createElement('button');
         btnAddCond.id = 'robo-btn-add-cond';
         btnAddCond.type = 'button';
-        btnAddCond.textContent = '➕ Adicionar condição';
+        btnAddCond.textContent = '➕ Adicionar filtro / condição';
+        btnAddCond.title = 'Adiciona uma condição de Texto ("O texto contém"), Partes ou Timeline';
         btnAddCond.style.cssText = 'padding:5px 9px;border:none;border-radius:6px;background:#0f766e;color:#fff;font:700 11px system-ui;cursor:pointer;';
         rowComb.append(selComb, btnAddCond);
 
@@ -783,11 +853,19 @@
 
         function renderCondicoes() {
             listaCondsEl.innerHTML = '';
-            const campos = (txtApi && txtApi.CAMPOS_ALVO) || [{ value: 'texto', label: '📄 Texto da petição' }];
-            const ops = (txtApi && txtApi.OPERADORES_TEXTO) || [{ value: 'contem', label: 'O texto contém', precisaSegundo: false, placeholder: 'Termo' }];
+            const campos = (txtApi && txtApi.CAMPOS_ALVO) || [{ value: 'texto', grupo: 'Petição', label: '📄 Texto da petição', tipoUi: 'texto', tooltip: '' }];
+            const opsTexto = (txtApi && txtApi.OPERADORES_TEXTO) || [{ value: 'contem', label: 'O texto contém', precisaSegundo: false, placeholder: 'Termo' }];
+            const opsNum = (txtApi && txtApi.OPERADORES_NUM) || [{ value: 'eq', label: 'igual a (=)' }];
+
+            const gruposCampos = [];
+            for (const c of campos) {
+                const gn = c.grupo || 'Outros';
+                let g = gruposCampos.find(x => x.nome === gn);
+                if (!g) { g = { nome: gn, itens: [] }; gruposCampos.push(g); }
+                g.itens.push(c);
+            }
 
             analiseState.condicoes.forEach((cond, idx) => {
-                // Se for subgrupo aninhado vindo de preset (ex: Contestação em Conhecimento), exibe resumo editável/removível
                 if (Array.isArray(cond.condicoes)) {
                     const rowSub = document.createElement('div');
                     rowSub.style.cssText = 'display:flex;align-items:center;gap:6px;padding:6px 8px;background:#f8fafc;border:1px dashed #94a3b8;border-radius:6px;';
@@ -811,24 +889,27 @@
                 r1.style.cssText = 'display:flex;gap:5px;align-items:center;flex-wrap:wrap;';
 
                 const selCampo = document.createElement('select');
-                selCampo.style.cssText = 'padding:5px 6px;border:1px solid #cbd5e1;border-radius:5px;font-size:11.5px;background:#fff;';
-                for (const c of campos) {
-                    const o = document.createElement('option');
-                    o.value = c.value;
-                    o.textContent = c.label;
-                    if ((cond.campo || 'texto') === c.value) o.selected = true;
-                    selCampo.appendChild(o);
+                selCampo.style.cssText = 'padding:5px 6px;border:1px solid #cbd5e1;border-radius:5px;font-size:11.5px;background:#fff;max-width:240px;';
+                for (const g of gruposCampos) {
+                    const og = document.createElement('optgroup');
+                    og.label = g.nome;
+                    for (const c of g.itens) {
+                        const o = document.createElement('option');
+                        o.value = c.value;
+                        o.textContent = c.label;
+                        o.title = c.tooltip || '';
+                        if ((cond.campo || 'texto') === c.value) o.selected = true;
+                        og.appendChild(o);
+                    }
+                    selCampo.appendChild(og);
                 }
 
+                const tipBadge = document.createElement('span');
+                tipBadge.textContent = 'ℹ️';
+                tipBadge.style.cssText = 'font-size:12px;cursor:help;user-select:none;';
+
                 const selOp = document.createElement('select');
-                selOp.style.cssText = 'flex:1;min-width:155px;padding:5px 6px;border:1px solid #cbd5e1;border-radius:5px;font-size:11.5px;background:#fff;';
-                for (const op of ops) {
-                    const o = document.createElement('option');
-                    o.value = op.value;
-                    o.textContent = op.label;
-                    if ((cond.op || 'contem') === op.value) o.selected = true;
-                    selOp.appendChild(o);
-                }
+                selOp.style.cssText = 'flex:1;min-width:140px;padding:5px 6px;border:1px solid #cbd5e1;border-radius:5px;font-size:11.5px;background:#fff;';
 
                 const btnDelC = document.createElement('button');
                 btnDelC.type = 'button';
@@ -841,10 +922,48 @@
                     renderCondicoes();
                 };
 
-                r1.append(selCampo, selOp, btnDelC);
+                r1.append(selCampo, tipBadge, selOp, btnDelC);
 
+                // Linha 2: parâmetros editáveis (adaptados ao tipo de filtro!)
                 const r2 = document.createElement('div');
                 r2.style.cssText = 'display:flex;gap:5px;align-items:center;flex-wrap:wrap;';
+
+                const selAtoTipo = document.createElement('select');
+                selAtoTipo.title = 'Tipo de ato judicial na timeline a ser lido';
+                selAtoTipo.style.cssText = 'padding:5px 6px;border:1px solid #cbd5e1;border-radius:5px;font-size:11.5px;background:#fff;display:none;';
+                [
+                    { v: 'despacho', l: 'Despacho' },
+                    { v: 'sentenca', l: 'Sentença' },
+                    { v: 'decisao', l: 'Decisão' },
+                    { v: 'qualquer', l: 'Qualquer ato' },
+                ].forEach(it => {
+                    const o = document.createElement('option');
+                    o.value = it.v;
+                    o.textContent = it.l;
+                    if ((cond.atoTipo || 'despacho') === it.v) o.selected = true;
+                    selAtoTipo.appendChild(o);
+                });
+
+                const inpAtoQtd = document.createElement('input');
+                inpAtoQtd.type = 'number';
+                inpAtoQtd.min = '1';
+                inpAtoQtd.max = '5';
+                inpAtoQtd.title = 'Quantos últimos atos judiciais verificar (1 a 5)';
+                inpAtoQtd.value = cond.atoQtd || 1;
+                inpAtoQtd.style.cssText = 'width:54px;padding:5px 6px;border:1px solid #cbd5e1;border-radius:5px;font-size:11.5px;background:#fff;display:none;';
+
+                const selBool = document.createElement('select');
+                selBool.style.cssText = 'flex:1;padding:5px 7px;border:1px solid #cbd5e1;border-radius:5px;font-size:12px;background:#fff;display:none;';
+                [
+                    { v: 'sim', l: 'Sim (verdadeiro)' },
+                    { v: 'nao', l: 'Não (falso)' },
+                ].forEach(it => {
+                    const o = document.createElement('option');
+                    o.value = it.v;
+                    o.textContent = it.l;
+                    if (_norm(cond.valor || 'sim') === it.v) o.selected = true;
+                    selBool.appendChild(o);
+                });
 
                 const inpVal1 = document.createElement('input');
                 inpVal1.type = 'text';
@@ -865,25 +984,90 @@
                 inpDist.value = cond.distancia || 120;
                 inpDist.style.cssText = 'width:70px;padding:5px 6px;border:1px solid #cbd5e1;border-radius:5px;font-size:12px;background:#fff;display:none;';
 
-                function syncRowOp() {
-                    const opMeta = ops.find(x => x.value === selOp.value) || ops[0];
-                    inpVal1.placeholder = selCampo.value === 'eh_perito' ? 'sim ou nao' : (opMeta.placeholder || 'Termo');
-                    const show2 = Boolean(opMeta.precisaSegundo) && selCampo.value !== 'eh_perito';
+                const tipText = document.createElement('div');
+                tipText.style.cssText = 'font:10.5px system-ui;color:#64748b;line-height:1.3;';
+
+                function popularOps(tipoUi) {
+                    selOp.innerHTML = '';
+                    if (tipoUi === 'numero') {
+                        for (const op of opsNum) {
+                            const o = document.createElement('option');
+                            o.value = op.value;
+                            o.textContent = op.label;
+                            if (cond.op === op.value) o.selected = true;
+                            selOp.appendChild(o);
+                        }
+                        if (!opsNum.some(x => x.value === cond.op)) cond.op = 'eq';
+                        selOp.value = cond.op;
+                    } else {
+                        for (const op of opsTexto) {
+                            const o = document.createElement('option');
+                            o.value = op.value;
+                            o.textContent = op.label;
+                            o.title = op.tooltip || '';
+                            if ((cond.op || 'contem') === op.value) o.selected = true;
+                            selOp.appendChild(o);
+                        }
+                        if (!opsTexto.some(x => x.value === cond.op)) cond.op = 'contem';
+                        selOp.value = cond.op;
+                    }
+                }
+
+                function syncRow(trocouCampo) {
+                    const meta = campos.find(x => x.value === selCampo.value) || campos[0];
+                    if (trocouCampo) {
+                        cond.campo = meta.value;
+                        cond.op = meta.defaultOp || 'contem';
+                        if (meta.defaultValor !== undefined) cond.valor = meta.defaultValor;
+                        if (meta.defaultAtoTipo) cond.atoTipo = meta.defaultAtoTipo;
+                        if (meta.defaultAtoQtd) cond.atoQtd = meta.defaultAtoQtd;
+                        inpVal1.value = cond.valor || '';
+                        selBool.value = _norm(cond.valor || 'sim') === 'nao' ? 'nao' : 'sim';
+                        selAtoTipo.value = cond.atoTipo || 'despacho';
+                        inpAtoQtd.value = cond.atoQtd || 1;
+                    }
+
+                    popularOps(meta.tipoUi);
+                    tipBadge.title = meta.tooltip || '';
+                    selCampo.title = meta.tooltip || '';
+                    tipText.textContent = meta.tooltip || '';
+
+                    const ehBool = meta.tipoUi === 'booleano';
+                    const ehNum = meta.tipoUi === 'numero';
+                    const ehAto = meta.tipoUi === 'ato_timeline';
+
+                    selOp.style.display = ehBool ? 'none' : '';
+                    selBool.style.display = ehBool ? '' : 'none';
+                    inpVal1.style.display = ehBool ? 'none' : '';
+                    inpVal1.type = ehNum ? 'number' : 'text';
+                    selAtoTipo.style.display = ehAto ? '' : 'none';
+                    inpAtoQtd.style.display = ehAto ? '' : 'none';
+
+                    const opMeta = opsTexto.find(x => x.value === selOp.value) || opsTexto[0];
+                    selOp.title = (opMeta && opMeta.tooltip) || '';
+                    if (!ehBool && !ehNum) {
+                        inpVal1.placeholder = opMeta.placeholder || 'Termo';
+                    } else if (ehNum) {
+                        inpVal1.placeholder = 'Quantidade (ex.: 1)';
+                    }
+                    const show2 = !ehBool && !ehNum && Boolean(opMeta && opMeta.precisaSegundo);
                     inpVal2.style.display = show2 ? '' : 'none';
                     inpDist.style.display = show2 ? '' : 'none';
-                    selOp.disabled = selCampo.value === 'eh_perito';
                     atualizarPreviewAnalise();
                 }
 
-                selCampo.onchange = () => { cond.campo = selCampo.value; syncRowOp(); };
-                selOp.onchange = () => { cond.op = selOp.value; syncRowOp(); };
+                selCampo.onchange = () => syncRow(true);
+                selOp.onchange = () => { cond.op = selOp.value; syncRow(false); };
+                selBool.onchange = () => { cond.valor = selBool.value; atualizarPreviewAnalise(); };
+                selAtoTipo.onchange = () => { cond.atoTipo = selAtoTipo.value; atualizarPreviewAnalise(); };
+                inpAtoQtd.oninput = () => { cond.atoQtd = Math.max(1, Math.min(5, Number(inpAtoQtd.value) || 1)); atualizarPreviewAnalise(); };
                 inpVal1.oninput = () => { cond.valor = inpVal1.value; atualizarPreviewAnalise(); };
                 inpVal2.oninput = () => { cond.valor2 = inpVal2.value; atualizarPreviewAnalise(); };
                 inpDist.oninput = () => { cond.distancia = Number(inpDist.value) || 120; atualizarPreviewAnalise(); };
 
-                syncRowOp();
-                r2.append(inpVal1, inpVal2, inpDist);
-                card.append(r1, r2);
+                syncRow(false);
+                r2.append(selAtoTipo, inpAtoQtd, selBool, inpVal1, inpVal2, inpDist);
+                card.append(r1, r2, tipText);
                 listaCondsEl.appendChild(card);
             });
             atualizarPreviewAnalise();
@@ -904,6 +1088,7 @@
             b.onclick = () => {
                 modoPetState = mp.id;
                 syncPeticaoSubUI();
+                renderAcoesModal();
             };
             modoBtns.set(mp.id, b);
             rowModoPet.appendChild(b);
@@ -921,7 +1106,7 @@
             inpFiltro.style.display = (selEtapa2.value !== 'ler_ultima_peticao' || modoPetState === 'simples') ? '' : 'none';
         }
 
-        petBox.append(rowModoPet, grpPanel, analisePanel);
+        petBox.append(rowModoPet, analisePanel, grpPanel);
 
         function syncEtapa2UI() {
             const op = OPCOES_ETAPA2.find(x => x.value === selEtapa2.value) || OPCOES_ETAPA2[0];
@@ -929,24 +1114,21 @@
             selRotina.style.display = selEtapa2.value === 'executar_rotina' ? '' : 'none';
             const ehPet = selEtapa2.value === 'ler_ultima_peticao';
             petBox.style.display = ehPet ? 'flex' : 'none';
-            if (ehPet) {
-                syncPeticaoSubUI();
-            } else {
-                inpFiltro.style.display = '';
-            }
+            if (ehPet) syncPeticaoSubUI();
+            else inpFiltro.style.display = '';
         }
         selEtapa2.addEventListener('change', syncEtapa2UI);
         renderCondicoes();
         syncEtapa2UI();
         box2.append(tit2, selEtapa2, selRotina, petBox, inpFiltro);
 
-        // Etapa 3+ (Ações sem limite)
+        // Etapa 3+ (Ações PJeActions / Módulos — sem limite)
         const box3 = document.createElement('div');
         box3.style.cssText = 'padding:10px 12px;border-radius:8px;background:#f8fafc;border:1px solid #cbd5e1;display:flex;flex-direction:column;gap:8px;';
         const hdr3 = document.createElement('div');
         hdr3.style.cssText = 'display:flex;align-items:center;justify-content:space-between;';
         const tit3 = document.createElement('div');
-        tit3.textContent = '3. Ações a executar (sem limite)';
+        tit3.textContent = '3. Ações PJeActions / Módulos a executar (sem limite)';
         tit3.style.cssText = 'font:700 11px system-ui;color:#334155;text-transform:uppercase;letter-spacing:.3px;';
         const btnAddAcao = document.createElement('button');
         btnAddAcao.id = 'robo-btn-add-acao';
@@ -965,8 +1147,8 @@
             if (!acoesState.length) {
                 const vz = document.createElement('div');
                 vz.textContent = (selEtapa2.value === 'ler_ultima_peticao' && modoPetState === 'grupo')
-                    ? 'O Grupo Pronto já executa automaticamente as ações de cada regra casada. Você pode adicionar ações extras aqui se desejar.'
-                    : 'Nenhuma ação adicionada (a regra fará apenas a leitura da etapa 2). Clique em "➕ Adicionar ação" para encadear ações.';
+                    ? 'O Grupo em cascata já dispara os botões PJeActions de cada regra casada. Você pode adicionar ações extras aqui se desejar.'
+                    : 'Nenhuma ação adicionada. Escolha uma regra pronta acima ou clique em "➕ Adicionar ação" para encadear botões do PJeActions.';
                 vz.style.cssText = 'font:11.5px system-ui;color:#64748b;padding:4px 2px;';
                 listaAcoesEl.appendChild(vz);
                 return;
@@ -980,25 +1162,23 @@
 
                 const sel = document.createElement('select');
                 sel.style.cssText = 'flex:1;padding:6px 8px;border:1px solid #cbd5e1;border-radius:6px;font-size:12px;background:#fff;';
-                let achouNoCatalogo = false;
+                let achou = false;
                 for (const g of catalogo) {
                     const og = document.createElement('optgroup');
                     og.label = g.grupo;
                     for (const it of g.itens) {
                         const o = document.createElement('option');
-                        const payload = { ...it };
-                        delete payload.label;
-                        o.value = JSON.stringify(payload);
+                        o.value = JSON.stringify({ origem: it.origem, id: it.id, nome: it.nome });
                         o.textContent = it.label;
                         if (ac.id === it.id || (ac.origem === it.origem && ac.nome === it.nome)) {
                             o.selected = true;
-                            achouNoCatalogo = true;
+                            achou = true;
                         }
                         og.appendChild(o);
                     }
                     sel.appendChild(og);
                 }
-                if (!achouNoCatalogo && ac && ac.nome) {
+                if (!achou && ac && ac.nome) {
                     const oCust = document.createElement('option');
                     oCust.value = JSON.stringify(ac);
                     oCust.textContent = `⭐ ${ac.nome}`;
@@ -1024,7 +1204,7 @@
             });
         }
 
-        // Aplicar preset selecionado do Módulo Petição (preenche nome, condições e ações!)
+        // Aplicar regra específica pronta (carrega condições editáveis + botões reais PJeActions!)
         btnAplicarPreset.onclick = () => {
             if (!petApi || !selPreset.value) return;
             const rg = petApi.obterRegraPorId(selPreset.value);
@@ -1039,9 +1219,17 @@
             renderAcoesModal();
         };
 
+        btnImportarGrupo.onclick = () => {
+            const grpId = selGrupoPet.value || 'todos';
+            const qtd = importarGrupoPeticaoComoRegras(grpId);
+            fechar();
+            _toast(`📥 ${qtd} regra(s) específica(s) importada(s) no Robô PJe com ações PJeActions!`, '#15803d', 4200);
+            if (typeof onSaved === 'function') onSaved();
+        };
+
         btnAddAcao.onclick = () => {
             const primeiro = catalogo[0] && catalogo[0].itens[0]
-                ? (() => { const p = { ...catalogo[0].itens[0] }; delete p.label; return p; })()
+                ? { origem: catalogo[0].itens[0].origem, id: catalogo[0].itens[0].id, nome: catalogo[0].itens[0].nome }
                 : { origem: 'modulo', id: 'mod_hcalc', nome: 'Homologação de Cálculos' };
             acoesState.push(primeiro);
             renderAcoesModal();
@@ -1092,7 +1280,11 @@
                 } else if (modoPetState === 'analise') {
                     etapa2Out.analise = {
                         combinador: analiseState.combinador || 'E',
-                        condicoes: analiseState.condicoes.filter(c => c && (Array.isArray(c.condicoes) || String(c.valor || '').trim() || c.campo === 'eh_perito')),
+                        condicoes: analiseState.condicoes.filter(c => c && (
+                            Array.isArray(c.condicoes) ||
+                            String(c.valor || '').trim() ||
+                            ['eh_perito', 'partes_reu_tem_adv', 'pet_assinante_eh_adv'].includes(c.campo)
+                        )),
                     };
                     if (txtApi) nomeDefault = `Análise: ${txtApi.descreverAnalise(etapa2Out.analise).slice(0, 55)}`;
                 }
@@ -1126,9 +1318,11 @@
         OPCOES_ETAPA2,
         carregarRegras,
         salvarRegras,
+        importarGrupoPeticaoComoRegras,
         registrarRotina,
         lerGigsAtivos,
         lerTarefaProcesso,
+        lerPartesProcesso,
         lerUltimaPeticao,
         descreverRegra,
         executarRegra,

@@ -2336,50 +2336,98 @@
             }
         }
 
-        const resultados = [];
+        // Agrupa a fila em ondas paralelas seguras:
+        // - `autogigs` (exceto lembrete DOM) roda em paralelo com qualquer outra ação API;
+        // - `anexar`, `comunicacao` e o par `{despacho, movimento}` (que altera tarefa jBPM)
+        //   podem rodar em paralelo entre si (1 por recurso em cada onda);
+        // - `variados`, `ferramentas` e `lembrete` formam barreira sequencial.
+        const ondas = [];
+        let ondaAtual = [];
+        let recursosNaOnda = new Set();
+        const _recursoDe = (passo) => {
+            const tp = _norm((passo.cfg && passo.cfg.acaoTipo) || passo.categoria);
+            if (tp === 'autogigs') {
+                return _norm(passo.cfg && passo.cfg.tipo) === 'lembrete' ? 'barreira' : 'gigs';
+            }
+            if (tp === 'anexar') return 'anexar';
+            if (tp === 'comunicacao') return 'comunicacao';
+            if (tp === 'despacho' || tp === 'movimento') return 'jbpm';
+            return 'barreira';
+        };
+        for (let i = 0; i < fila.length; i++) {
+            const passo = fila[i];
+            const rec = _recursoDe(passo);
+            if (rec === 'barreira') {
+                if (ondaAtual.length) {
+                    ondas.push(ondaAtual);
+                    ondaAtual = [];
+                    recursosNaOnda = new Set();
+                }
+                ondas.push([{ idx: i, passo }]);
+                continue;
+            }
+            // Movimento após comunicação/despacho na mesma onda pode alterar a tarefa antes da conclusão
+            const tpPasso = _norm((passo.cfg && passo.cfg.acaoTipo) || passo.categoria);
+            const conflitaJbpm = (rec === 'jbpm' && recursosNaOnda.has('jbpm'))
+                || (tpPasso === 'movimento' && recursosNaOnda.has('comunicacao'));
+            const conflitaRec = (rec !== 'gigs' && recursosNaOnda.has(rec)) || conflitaJbpm;
+            if (conflitaRec) {
+                ondas.push(ondaAtual);
+                ondaAtual = [];
+                recursosNaOnda = new Set();
+            }
+            ondaAtual.push({ idx: i, passo });
+            recursosNaOnda.add(rec);
+        }
+        if (ondaAtual.length) ondas.push(ondaAtual);
+
+        const resultados = new Array(fila.length);
         const escoposRefresh = new Set();
         let temFecharPagina = false;
         let jaAtualizouTudo = false;
         let urlConferenciaFinal = null;
         let tipoConferenciaFinal = null;
 
-        for (let i = 0; i < fila.length; i++) {
-            const passo = fila[i];
-            const tipoPasso = _norm((passo.cfg && passo.cfg.acaoTipo) || passo.categoria);
-            const t0 = performance.now();
-            if (onStep) onStep({ fase: 'inicio', idx: i + 1, total: fila.length, passo });
-            const res = await executarAcao(tipoPasso, passo.cfg, idProc);
-            const ms = Math.round(performance.now() - t0);
-            resultados.push({ passo, res, ms });
-            if (onStep) onStep({ fase: 'ok', idx: i + 1, total: fila.length, passo, res, ms });
+        for (const onda of ondas) {
+            await Promise.all(onda.map(async ({ idx, passo }) => {
+                const tipoPasso = _norm((passo.cfg && passo.cfg.acaoTipo) || passo.categoria);
+                const t0 = performance.now();
+                if (onStep) onStep({ fase: 'inicio', idx: idx + 1, total: fila.length, passo });
+                const res = await executarAcao(tipoPasso, passo.cfg, idProc);
+                const ms = Math.round(performance.now() - t0);
+                resultados[idx] = { passo, res, ms };
+                if (onStep) onStep({ fase: 'ok', idx: idx + 1, total: fila.length, passo, res, ms });
+            }));
 
-            if (res && res.urlConferencia) {
-                urlConferenciaFinal = res.urlConferencia;
-                tipoConferenciaFinal = tipoPasso;
-            } else if (tipoPasso === 'movimento' && tipoConferenciaFinal === 'despacho') {
-                // Movimento posterior tirou o processo da tarefa de minutar
-                urlConferenciaFinal = null;
-                tipoConferenciaFinal = null;
-            }
+            for (const { idx, passo } of onda) {
+                const tipoPasso = _norm((passo.cfg && passo.cfg.acaoTipo) || passo.categoria);
+                const res = resultados[idx] && resultados[idx].res;
+                if (res && res.urlConferencia) {
+                    urlConferenciaFinal = res.urlConferencia;
+                    tipoConferenciaFinal = tipoPasso;
+                } else if (tipoPasso === 'movimento' && tipoConferenciaFinal === 'despacho') {
+                    urlConferenciaFinal = null;
+                    tipoConferenciaFinal = null;
+                }
 
-            // Marca apenas as regiões do DOM afetadas por cada ação
-            if (tipoPasso === 'anexar' || tipoPasso === 'comunicacao') {
-                escoposRefresh.add('timeline');
-            } else if (tipoPasso === 'despacho') {
-                escoposRefresh.add('timeline');
-                escoposRefresh.add('tarefa');
-            } else if (tipoPasso === 'movimento') {
-                escoposRefresh.add('tarefa');
-            } else if (tipoPasso === 'autogigs') {
-                const tGigs = _norm(passo.cfg && passo.cfg.tipo);
-                if (tGigs === 'comentario') escoposRefresh.add('gigsComentarios');
-                else if (tGigs !== 'lembrete') escoposRefresh.add('gigsAtividades');
-            } else if (tipoPasso === 'variados' || tipoPasso === 'ferramentas') {
-                const nVar = _norm(passo.cfg && (passo.cfg.id || passo.cfg.nm_botao));
-                if (nVar.includes('fechar pagina')) temFecharPagina = true;
-                else if (nVar.includes('atualizar pagina')) jaAtualizouTudo = true;
-                else if (nVar.includes('aplicar sigilo')) escoposRefresh.add('timeline');
-                else if (nVar.includes('incluir bndt') || nVar.includes('excluir bndt')) escoposRefresh.add('cabecalho');
+                if (tipoPasso === 'anexar' || tipoPasso === 'comunicacao') {
+                    escoposRefresh.add('timeline');
+                } else if (tipoPasso === 'despacho') {
+                    escoposRefresh.add('timeline');
+                    escoposRefresh.add('tarefa');
+                } else if (tipoPasso === 'movimento') {
+                    escoposRefresh.add('tarefa');
+                } else if (tipoPasso === 'autogigs') {
+                    const tGigs = _norm(passo.cfg && passo.cfg.tipo);
+                    if (tGigs === 'comentario') escoposRefresh.add('gigsComentarios');
+                    else if (tGigs !== 'lembrete') escoposRefresh.add('gigsAtividades');
+                } else if (tipoPasso === 'variados' || tipoPasso === 'ferramentas') {
+                    const nVar = _norm(passo.cfg && (passo.cfg.id || passo.cfg.nm_botao));
+                    if (nVar.includes('fechar pagina')) temFecharPagina = true;
+                    else if (nVar.includes('atualizar pagina')) jaAtualizouTudo = true;
+                    else if (nVar.includes('aplicar sigilo')) escoposRefresh.add('timeline');
+                    else if (nVar.includes('incluir bndt') || nVar.includes('excluir bndt')) escoposRefresh.add('cabecalho');
+                }
             }
         }
 

@@ -307,7 +307,10 @@
             const pdfLib = window.pdfjsLib || (typeof unsafeWindow !== 'undefined' && unsafeWindow.pdfjsLib);
             if (!pdfLib || typeof pdfLib.getDocument !== 'function') return '';
             try {
-                const task = pdfLib.getDocument({ data: new Uint8Array(buf) });
+                if (pdfLib.GlobalWorkerOptions && !pdfLib.GlobalWorkerOptions.workerSrc) {
+                    pdfLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.16.105/pdf.worker.min.js';
+                }
+                const task = pdfLib.getDocument({ data: new Uint8Array(buf), disableWorker: true, verbosity: 0 });
                 const pdf = await task.promise;
                 const maxPages = Math.min(pdf.numPages || 1, 5);
                 const partes = [];

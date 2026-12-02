@@ -834,7 +834,17 @@
   }
   }
 
-  window.PjeProbeInit = pjeProbe;
+  var ENABLED_KEY = '__pjeProbeEnabled_v2__';
+
+  window.PjeProbeInit = function () {
+    try {
+      if (typeof GM_setValue === 'function') GM_setValue(ENABLED_KEY, true);
+    } catch (e) {}
+    if (document.getElementById('pje-probe-btn') || document.querySelector('[data-pje-probe-ui="1"]')) {
+      return;
+    }
+    pjeProbe();
+  };
 
   var hostedInActions = false;
   try {
@@ -845,14 +855,16 @@
   } catch (e) {}
 
   var hasActiveRecording = false;
+  var probeEnabled = false;
   try {
     if (typeof GM_getValue === 'function') {
       var raw = GM_getValue('__pjeProbeState_v2__', null);
       hasActiveRecording = !!(raw && JSON.parse(raw).recording);
+      probeEnabled = !!GM_getValue(ENABLED_KEY, false);
     }
   } catch (e) {}
 
-  if (!hostedInActions || hasActiveRecording) {
+  if (!hostedInActions || hasActiveRecording || probeEnabled) {
     pjeProbe();
   }
 })();

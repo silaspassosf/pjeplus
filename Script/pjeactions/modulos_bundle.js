@@ -4947,14 +4947,12 @@
                 },
                 {
                     secao: 'probe', id: 'mod_probe', label: '● PJe Probe', bg: '#313244',
-                    titulo: 'Iniciar/parar gravação de seletores, endpoints API e hovers',
+                    titulo: 'Disponibilizar o botão flutuante do PJe Probe (persistente entre páginas)',
                     fn: () => {
-                        if (typeof window.PjeProbeToggle !== 'function' && typeof window.PjeProbeInit === 'function') {
+                        const jaDisponivel = !!(document.getElementById('pje-probe-btn') || document.querySelector('[data-pje-probe-ui="1"]'));
+                        if (jaDisponivel) return;
+                        if (typeof window.PjeProbeInit === 'function') {
                             window.PjeProbeInit();
-                        }
-                        if (typeof window.PjeProbeToggle === 'function') {
-                            const gravando = window.PjeProbeToggle();
-                            mostrarToast(gravando ? '🔴 PJe Probe gravando (clique novamente para parar e copiar)' : '✅ Relatório PJe Probe copiado para a área de transferência', gravando ? '#be123c' : '#15803d', 3000);
                             if (grupoAtivoId === MODULOS_TAB_ID) render();
                         } else {
                             toast('Módulo Probe não carregado', '#dc3545');
@@ -5537,15 +5535,13 @@
             }
 
             // 4) PJe Probe
-            const stProbe = typeof window.PjeProbeStatus === 'function' ? window.PjeProbeStatus() : null;
+            const probeJaDisponivel = !!(document.getElementById('pje-probe-btn') || document.querySelector('[data-pje-probe-ui="1"]'));
             const secProbe = mkSecao('● PJe Probe v2.3');
             const probeAction = acoes.find(a => a.id === 'mod_probe');
             const bProbe = mkBtnMod({
                 ...probeAction,
-                label: (stProbe && stProbe.recording)
-                    ? `🔴 GRAVANDO (${stProbe.sel} sel / ${stProbe.ep} ep) — Parar e copiar`
-                    : '● Iniciar PROBE',
-                bg: (stProbe && stProbe.recording) ? '#be123c' : '#313244',
+                label: probeJaDisponivel ? '✓ PJe Probe disponível' : '● Disponibilizar PJe Probe',
+                bg: probeJaDisponivel ? '#475569' : '#313244',
             });
             secProbe.grid.appendChild(bProbe);
 
@@ -43834,7 +43830,17 @@ var diaDaSemana = new Date().getDay(); // 0 = Dom, 1 = Seg, 2 = Ter, 3 = Qua, 4 
   }
   }
 
-  window.PjeProbeInit = pjeProbe;
+  var ENABLED_KEY = '__pjeProbeEnabled_v2__';
+
+  window.PjeProbeInit = function () {
+    try {
+      if (typeof GM_setValue === 'function') GM_setValue(ENABLED_KEY, true);
+    } catch (e) {}
+    if (document.getElementById('pje-probe-btn') || document.querySelector('[data-pje-probe-ui="1"]')) {
+      return;
+    }
+    pjeProbe();
+  };
 
   var hostedInActions = false;
   try {
@@ -43845,14 +43851,16 @@ var diaDaSemana = new Date().getDay(); // 0 = Dom, 1 = Seg, 2 = Ter, 3 = Qua, 4 
   } catch (e) {}
 
   var hasActiveRecording = false;
+  var probeEnabled = false;
   try {
     if (typeof GM_getValue === 'function') {
       var raw = GM_getValue('__pjeProbeState_v2__', null);
       hasActiveRecording = !!(raw && JSON.parse(raw).recording);
+      probeEnabled = !!GM_getValue(ENABLED_KEY, false);
     }
   } catch (e) {}
 
-  if (!hostedInActions || hasActiveRecording) {
+  if (!hostedInActions || hasActiveRecording || probeEnabled) {
     pjeProbe();
   }
 })();

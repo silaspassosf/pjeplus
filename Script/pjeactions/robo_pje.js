@@ -661,7 +661,7 @@
         const inpNome = document.createElement('input');
         inpNome.id = 'robo-inp-nome';
         inpNome.type = 'text';
-        inpNome.placeholder = 'Nome da regra (ex.: Análise: CENSEC sem CCS → Pet CENSEC + Pet Def CENSEC)';
+        inpNome.placeholder = 'Nome da regra (ex.: Análise: CENSEC sem CCS → CENSEC + Def CENSEC)';
         inpNome.value = r.nome || '';
         inpNome.style.cssText = 'flex:1;padding:7px 9px;border:1px solid #cbd5e1;border-radius:7px;font-size:12.5px;';
         const lblAtiva = document.createElement('label');

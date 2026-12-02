@@ -483,7 +483,7 @@
 
     // ── Grupos (apenas organização visual das regras específicas) ────────────
     const GRUPOS = [
-        { id: 'apagar', nome: 'Apagar', icone: '🗑️', descricao: 'Petições dispensáveis → botão AutoGigs "Pet Apagar"' },
+        { id: 'apagar', nome: 'Apagar', icone: '🗑️', descricao: 'Petições dispensáveis → botão AutoGigs "Apagar"' },
         { id: 'pericias', nome: 'Perícias', icone: '🔬', descricao: 'Petições de perito → botões Despacho/AutoGigs do PJeActions' },
         { id: 'recurso', nome: 'Recurso', icone: '⚖️', descricao: 'Agravo de Instrumento e Agravo de Petição (inclui checagem de timeline)' },
         { id: 'diretos', nome: 'Diretos', icone: '⚡', descricao: 'Regras diretas por tipo/descrição + partes/timeline (COAF, SIMBA, Habilitação, Quesitos, Cálculos, etc.)' },
@@ -498,14 +498,14 @@
             grupo: 'apagar',
             nome: 'Apagar: Parecer do assistente',
             analise: { combinador: 'E', condicoes: [{ campo: 'descricao', op: 'contem', valor: 'parecer do assistente' }] },
-            acoes: [_btnGigs('Pet Apagar')],
+            acoes: [_btnGigs('Apagar')],
         },
         {
             id: 'pet_apagar_razoes_carta',
             grupo: 'apagar',
             nome: 'Apagar: Razões finais / Carta convite',
             analise: { combinador: 'E', condicoes: [{ campo: 'tipo', op: 'contem_qualquer', valor: 'razoes finais; carta convite' }] },
-            acoes: [_btnGigs('Pet Apagar')],
+            acoes: [_btnGigs('Apagar')],
         },
         {
             id: 'pet_apagar_manif_conhec',
@@ -519,7 +519,7 @@
                     { campo: 'descricao', op: 'contem_qualquer', valor: 'replica; razoes finais; preposicao; substabelecimento' },
                 ],
             },
-            acoes: [_btnGigs('Pet Apagar')],
+            acoes: [_btnGigs('Apagar')],
         },
         {
             id: 'pet_apagar_replica_conhec',
@@ -532,14 +532,14 @@
                     { campo: 'fase', op: 'contem', valor: 'conhecimento' },
                 ],
             },
-            acoes: [_btnGigs('Pet Apagar')],
+            acoes: [_btnGigs('Apagar')],
         },
         {
             id: 'pet_apagar_aguard_acordo',
             grupo: 'apagar',
             nome: 'Apagar: Tarefa Aguardando cumprimento de acordo',
             analise: { combinador: 'E', condicoes: [{ campo: 'tarefa', op: 'contem', valor: 'aguardando cumprimento de acordo' }] },
-            acoes: [_btnGigs('Pet Apagar')],
+            acoes: [_btnGigs('Apagar')],
         },
         {
             id: 'pet_apagar_manif_prep_subst',
@@ -552,21 +552,21 @@
                     { campo: 'descricao', op: 'contem_qualquer', valor: 'carta de preposicao; substabelecimento' },
                 ],
             },
-            acoes: [_btnGigs('Pet Apagar')],
+            acoes: [_btnGigs('Apagar')],
         },
         {
             id: 'pet_apagar_subst_reserva',
             grupo: 'apagar',
             nome: 'Apagar: Substabelecimento com reserva',
             analise: { combinador: 'E', condicoes: [{ campo: 'tipo', op: 'contem', valor: 'substabelecimento com reserva' }] },
-            acoes: [_btnGigs('Pet Apagar')],
+            acoes: [_btnGigs('Apagar')],
         },
         {
             id: 'pet_apagar_triagem_inicial',
             grupo: 'apagar',
             nome: 'Apagar: Fase Triagem inicial',
             analise: { combinador: 'E', condicoes: [{ campo: 'fase', op: 'contem', valor: 'triagem inicial' }] },
-            acoes: [_btnGigs('Pet Apagar')],
+            acoes: [_btnGigs('Apagar')],
         },
         {
             id: 'pet_apagar_contestacao_conhec',
@@ -585,7 +585,7 @@
                     },
                 ],
             },
-            acoes: [_btnGigs('Pet Apagar')],
+            acoes: [_btnGigs('Apagar')],
         },
 
         // ── GRUPO: PERÍCIAS ──
@@ -606,7 +606,7 @@
         {
             id: 'pet_pericia_escl',
             grupo: 'pericias',
-            nome: 'Perícias: Esclarecimentos (geral) → Despacho Pet Escl Perito',
+            nome: 'Perícias: Esclarecimentos (geral) → Despacho Escl Perito',
             analise: {
                 combinador: 'E',
                 condicoes: [
@@ -614,7 +614,7 @@
                     { campo: 'tipo', op: 'contem', valor: 'esclarecimentos' },
                 ],
             },
-            acoes: [_btnDesp('Pet Escl Perito')],
+            acoes: [_btnDesp('Escl Perito')],
         },
         {
             id: 'pet_pericia_laudo',
@@ -632,7 +632,7 @@
         {
             id: 'pet_pericia_data',
             grupo: 'pericias',
-            nome: 'Perícias: Indicação de data → GIGS Pet Aud -1 + Despacho Pet Data Pericia',
+            nome: 'Perícias: Indicação de data → GIGS Aud -1 + Despacho Data Pericia',
             analise: {
                 combinador: 'E',
                 condicoes: [
@@ -640,7 +640,7 @@
                     { campo: 'tipo', op: 'contem', valor: 'indicacao de data' },
                 ],
             },
-            acoes: [_btnGigs('Pet Aud -1'), _btnDesp('Pet Data Pericia')],
+            acoes: [_btnGigs('Aud -1'), _btnDesp('Data Pericia')],
         },
         {
             id: 'pet_pericia_geral',
@@ -657,7 +657,7 @@
         {
             id: 'pet_rec_ai_liq_exec',
             grupo: 'recurso',
-            nome: 'Recurso: Agravo de Instrumento (Liq./Exec.) → Pet AI Liq/Exec',
+            nome: 'Recurso: Agravo de Instrumento (Liq./Exec.) → AI Liq/Exec',
             analise: {
                 combinador: 'E',
                 condicoes: [
@@ -665,22 +665,22 @@
                     { campo: 'fase', op: 'contem_qualquer', valor: 'liquidacao; execucao' },
                 ],
             },
-            acoes: [_btnDesp('Pet AI Liq/Exec')],
+            acoes: [_btnDesp('AI Liq/Exec')],
         },
         {
             id: 'pet_rec_ai_conhec',
             grupo: 'recurso',
-            nome: 'Recurso: Agravo de Instrumento (Conhecimento) → Pet AI Conhec',
+            nome: 'Recurso: Agravo de Instrumento (Conhecimento) → AI Conhec',
             analise: {
                 combinador: 'E',
                 condicoes: [{ campo: 'tipo', op: 'contem', valor: 'agravo de instrumento' }],
             },
-            acoes: [_btnDesp('Pet AI Conhec')],
+            acoes: [_btnDesp('AI Conhec')],
         },
         {
             id: 'pet_rec_agp_idpj',
             grupo: 'recurso',
-            nome: 'Recurso: Agravo de Petição (Sentença IDPJ) → Pet AGP IDPJ',
+            nome: 'Recurso: Agravo de Petição (Sentença IDPJ) → AGP IDPJ',
             analise: {
                 combinador: 'E',
                 condicoes: [
@@ -690,12 +690,12 @@
                     { campo: 'tl_ultimo_ato_texto', op: 'contem_qualquer', valor: 'defiro; indefiro', atoTipo: 'sentenca', atoQtd: 1 },
                 ],
             },
-            acoes: [_btnDesp('Pet AGP IDPJ')],
+            acoes: [_btnDesp('AGP IDPJ')],
         },
         {
             id: 'pet_rec_agp_sentenca',
             grupo: 'recurso',
-            nome: 'Recurso: Agravo de Petição (Sentença geral) → Pet AGP',
+            nome: 'Recurso: Agravo de Petição (Sentença geral) → AGP',
             analise: {
                 combinador: 'E',
                 condicoes: [
@@ -703,12 +703,12 @@
                     { campo: 'tl_ultimo_ato_tipo', op: 'contem', valor: 'sentenca' },
                 ],
             },
-            acoes: [_btnDesp('Pet AGP')],
+            acoes: [_btnDesp('AGP')],
         },
         {
             id: 'pet_rec_agp_interloc',
             grupo: 'recurso',
-            nome: 'Recurso: Agravo de Petição (Decisão/Despacho interloc.) → Pet AGP Interloc',
+            nome: 'Recurso: Agravo de Petição (Decisão/Despacho interloc.) → AGP Interloc',
             analise: {
                 combinador: 'E',
                 condicoes: [
@@ -716,14 +716,14 @@
                     { campo: 'tl_ultimo_ato_tipo', op: 'nao_contem', valor: 'sentenca' },
                 ],
             },
-            acoes: [_btnDesp('Pet AGP Interloc')],
+            acoes: [_btnDesp('AGP Interloc')],
         },
 
         // ── GRUPO: DIRETOS ──
         {
             id: 'pet_dir_hab_div_excl',
             grupo: 'diretos',
-            nome: 'Diretos: Habilitação (adv. diverso + pede exclusão) → Pet Hab Div+Excl',
+            nome: 'Diretos: Habilitação (adv. diverso + pede exclusão) → Hab Div+Excl',
             analise: {
                 combinador: 'E',
                 condicoes: [
@@ -732,12 +732,12 @@
                     { campo: 'texto', op: 'contem_qualquer', valor: 'excluir; exclusao' },
                 ],
             },
-            acoes: [_btnGigs('Pet Hab Div+Excl')],
+            acoes: [_btnGigs('Hab Div+Excl')],
         },
         {
             id: 'pet_dir_hab_div',
             grupo: 'diretos',
-            nome: 'Diretos: Habilitação (adv. diverso) → Pet Hab Adv Div',
+            nome: 'Diretos: Habilitação (adv. diverso) → Hab Adv Div',
             analise: {
                 combinador: 'E',
                 condicoes: [
@@ -745,12 +745,12 @@
                     { campo: 'pet_assinante_eh_adv', op: 'contem', valor: 'nao' },
                 ],
             },
-            acoes: [_btnGigs('Pet Hab Adv Div')],
+            acoes: [_btnGigs('Hab Adv Div')],
         },
         {
             id: 'pet_dir_hab_excl',
             grupo: 'diretos',
-            nome: 'Diretos: Habilitação (pede exclusão) → Pet Hab Exclusao',
+            nome: 'Diretos: Habilitação (pede exclusão) → Hab Exclusao',
             analise: {
                 combinador: 'E',
                 condicoes: [
@@ -758,12 +758,12 @@
                     { campo: 'texto', op: 'contem_qualquer', valor: 'excluir; exclusao' },
                 ],
             },
-            acoes: [_btnGigs('Pet Hab Exclusao')],
+            acoes: [_btnGigs('Hab Exclusao')],
         },
         {
             id: 'pet_dir_hab_cejusc',
             grupo: 'diretos',
-            nome: 'Diretos: Habilitação (com Ata de Audiência na timeline) → Pet CEJUSC',
+            nome: 'Diretos: Habilitação (com Ata de Audiência na timeline) → Interesse CEJUSC',
             analise: {
                 combinador: 'E',
                 condicoes: [
@@ -771,14 +771,14 @@
                     { campo: 'tl_existe_doc', op: 'contem_todos', valor: 'ata; audiencia' },
                 ],
             },
-            acoes: [_btnDesp('Pet CEJUSC')],
+            acoes: [_btnDesp('Interesse CEJUSC')],
         },
         {
             id: 'pet_dir_ratificacao_acordo',
             grupo: 'diretos',
-            nome: 'Diretos: Ratificação do acordo → Pet Hom Acordo',
+            nome: 'Diretos: Ratificação do acordo → Hom Acordo',
             analise: { combinador: 'E', condicoes: [{ campo: 'descricao', op: 'contem', valor: 'ratificacao do acordo' }] },
-            acoes: [_btnDesp('Pet Hom Acordo')],
+            acoes: [_btnDesp('Hom Acordo')],
         },
         {
             id: 'pet_dir_quesitos_assist',
@@ -804,35 +804,35 @@
         {
             id: 'pet_dir_coaf',
             grupo: 'diretos',
-            nome: 'Diretos: COAF → Pet Nao COAF',
+            nome: 'Diretos: COAF → Nao COAF',
             analise: { combinador: 'E', condicoes: [{ campo: 'descricao', op: 'contem', valor: 'coaf' }] },
-            acoes: [_btnDesp('Pet Nao COAF')],
+            acoes: [_btnDesp('Nao COAF')],
         },
         {
             id: 'pet_dir_simba',
             grupo: 'diretos',
-            nome: 'Diretos: SIMBA → Pet Nao SIMBA',
+            nome: 'Diretos: SIMBA → Nao SIMBA',
             analise: { combinador: 'E', condicoes: [{ campo: 'descricao', op: 'contem', valor: 'simba' }] },
-            acoes: [_btnDesp('Pet Nao SIMBA')],
+            acoes: [_btnDesp('Nao SIMBA')],
         },
         {
             id: 'pet_dir_teimosinha',
             grupo: 'diretos',
-            nome: 'Diretos: Teimosinha / SISBAJUD → GIGS Pet Teimosinha + Despacho Teim',
+            nome: 'Diretos: Teimosinha / SISBAJUD → GIGS Teimosinha + Despacho Teim',
             analise: { combinador: 'E', condicoes: [{ campo: 'descricao', op: 'contem_qualquer', valor: 'teimosinha; sisbajud' }] },
-            acoes: [_btnGigs('Pet Teimosinha'), _btnDesp('Teim')],
+            acoes: [_btnGigs('Teimosinha'), _btnDesp('Teim')],
         },
         {
             id: 'pet_dir_recurso_adesivo',
             grupo: 'diretos',
-            nome: 'Diretos: Recurso Adesivo → Pet Rec Adesivo',
+            nome: 'Diretos: Recurso Adesivo → Rec Adesivo',
             analise: { combinador: 'E', condicoes: [{ campo: 'tipo', op: 'contem', valor: 'recurso adesivo' }] },
-            acoes: [_btnDesp('Pet Rec Adesivo')],
+            acoes: [_btnDesp('Rec Adesivo')],
         },
         {
             id: 'pet_dir_calc_contestar',
             grupo: 'diretos',
-            nome: 'Diretos: Cálculos (despacho p/ cálculos + réu com adv.) → Pet Contestar Calc',
+            nome: 'Diretos: Cálculos (despacho p/ cálculos + réu com adv.) → Contestar Calc',
             analise: {
                 combinador: 'E',
                 condicoes: [
@@ -841,12 +841,12 @@
                     { campo: 'partes_reu_tem_adv', op: 'contem', valor: 'sim' },
                 ],
             },
-            acoes: [_btnDesp('Pet Contestar Calc')],
+            acoes: [_btnDesp('Contestar Calc')],
         },
         {
             id: 'pet_dir_calc_revel',
             grupo: 'diretos',
-            nome: 'Diretos: Cálculos (despacho p/ cálculos + réu revel) → Pet Revel Calc',
+            nome: 'Diretos: Cálculos (despacho p/ cálculos + réu revel) → Revel Calc',
             analise: {
                 combinador: 'E',
                 condicoes: [
@@ -855,21 +855,21 @@
                     { campo: 'partes_reu_tem_adv', op: 'contem', valor: 'nao' },
                 ],
             },
-            acoes: [_btnDesp('Pet Revel Calc')],
+            acoes: [_btnDesp('Revel Calc')],
         },
         {
             id: 'pet_dir_calculos',
             grupo: 'diretos',
-            nome: 'Diretos: Cálculos (geral) → Pet Resp Calc',
+            nome: 'Diretos: Cálculos (geral) → Resp Calc',
             analise: { combinador: 'E', condicoes: [{ campo: 'tipo', op: 'contem', valor: 'calculos' }] },
-            acoes: [_btnDesp('Pet Resp Calc')],
+            acoes: [_btnDesp('Resp Calc')],
         },
         {
             id: 'pet_dir_assistente',
             grupo: 'diretos',
-            nome: 'Diretos: Assistente (tipo) → GIGS Pet Aud 1 + Despacho Assist',
+            nome: 'Diretos: Assistente (tipo) → GIGS Aud 1 + Despacho Assist',
             analise: { combinador: 'E', condicoes: [{ campo: 'tipo', op: 'contem', valor: 'assistente' }] },
-            acoes: [_btnGigs('Pet Aud 1'), _btnDesp('Assist')],
+            acoes: [_btnGigs('Aud 1'), _btnDesp('Assist')],
         },
         {
             id: 'pet_dir_impugnacao_liq',
@@ -891,14 +891,14 @@
         {
             id: 'pet_dir_caged',
             grupo: 'diretos',
-            nome: 'Diretos: CAGED → GIGS pec + Despacho Pet Prevjud',
+            nome: 'Diretos: CAGED → GIGS pec + Despacho Prevjud',
             analise: { combinador: 'E', condicoes: [{ campo: 'descricao', op: 'contem', valor: 'caged' }] },
-            acoes: [_btnGigs('pec'), _btnDesp('Pet Prevjud')],
+            acoes: [_btnGigs('pec'), _btnDesp('Prevjud')],
         },
         {
             id: 'pet_dir_concordancia_liq',
             grupo: 'diretos',
-            nome: 'Diretos: Concordância em Liquidação → GIGS Pet Homologacao',
+            nome: 'Diretos: Concordância em Liquidação → GIGS Homologacao',
             analise: {
                 combinador: 'E',
                 condicoes: [
@@ -906,31 +906,31 @@
                     { campo: 'fase', op: 'contem', valor: 'liquidacao' },
                 ],
             },
-            acoes: [_btnGigs('Pet Homologacao')],
+            acoes: [_btnGigs('Homologacao')],
         },
         {
             id: 'pet_dir_comprovante',
             grupo: 'diretos',
-            nome: 'Diretos: Comprovante / Depósito / Pagamento / Guia → GIGS Pet Bruna Lib',
+            nome: 'Diretos: Comprovante / Depósito / Pagamento / Guia → GIGS Bruna Lib',
             analise: { combinador: 'E', condicoes: [{ campo: 'descricao', op: 'regex', valor: 'comprovante|deposito|pagamento|guia' }] },
-            acoes: [_btnGigs('Pet Bruna Lib')],
+            acoes: [_btnGigs('Bruna Lib')],
         },
 
         // ── GRUPO: PADRÃO ANÁLISE (texto da petição — _detectar_acao_analise) ──
         {
             id: 'pet_analise_conv_triplo',
             grupo: 'analise',
-            nome: 'Análise: CCS + CENSEC + INFOJUD → GIGS Pet Cumprir + Despacho Pet Conv Triplo',
+            nome: 'Análise: CCS + CENSEC + INFOJUD → GIGS Cumprir + Despacho Conv Triplo',
             analise: {
                 combinador: 'E',
                 condicoes: [{ campo: 'texto', op: 'contem_todos', valor: 'ccs; censec; infojud' }],
             },
-            acoes: [_btnGigs('Pet Cumprir'), _btnDesp('Pet Conv Triplo')],
+            acoes: [_btnGigs('Cumprir'), _btnDesp('Conv Triplo')],
         },
         {
             id: 'pet_analise_censec_sem_ccs',
             grupo: 'analise',
-            nome: 'Análise: CENSEC (sem CCS) → GIGS Pet CENSEC + Despacho Pet Def CENSEC',
+            nome: 'Análise: CENSEC (sem CCS) → GIGS CENSEC + Despacho Def CENSEC',
             analise: {
                 combinador: 'E',
                 condicoes: [
@@ -938,47 +938,47 @@
                     { campo: 'texto', op: 'nao_contem', valor: 'ccs' },
                 ],
             },
-            acoes: [_btnGigs('Pet CENSEC'), _btnDesp('Pet Def CENSEC')],
+            acoes: [_btnGigs('CENSEC'), _btnDesp('Def CENSEC')],
         },
         {
             id: 'pet_analise_ccs',
             grupo: 'analise',
-            nome: 'Análise: CCS → GIGS Pet CCS + Despacho Pet Def CCS',
+            nome: 'Análise: CCS → GIGS CCS + Despacho Def CCS',
             analise: {
                 combinador: 'E',
                 condicoes: [{ campo: 'texto', op: 'contem', valor: 'ccs' }],
             },
-            acoes: [_btnGigs('Pet CCS'), _btnDesp('Pet Def CCS')],
+            acoes: [_btnGigs('CCS'), _btnDesp('Def CCS')],
         },
         {
             id: 'pet_analise_plataformas',
             grupo: 'analise',
-            nome: 'Análise: Plataformas digitais / Uber / iFood → Despacho Pet Uber',
+            nome: 'Análise: Plataformas digitais / Uber / iFood → Despacho Uber',
             analise: {
                 combinador: 'E',
                 condicoes: [{ campo: 'texto', op: 'contem_qualquer', valor: 'plataformas digitais; uber; ifood' }],
             },
-            acoes: [_btnDesp('Pet Uber')],
+            acoes: [_btnDesp('Uber')],
         },
         {
             id: 'pet_analise_crcjud',
             grupo: 'analise',
-            nome: 'Análise: CRC-JUD → GIGS Pet SERP + Despacho Pet Def SERP',
+            nome: 'Análise: CRC-JUD → GIGS SERP + Despacho Def SERP',
             analise: {
                 combinador: 'E',
                 condicoes: [{ campo: 'texto', op: 'contem_qualquer', valor: 'crcjud; crc-jud; crc jud' }],
             },
-            acoes: [_btnGigs('Pet SERP'), _btnDesp('Pet Def SERP')],
+            acoes: [_btnGigs('SERP'), _btnDesp('Def SERP')],
         },
         {
             id: 'pet_analise_discordancia_escl',
             grupo: 'analise',
-            nome: 'Análise: Discordância aos esclarecimentos → GIGS Pet Apagar',
+            nome: 'Análise: Discordância aos esclarecimentos → GIGS Apagar',
             analise: {
                 combinador: 'E',
                 condicoes: [{ campo: 'texto', op: 'contem', valor: 'discordancia aos esclarecimentos' }],
             },
-            acoes: [_btnGigs('Pet Apagar')],
+            acoes: [_btnGigs('Apagar')],
         },
         {
             id: 'pet_analise_assistente_texto',
@@ -993,7 +993,7 @@
         {
             id: 'pet_analise_comprovante_exec',
             grupo: 'analise',
-            nome: 'Análise: Comprovante de pagamento em Execução → GIGS Pet Bruna Lib',
+            nome: 'Análise: Comprovante de pagamento em Execução → GIGS Bruna Lib',
             analise: {
                 combinador: 'E',
                 condicoes: [
@@ -1001,7 +1001,7 @@
                     { campo: 'fase', op: 'contem', valor: 'execucao' },
                 ],
             },
-            acoes: [_btnGigs('Pet Bruna Lib')],
+            acoes: [_btnGigs('Bruna Lib')],
         },
     ];
 

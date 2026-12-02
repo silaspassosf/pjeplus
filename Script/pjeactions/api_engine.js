@@ -1074,6 +1074,55 @@
     }
 
     // ── 5. COMUNICAÇÃO / PEC (API REST compatível com converterExpedienteMinutaEmProcessoExpediente) ──
+    async function _resolverEnderecoTrt(idPessoa, cepTrt = '01302906') {
+        const cepAlvo = String(cepTrt || '01302906').replace(/\D/g, '');
+        if (idPessoa) {
+            try {
+                const rEnds = await pjeFetch(`/pje-comum-api/api/pessoas/${idPessoa}/enderecos`);
+                const lista = Array.isArray(rEnds.data) ? rEnds.data : [];
+                const hit = lista.find(e => {
+                    if (!e || typeof e !== 'object') return false;
+                    const c = String(e.nroCep || '').replace(/\D/g, '');
+                    return (cepAlvo && c === cepAlvo) || _norm(e.logradouro || '').includes('tribunal');
+                });
+                if (hit) return hit;
+            } catch (_) {}
+        }
+        let cepData = {};
+        try {
+            const rCep = await pjeFetch(`/pje-comum-api/api/cep/${cepAlvo}`);
+            if (rCep.data && typeof rCep.data === 'object') cepData = rCep.data;
+        } catch (_) {}
+        const nroCep = cepData.numero || `${cepAlvo.slice(0, 5)}-${cepAlvo.slice(5)}`;
+        const novoEnd = {
+            logradouro: cepData.nomeLogradouro || 'TRIBUNAL REGIONAL DO TRABALHO',
+            numero: '',
+            complemento: '',
+            bairro: cepData.nomeBairro || 'CONSOLACAO',
+            idMunicipio: Number(cepData.idMunicipio || 4689),
+            municipio: cepData.nomeMunicipio || 'SAO PAULO',
+            estado: {
+                id: Number(cepData.idEstado || 26),
+                sigla: cepData.siglaUf || 'SP',
+                descricao: cepData.nomeEstado || 'SÃO PAULO',
+            },
+            pais: { id: 271, codigo: '076', descricao: 'Brasil' },
+            nroCep,
+            correspondencia: false,
+            situacao: 'P',
+        };
+        if (idPessoa) {
+            novoEnd.idPessoa = Number(idPessoa);
+            for (const ep of [`/pje-comum-api/api/pessoas/${idPessoa}/enderecos`, '/pje-comum-api/api/enderecos']) {
+                try {
+                    const rAdd = await pjeFetch(ep, { method: 'POST', body: novoEnd });
+                    if (rAdd.data && rAdd.data.id) return rAdd.data;
+                } catch (_) {}
+            }
+        }
+        return novoEnd;
+    }
+
     async function executarComunicacao(cfg, idProc) {
         const cmd = parseComandosEspeciais(cfg.comandosEspeciais);
         const nmNorm = _norm(cfg.nm_botao || '');
@@ -1286,7 +1335,15 @@
             }
             const idParteProc = resumo.idProcessoParte || dest.idParteProcesso || dest.id;
             if (idParteProc !== undefined && idParteProc !== null) epp.idParteProcessual = idParteProc;
-            if (ehFisico && dest.endereco) epp.endereco = dest.endereco;
+            if (ehFisico) {
+                if (_sim(cmd.trt) || _norm(cmd.endereco) === 'trt') {
+                    const endTrt = await _resolverEnderecoTrt(idPessoa);
+                    if (endTrt) epp.endereco = endTrt;
+                    else if (dest.endereco) epp.endereco = dest.endereco;
+                } else if (dest.endereco) {
+                    epp.endereco = dest.endereco;
+                }
+            }
             if (dest.email) epp.email = dest.email;
             if (dest.nomeFantasia) epp.nomeFantasia = dest.nomeFantasia;
             if (dest.procuradoria) epp.procuradoria = dest.procuradoria;

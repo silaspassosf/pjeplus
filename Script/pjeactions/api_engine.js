@@ -610,9 +610,65 @@
         return { ok: true, idDoc: metaRes.id, modelo: modelo.titulo, assinarPendente: _sim(cfg.assinar) };
     }
 
+    function _cortarAposVistos(html) {
+        if (!html) return '';
+        const box = document.createElement('div');
+        box.innerHTML = html;
+        const filhos = Array.from(box.childNodes);
+        const reVistos = /^\s*vistos\b/i;
+
+        for (let i = 0; i < filhos.length; i++) {
+            const no = filhos[i];
+            const txt = (no.textContent || '').replace(/\u00a0/g, ' ').trim();
+            if (!txt) continue;
+            if (reVistos.test(txt)) {
+                // Caso "Vistos..." e o restante estejam no mesmo bloco separados por <br>
+                if (no.nodeType === 1 && no.querySelector && no.querySelector('br')) {
+                    const partes = no.innerHTML.split(/<br\s*\/?>/i);
+                    const idxBr = partes.findIndex(p => {
+                        const tmp = document.createElement('div');
+                        tmp.innerHTML = p;
+                        return reVistos.test((tmp.textContent || '').replace(/\u00a0/g, ' ').trim());
+                    });
+                    if (idxBr >= 0 && idxBr < partes.length - 1) {
+                        const restoDentro = partes.slice(idxBr + 1).join('<br>').trim();
+                        if (restoDentro) {
+                            const clone = no.cloneNode(false);
+                            clone.innerHTML = restoDentro;
+                            const out = document.createElement('div');
+                            out.appendChild(clone);
+                            for (let j = i + 1; j < filhos.length; j++) out.appendChild(filhos[j].cloneNode(true));
+                            return out.innerHTML.trim();
+                        }
+                    }
+                }
+                const out = document.createElement('div');
+                for (let j = i + 1; j < filhos.length; j++) out.appendChild(filhos[j].cloneNode(true));
+                const cortado = out.innerHTML.trim();
+                return cortado || html;
+            }
+        }
+        return html;
+    }
+
     // ── 2. DESPACHO / DECISÃO (API) ───────────────────────────────
     async function executarDespacho(cfg, idProc) {
         const cmd = parseComandosEspeciais(cfg.comandosEspeciais);
+        let modoSemConclusao = false;
+        if (_sim(cmd.semconclusao) || _sim(cfg.semConclusao)) {
+            if (typeof window.PjeActionsUiEscolherModoModelo === 'function') {
+                const escolha = await window.PjeActionsUiEscolherModoModelo(cfg.nm_botao || cfg.modelo || 'Despacho');
+                if (!escolha) {
+                    const errCanc = new Error('Cancelado pelo usuário');
+                    errCanc.cancelado = true;
+                    throw errCanc;
+                }
+                modoSemConclusao = escolha === 'sem_conclusao';
+            } else {
+                modoSemConclusao = true;
+            }
+        }
+
         const tarefa = await _clsParaMinutar(idProc, cfg.tipo || 'Despacho');
 
         const params = (await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/documentos/minuta/M/parametros`)).data;
@@ -628,7 +684,8 @@
 
         const modelo = await buscarModelo(cfg.modelo);
         if (!modelo) throw new Error(`Modelo "${cfg.modelo}" não encontrado`);
-        const html = await obterCorpoModelo(modelo.id, idProc);
+        const htmlBruto = await obterCorpoModelo(modelo.id, idProc);
+        const html = modoSemConclusao ? _cortarAposVistos(htmlBruto) : htmlBruto;
 
         const sigiloOn = _sim(cfg.sigilo);
         const metaPayload = {
@@ -664,7 +721,12 @@
         }
 
         const alvoT = topicos.find(t => !t.somenteLeitura) || topicos[0];
-        alvoT.conteudo = html || '<p></p>';
+        const conteudoAtualTxt = String(alvoT.conteudo || '').replace(/<[^>]+>/g, '').replace(/\u00a0/g, ' ').trim();
+        if (modoSemConclusao && conteudoAtualTxt) {
+            alvoT.conteudo = String(alvoT.conteudo || '') + (html || '');
+        } else {
+            alvoT.conteudo = html || '<p></p>';
+        }
         const putBody = { topicos };
         const ver = tmpl.version !== undefined ? tmpl.version : metaRes.version;
         const md5 = tmpl.md5 || metaRes.md5;

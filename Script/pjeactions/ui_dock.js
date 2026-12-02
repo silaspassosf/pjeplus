@@ -514,13 +514,20 @@
                     datalist: ['nenhum', '272', '276', '466', '11382', '50142', '(196),(595)', '(196),(7642)', '(196),(7635)', '(219),(7637),POLO ATIVO', '(220),(7637),POLO ATIVO', '(1059),(69)'],
                 });
                 if (cMov._datalistEl) datalists.push(cMov._datalistEl);
+                const cbSemConclusao = document.createElement('input');
+                cbSemConclusao.type = 'checkbox';
+                cbSemConclusao.checked = _sim(cmdMap.semconclusao);
+                const lblSemConc = document.createElement('label');
+                lblSemConc.style.cssText = 'grid-column:1 / -1;display:inline-flex;align-items:center;gap:6px;font:600 11.5px system-ui;color:#1e293b;cursor:pointer;padding:2px 0;';
+                lblSemConc.append(cbSemConclusao, 'Sem conclusão? (pergunta ao acionar: Modelo completo ou apenas trecho após "Vistos")');
                 const cRaw = _mkInput(rascunho.comandosEspeciais || '');
 
                 function syncDespCmd() {
-                    cRaw.value = `[intimar:${cIntimar.value};prazo:${cPrazo.value.trim()};destinatario:${cDest.value};perito:${cPerito.value};domicilio:${cDomicilio.value};enviarpec:${cPec.value};movimento:${cMov.value.trim() || 'nenhum'};]`;
+                    const extra = cbSemConclusao.checked ? 'semconclusao:sim;' : '';
+                    cRaw.value = `[intimar:${cIntimar.value};prazo:${cPrazo.value.trim()};destinatario:${cDest.value};perito:${cPerito.value};domicilio:${cDomicilio.value};enviarpec:${cPec.value};movimento:${cMov.value.trim() || 'nenhum'};${extra}]`;
                 }
                 [cIntimar, cPrazo, cDest, cPerito, cDomicilio, cPec, cMov].forEach(el => el.addEventListener('input', syncDespCmd));
-                [cIntimar, cDest, cPerito, cDomicilio, cPec].forEach(el => el.addEventListener('change', syncDespCmd));
+                [cIntimar, cDest, cPerito, cDomicilio, cPec, cbSemConclusao].forEach(el => el.addEventListener('change', syncDespCmd));
 
                 boxCmd.append(
                     hCmd,
@@ -531,6 +538,7 @@
                     _mkField('Selecionar Domicílio Eletrônico?', cDomicilio),
                     _mkField('Enviar para PEC?', cPec),
                     _mkField('Movimento(s)', cMov, true),
+                    lblSemConc,
                     _mkField('String comandosEspeciais (editável)', cRaw, true)
                 );
                 grid.appendChild(boxCmd);
@@ -1658,6 +1666,121 @@
         });
     }
 
+    // ═══════════════════════════════════════════════════════════════════════
+    // MODAL ESCOLHER MODO DO MODELO (Sem conclusão [padrão] vs Modelo completo)
+    // ═══════════════════════════════════════════════════════════════════════
+    function abrirModalEscolherModoModelo(tituloAcao) {
+        return new Promise(resolve => {
+            const ID_MOD = 'pjeactions-modo-modelo-modal';
+            const prev = document.getElementById(ID_MOD);
+            if (prev) prev.remove();
+
+            const overlay = document.createElement('div');
+            overlay.id = ID_MOD;
+            overlay.style.cssText = 'position:fixed;inset:0;z-index:2147483646;background:rgba(15,23,42,.58);' +
+                'display:flex;align-items:center;justify-content:center;font-family:system-ui,-apple-system,sans-serif;padding:16px;';
+
+            const dlg = document.createElement('div');
+            dlg.style.cssText = 'width:430px;max-width:94vw;background:#fff;border-radius:12px;' +
+                'box-shadow:0 24px 60px rgba(0,0,0,.42);display:flex;flex-direction:column;overflow:hidden;';
+
+            const hdr = document.createElement('div');
+            hdr.style.cssText = 'padding:11px 14px;background:#0f172a;color:#fff;display:flex;align-items:center;justify-content:space-between;gap:8px;';
+            const tit = document.createElement('div');
+            tit.textContent = `📄 Inserção do modelo — ${tituloAcao || 'Ato Judicial'}`;
+            tit.style.cssText = 'font:700 13px system-ui;';
+            const btnX = document.createElement('button');
+            btnX.type = 'button';
+            btnX.textContent = '✕';
+            btnX.style.cssText = 'background:transparent;border:none;color:#cbd5e1;font-size:16px;cursor:pointer;padding:2px 6px;';
+            hdr.append(tit, btnX);
+
+            const body = document.createElement('div');
+            body.style.cssText = 'padding:14px 16px;display:flex;flex-direction:column;gap:10px;font:12.5px system-ui;color:#0f172a;';
+
+            let escolhido = 'sem_conclusao';
+            const opcoes = [
+                {
+                    valor: 'sem_conclusao',
+                    titulo: 'Sem conclusão (padrão)',
+                    desc: 'Insere parcialmente apenas o trecho que vem após a linha "Vistos".',
+                },
+                {
+                    valor: 'completo',
+                    titulo: 'Modelo completo',
+                    desc: 'Insere o modelo inteiro normalmente.',
+                },
+            ];
+
+            const cards = [];
+            for (const op of opcoes) {
+                const lbl = document.createElement('label');
+                lbl.style.cssText = 'display:flex;align-items:flex-start;gap:10px;padding:10px 12px;border-radius:8px;cursor:pointer;border:1.5px solid #cbd5e1;transition:border-color .12s,background .12s;';
+                const rb = document.createElement('input');
+                rb.type = 'radio';
+                rb.name = 'pjeactions_modo_modelo';
+                rb.value = op.valor;
+                rb.checked = op.valor === escolhido;
+                rb.style.cssText = 'margin-top:2px;cursor:pointer;';
+                const txtBox = document.createElement('div');
+                const tEl = document.createElement('div');
+                tEl.textContent = op.titulo;
+                tEl.style.cssText = 'font-weight:700;color:#0f172a;';
+                const dEl = document.createElement('div');
+                dEl.textContent = op.desc;
+                dEl.style.cssText = 'font-size:11.5px;color:#475569;margin-top:2px;';
+                txtBox.append(tEl, dEl);
+                lbl.append(rb, txtBox);
+                body.appendChild(lbl);
+                cards.push({ lbl, rb, valor: op.valor });
+            }
+
+            function syncCards() {
+                for (const c of cards) {
+                    const ativo = c.rb.checked;
+                    if (ativo) escolhido = c.valor;
+                    c.lbl.style.borderColor = ativo ? '#1d4ed8' : '#cbd5e1';
+                    c.lbl.style.background = ativo ? '#eff6ff' : '#fff';
+                }
+            }
+            cards.forEach(c => c.rb.addEventListener('change', syncCards));
+            syncCards();
+
+            const ftr = document.createElement('div');
+            ftr.style.cssText = 'padding:10px 14px;background:#f8fafc;border-top:1px solid #e2e8f0;display:flex;justify-content:flex-end;gap:8px;';
+            const btnCanc = document.createElement('button');
+            btnCanc.type = 'button';
+            btnCanc.textContent = 'Cancelar';
+            btnCanc.style.cssText = 'padding:7px 14px;border:1px solid #cbd5e1;border-radius:7px;background:#fff;color:#334155;font:600 12px system-ui;cursor:pointer;';
+            const btnConf = document.createElement('button');
+            btnConf.type = 'button';
+            btnConf.textContent = 'Confirmar';
+            btnConf.style.cssText = 'padding:7px 16px;border:none;border-radius:7px;background:#1d4ed8;color:#fff;font:700 12px system-ui;cursor:pointer;';
+            ftr.append(btnCanc, btnConf);
+
+            function fechar(res) {
+                document.removeEventListener('keydown', onKey);
+                overlay.remove();
+                resolve(res);
+            }
+            function onKey(e) {
+                if (e.key === 'Escape') fechar(null);
+                else if (e.key === 'Enter') fechar(escolhido);
+            }
+            document.addEventListener('keydown', onKey);
+            btnX.onclick = () => fechar(null);
+            btnCanc.onclick = () => fechar(null);
+            overlay.addEventListener('click', e => { if (e.target === overlay) fechar(null); });
+            btnConf.onclick = () => fechar(escolhido);
+
+            dlg.append(hdr, body, ftr);
+            overlay.append(dlg);
+            document.body.appendChild(overlay);
+            setTimeout(() => btnConf.focus(), 30);
+        });
+    }
+
     window.PjeActionsUiEscolherDestinatarios = abrirModalEscolherDestinatarios;
-    window.PjeActionsUI = { montarDock, mostrarToast, abrirModalEscolherDestinatarios };
+    window.PjeActionsUiEscolherModoModelo = abrirModalEscolherModoModelo;
+    window.PjeActionsUI = { montarDock, mostrarToast, abrirModalEscolherDestinatarios, abrirModalEscolherModoModelo };
 })();

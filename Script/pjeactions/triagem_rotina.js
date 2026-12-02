@@ -1108,12 +1108,34 @@
         const pid = String(idProc || (window.PjeActionsApi && window.PjeActionsApi.getIdProcesso()) || '');
         if (!pid) throw new Error('Processo não identificado');
 
-        const res = await executarTriagemGeral(pid);
+        const prog = (window.PjeActionsUI && typeof window.PjeActionsUI.criarCardProgresso === 'function')
+            ? window.PjeActionsUI.criarCardProgresso('🧭 Triagem em andamento…', [
+                { id: 'analise', label: 'Analisando Petição Inicial e anexos (B1..B14)', status: 'andamento' },
+            ])
+            : null;
+
+        let res;
+        try {
+            res = await executarTriagemGeral(pid);
+        } catch (errAnalise) {
+            if (prog) {
+                prog.setEtapa('analise', 'erro', errAnalise && errAnalise.message ? errAnalise.message : String(errAnalise));
+                prog.finalizar(false, '❌ Falha na análise da petição inicial.', 0);
+            }
+            throw errAnalise;
+        }
+
         const chaveFluxo = fluxoForcado || res.fluxoPrincipal;
         const cfgFluxos = carregarConfigFluxos();
         const cfg = cfgFluxos.find(f => f.id === chaveFluxo);
 
+        if (prog) {
+            prog.setEtapa('analise', 'concluido', res.numero ? `${res.numero} • ${res.competencia.slice(0, 55)}` : res.competencia.slice(0, 60));
+            prog.setSubtitulo(`Fluxo: ${(cfg && cfg.titulo) || chaveFluxo}`);
+        }
+
         if (cfg && cfg.ativo === false) {
+            if (prog) prog.finalizar(true, `⏭️ Fluxo [${cfg.titulo}] desativado nas configurações.`, 4000);
             _toast(`🧭 Triagem [${cfg.titulo}] está desativado nas configurações.`, '#64748b', 3600);
             return { ok: true, fluxo: chaveFluxo, acoes: [], triagem: res, desativado: true };
         }
@@ -1122,72 +1144,118 @@
             ? cfg.estagios.filter(e => e && e.ativo !== false)
             : [{ tipo: 'tri_comentario', ativo: true }];
 
+        const LABEL_EST = {
+            tri_comentario: 'Gravar relatório da Triagem no GIGS',
+            tri_marcar_aud: 'Marcar audiência (100% digital + pauta)',
+            tri_citacao: 'Citação (Domicílio Eletrônico / Comentário GIGS)',
+            tri_despacho_auto: 'Elaborar despacho automático',
+            tri_mov_aud: 'Movimentar para Aguardando Audiência',
+        };
+        if (prog) {
+            estagios.forEach((est, idx) => {
+                const lbl = est.tipo === 'pjeaction' ? `Ação: ${est.acaoNome || '-'}` : (LABEL_EST[est.tipo] || est.tipo);
+                prog.addEtapa(`est_${idx}`, lbl, 'pendente');
+            });
+        }
+
         const passos = [];
         let dataAud = res.dataAudiencia;
         let citacaoInfo = null;
 
-        for (const est of estagios) {
-            if (est.tipo === 'tri_comentario') {
-                if (!pularComentario) {
-                    await salvarComentarioGigs(pid);
-                    passos.push('comentario_gigs');
-                }
-            } else if (est.tipo === 'tri_marcar_aud') {
-                const audNova = await _marcarAudienciaSeNecessario(res.idProc);
-                const dataNova = audNova && (audNova.dataInicio || audNova.data || audNova.dataAudiencia);
-                if (!audNova && !dataAud) {
-                    _toast(`⚠️ Triagem [${chaveFluxo}] interrompida: falha ao marcar audiência.`, '#b45309', 4800);
-                    return { ok: false, fluxo: chaveFluxo, erro: 'Falha ao marcar audiência', acoes: passos, triagem: res };
-                }
-                dataAud = dataNova || dataAud;
-                passos.push('marcar_audiencia');
-            } else if (est.tipo === 'tri_citacao') {
-                const rCit = await _executarCitacaoPosTriagem(res, dataAud);
-                passos.push(...(rCit.acoes || []));
-                citacaoInfo = rCit.citacao;
-                if (!rCit.ok) {
-                    _toast(`⚠️ Triagem [${chaveFluxo}] interrompida na citação: ${rCit.erro}`, '#b45309', 4800);
-                    return { ok: false, fluxo: chaveFluxo, erro: rCit.erro, acoes: passos, triagem: res };
-                }
-            } else if (est.tipo === 'tri_despacho_auto') {
-                const isSegTerSex = citacaoInfo ? citacaoInfo.is_seg_ter_sex : (() => {
-                    const d = _diaSemanaPython(_parseDataObj(dataAud));
-                    return d === 0 || d === 1 || d === 4;
-                })();
-                if (chaveFluxo === 'bucket_c' && !isSegTerSex) {
-                    continue;
-                }
-                const chaveAto = chaveFluxo === 'bucket_b'
-                    ? (isSegTerSex ? 'ato_v100' : 'ato_100')
-                    : (chaveFluxo === 'bucket_c'
-                        ? 'ato_vpp'
-                        : (res.juizo100
-                            ? (isSegTerSex ? 'ato_v100' : 'ato_100')
-                            : (isSegTerSex ? 'ato_vpp' : 'ato_unap')));
-                await _executarDespachoTriagem(res.idProc, chaveAto);
-                passos.push(chaveAto);
-            } else if (est.tipo === 'tri_mov_aud') {
-                const isSegTerSexMov = citacaoInfo ? citacaoInfo.is_seg_ter_sex : (() => {
-                    const d = _diaSemanaPython(_parseDataObj(dataAud));
-                    return d === 0 || d === 1 || d === 4;
-                })();
-                if (chaveFluxo === 'bucket_c' && isSegTerSexMov) {
-                    continue;
-                }
-                const deveMov = !citacaoInfo || citacaoInfo.modoCitacao === 'todos_domicilio';
-                if (deveMov) {
-                    await _executarMovAudTriagem(res.idProc);
-                    passos.push('Ag Aud');
-                }
-            } else if (est.tipo === 'pjeaction' && est.acaoNome) {
-                if (window.PjeActionsApi && typeof window.PjeActionsApi.executarPorNome === 'function') {
-                    await window.PjeActionsApi.executarPorNome(est.acaoNome, { toastFn: _toast });
-                    passos.push(est.acaoNome);
+        try {
+            for (let idx = 0; idx < estagios.length; idx++) {
+                const est = estagios[idx];
+                const etId = `est_${idx}`;
+                if (prog) prog.setEtapa(etId, 'andamento');
+
+                if (est.tipo === 'tri_comentario') {
+                    if (!pularComentario) {
+                        await salvarComentarioGigs(pid);
+                        passos.push('comentario_gigs');
+                        if (prog) prog.setEtapa(etId, 'concluido', 'Relatório salvo');
+                    } else if (prog) {
+                        prog.setEtapa(etId, 'pulado');
+                    }
+                } else if (est.tipo === 'tri_marcar_aud') {
+                    const audNova = await _marcarAudienciaSeNecessario(res.idProc);
+                    const dataNova = audNova && (audNova.dataInicio || audNova.data || audNova.dataAudiencia);
+                    if (!audNova && !dataAud) {
+                        if (prog) {
+                            prog.setEtapa(etId, 'erro', 'Falha ao marcar audiência');
+                            prog.finalizar(false, '❌ Interrompido: falha ao marcar audiência.', 0);
+                        }
+                        _toast(`⚠️ Triagem [${chaveFluxo}] interrompida: falha ao marcar audiência.`, '#b45309', 4800);
+                        return { ok: false, fluxo: chaveFluxo, erro: 'Falha ao marcar audiência', acoes: passos, triagem: res };
+                    }
+                    dataAud = dataNova || dataAud;
+                    passos.push('marcar_audiencia');
+                    if (prog) prog.setEtapa(etId, 'concluido', dataAud ? `Data: ${String(dataAud).slice(0, 10)}` : 'OK');
+                } else if (est.tipo === 'tri_citacao') {
+                    const rCit = await _executarCitacaoPosTriagem(res, dataAud);
+                    passos.push(...(rCit.acoes || []));
+                    citacaoInfo = rCit.citacao;
+                    if (!rCit.ok) {
+                        if (prog) {
+                            prog.setEtapa(etId, 'erro', rCit.erro);
+                            prog.finalizar(false, `❌ Interrompido na citação: ${rCit.erro}`, 0);
+                        }
+                        _toast(`⚠️ Triagem [${chaveFluxo}] interrompida na citação: ${rCit.erro}`, '#b45309', 4800);
+                        return { ok: false, fluxo: chaveFluxo, erro: rCit.erro, acoes: passos, triagem: res };
+                    }
+                    if (prog) prog.setEtapa(etId, 'concluido', (rCit.acoes || []).join(' → '));
+                } else if (est.tipo === 'tri_despacho_auto') {
+                    const isSegTerSex = citacaoInfo ? citacaoInfo.is_seg_ter_sex : (() => {
+                        const d = _diaSemanaPython(_parseDataObj(dataAud));
+                        return d === 0 || d === 1 || d === 4;
+                    })();
+                    if (chaveFluxo === 'bucket_c' && !isSegTerSex) {
+                        if (prog) prog.setEtapa(etId, 'pulado', 'Qua/qui sem despacho');
+                        continue;
+                    }
+                    const chaveAto = chaveFluxo === 'bucket_b'
+                        ? (isSegTerSex ? 'ato_v100' : 'ato_100')
+                        : (chaveFluxo === 'bucket_c'
+                            ? 'ato_vpp'
+                            : (res.juizo100
+                                ? (isSegTerSex ? 'ato_v100' : 'ato_100')
+                                : (isSegTerSex ? 'ato_vpp' : 'ato_unap')));
+                    await _executarDespachoTriagem(res.idProc, chaveAto);
+                    passos.push(chaveAto);
+                    if (prog) prog.setEtapa(etId, 'concluido', chaveAto);
+                } else if (est.tipo === 'tri_mov_aud') {
+                    const isSegTerSexMov = citacaoInfo ? citacaoInfo.is_seg_ter_sex : (() => {
+                        const d = _diaSemanaPython(_parseDataObj(dataAud));
+                        return d === 0 || d === 1 || d === 4;
+                    })();
+                    if (chaveFluxo === 'bucket_c' && isSegTerSexMov) {
+                        if (prog) prog.setEtapa(etId, 'pulado', 'Mantido concluso (ato_vpp)');
+                        continue;
+                    }
+                    const deveMov = !citacaoInfo || citacaoInfo.modoCitacao === 'todos_domicilio';
+                    if (deveMov) {
+                        await _executarMovAudTriagem(res.idProc);
+                        passos.push('Ag Aud');
+                        if (prog) prog.setEtapa(etId, 'concluido', 'Aguardando Audiência');
+                    } else if (prog) {
+                        prog.setEtapa(etId, 'pulado', 'Aguardando citação correio');
+                    }
+                } else if (est.tipo === 'pjeaction' && est.acaoNome) {
+                    if (window.PjeActionsApi && typeof window.PjeActionsApi.executarPorNome === 'function') {
+                        await window.PjeActionsApi.executarPorNome(est.acaoNome, { toastFn: _toast });
+                        passos.push(est.acaoNome);
+                        if (prog) prog.setEtapa(etId, 'concluido', est.acaoNome);
+                    }
                 }
             }
+        } catch (errEst) {
+            if (prog) {
+                prog.finalizar(false, `❌ Erro: ${errEst && errEst.message ? errEst.message : String(errEst)}`, 0);
+            }
+            throw errEst;
         }
 
         const tituloFl = (cfg && cfg.titulo) || chaveFluxo;
+        if (prog) prog.finalizar(true, `✅ Triagem concluída (${passos.length} etapa(s)).`, 8000);
         const passosTxt = passos.join(' → ');
         _toast(
             `🧭 Triagem [${tituloFl}]\n${res.fluxoExplicito}${passosTxt ? '\nEtapas: ' + passosTxt : ''}`,

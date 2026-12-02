@@ -6189,7 +6189,131 @@
 
     window.PjeActionsUiEscolherDestinatarios = abrirModalEscolherDestinatarios;
     window.PjeActionsUiEscolherModoModelo = abrirModalEscolherModoModelo;
-    window.PjeActionsUI = { montarDock, mostrarToast, abrirModalEscolherDestinatarios, abrirModalEscolherModoModelo };
+    function criarCardProgresso(titulo, etapasIniciais = []) {
+        const CARD_ID = 'pjeactions-progresso-card';
+        const antigo = document.getElementById(CARD_ID);
+        if (antigo) antigo.remove();
+
+        const card = document.createElement('div');
+        card.id = CARD_ID;
+        card.style.cssText =
+            'position:fixed;bottom:16px;left:16px;z-index:2147483646;min-width:290px;max-width:430px;' +
+            'background:#0f172a;color:#e2e8f0;border:1px solid #334155;border-radius:10px;' +
+            'box-shadow:0 10px 28px rgba(0,0,0,.45);font:12px/1.4 system-ui,-apple-system,sans-serif;' +
+            'overflow:hidden;';
+
+        const hdr = document.createElement('div');
+        hdr.style.cssText =
+            'display:flex;align-items:center;justify-content:space-between;gap:8px;' +
+            'padding:8px 11px;background:#1e293b;border-bottom:1px solid #334155;';
+        const titEl = document.createElement('div');
+        titEl.textContent = String(titulo || 'Executando rotina…');
+        titEl.style.cssText = 'font-weight:700;font-size:12px;color:#f8fafc;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;';
+        const btnX = document.createElement('button');
+        btnX.type = 'button';
+        btnX.textContent = '✕';
+        btnX.title = 'Fechar';
+        btnX.style.cssText = 'background:transparent;border:none;color:#94a3b8;font:700 12px system-ui;cursor:pointer;padding:0 4px;';
+        btnX.onclick = () => card.remove();
+        hdr.append(titEl, btnX);
+
+        const subEl = document.createElement('div');
+        subEl.style.cssText = 'display:none;padding:5px 11px 0;font-size:11px;color:#93c5fd;';
+
+        const listEl = document.createElement('div');
+        listEl.style.cssText = 'padding:8px 11px;display:flex;flex-direction:column;gap:5px;';
+
+        const ftrEl = document.createElement('div');
+        ftrEl.style.cssText = 'display:none;padding:6px 11px;font-size:11px;font-weight:600;border-top:1px solid #334155;';
+
+        card.append(hdr, subEl, listEl, ftrEl);
+        (document.body || document.documentElement).appendChild(card);
+
+        let etapas = [];
+        let autoTimer = null;
+
+        const ICONES = { pendente: '○', andamento: '⏳', concluido: '✅', pulado: '⏭️', erro: '❌' };
+        const CORES = { pendente: '#94a3b8', andamento: '#60a5fa', concluido: '#4ade80', pulado: '#64748b', erro: '#f87171' };
+
+        function renderEtapas() {
+            listEl.innerHTML = '';
+            for (const et of etapas) {
+                const row = document.createElement('div');
+                row.style.cssText = 'display:flex;align-items:flex-start;gap:7px;font-size:11.5px;';
+                const ic = document.createElement('span');
+                ic.textContent = ICONES[et.status] || '○';
+                ic.style.cssText = 'flex-shrink:0;width:16px;text-align:center;';
+                const txWrap = document.createElement('div');
+                txWrap.style.cssText = 'flex:1;min-width:0;';
+                const lb = document.createElement('span');
+                lb.textContent = et.label;
+                lb.style.cssText = `color:${CORES[et.status] || '#e2e8f0'};font-weight:${et.status === 'andamento' ? '700' : '500'};`;
+                txWrap.appendChild(lb);
+                if (et.detalhe) {
+                    const det = document.createElement('div');
+                    det.textContent = et.detalhe;
+                    det.style.cssText = 'font-size:10.5px;color:#94a3b8;margin-top:1px;word-break:break-word;';
+                    txWrap.appendChild(det);
+                }
+                row.append(ic, txWrap);
+                listEl.appendChild(row);
+            }
+        }
+
+        function setEtapas(novas) {
+            etapas = (Array.isArray(novas) ? novas : []).map((e, i) => ({
+                id: (typeof e === 'string' ? `et_${i}` : (e.id || `et_${i}`)),
+                label: (typeof e === 'string' ? e : (e.label || String(e.id || i))),
+                status: (typeof e === 'object' && e.status) ? e.status : 'pendente',
+                detalhe: (typeof e === 'object' && e.detalhe) ? e.detalhe : '',
+            }));
+            renderEtapas();
+        }
+
+        function setEtapa(idOuIdx, status, detalhe) {
+            const et = typeof idOuIdx === 'number'
+                ? etapas[idOuIdx]
+                : etapas.find(x => x.id === idOuIdx);
+            if (!et) return;
+            et.status = status || et.status;
+            if (detalhe !== undefined) et.detalhe = String(detalhe || '');
+            renderEtapas();
+        }
+
+        function addEtapa(id, label, status = 'pendente', detalhe = '') {
+            const exist = etapas.find(x => x.id === id);
+            if (exist) {
+                exist.label = label || exist.label;
+                exist.status = status;
+                exist.detalhe = detalhe;
+            } else {
+                etapas.push({ id, label, status, detalhe });
+            }
+            renderEtapas();
+        }
+
+        function setSubtitulo(txt) {
+            if (!txt) { subEl.style.display = 'none'; return; }
+            subEl.textContent = String(txt);
+            subEl.style.display = 'block';
+        }
+
+        function finalizar(ok, msg, autoFecharMs = 7000) {
+            if (autoTimer) clearTimeout(autoTimer);
+            ftrEl.style.display = 'block';
+            ftrEl.style.background = ok ? '#052e16' : '#450a0a';
+            ftrEl.style.color = ok ? '#86efac' : '#fca5a5';
+            ftrEl.textContent = msg || (ok ? '✅ Fluxo concluído.' : '❌ Fluxo interrompido com erro.');
+            if (ok && autoFecharMs > 0) {
+                autoTimer = setTimeout(() => { if (card.parentNode) card.remove(); }, autoFecharMs);
+            }
+        }
+
+        setEtapas(etapasIniciais);
+        return { el: card, setEtapas, setEtapa, addEtapa, setSubtitulo, finalizar, fechar: () => card.remove() };
+    }
+
+    window.PjeActionsUI = { montarDock, mostrarToast, criarCardProgresso, abrirModalEscolherDestinatarios, abrirModalEscolherModoModelo };
 })();
 ;
 
@@ -10604,12 +10728,34 @@
         const pid = String(idProc || (window.PjeActionsApi && window.PjeActionsApi.getIdProcesso()) || '');
         if (!pid) throw new Error('Processo não identificado');
 
-        const res = await executarTriagemGeral(pid);
+        const prog = (window.PjeActionsUI && typeof window.PjeActionsUI.criarCardProgresso === 'function')
+            ? window.PjeActionsUI.criarCardProgresso('🧭 Triagem em andamento…', [
+                { id: 'analise', label: 'Analisando Petição Inicial e anexos (B1..B14)', status: 'andamento' },
+            ])
+            : null;
+
+        let res;
+        try {
+            res = await executarTriagemGeral(pid);
+        } catch (errAnalise) {
+            if (prog) {
+                prog.setEtapa('analise', 'erro', errAnalise && errAnalise.message ? errAnalise.message : String(errAnalise));
+                prog.finalizar(false, '❌ Falha na análise da petição inicial.', 0);
+            }
+            throw errAnalise;
+        }
+
         const chaveFluxo = fluxoForcado || res.fluxoPrincipal;
         const cfgFluxos = carregarConfigFluxos();
         const cfg = cfgFluxos.find(f => f.id === chaveFluxo);
 
+        if (prog) {
+            prog.setEtapa('analise', 'concluido', res.numero ? `${res.numero} • ${res.competencia.slice(0, 55)}` : res.competencia.slice(0, 60));
+            prog.setSubtitulo(`Fluxo: ${(cfg && cfg.titulo) || chaveFluxo}`);
+        }
+
         if (cfg && cfg.ativo === false) {
+            if (prog) prog.finalizar(true, `⏭️ Fluxo [${cfg.titulo}] desativado nas configurações.`, 4000);
             _toast(`🧭 Triagem [${cfg.titulo}] está desativado nas configurações.`, '#64748b', 3600);
             return { ok: true, fluxo: chaveFluxo, acoes: [], triagem: res, desativado: true };
         }
@@ -10618,72 +10764,118 @@
             ? cfg.estagios.filter(e => e && e.ativo !== false)
             : [{ tipo: 'tri_comentario', ativo: true }];
 
+        const LABEL_EST = {
+            tri_comentario: 'Gravar relatório da Triagem no GIGS',
+            tri_marcar_aud: 'Marcar audiência (100% digital + pauta)',
+            tri_citacao: 'Citação (Domicílio Eletrônico / Comentário GIGS)',
+            tri_despacho_auto: 'Elaborar despacho automático',
+            tri_mov_aud: 'Movimentar para Aguardando Audiência',
+        };
+        if (prog) {
+            estagios.forEach((est, idx) => {
+                const lbl = est.tipo === 'pjeaction' ? `Ação: ${est.acaoNome || '-'}` : (LABEL_EST[est.tipo] || est.tipo);
+                prog.addEtapa(`est_${idx}`, lbl, 'pendente');
+            });
+        }
+
         const passos = [];
         let dataAud = res.dataAudiencia;
         let citacaoInfo = null;
 
-        for (const est of estagios) {
-            if (est.tipo === 'tri_comentario') {
-                if (!pularComentario) {
-                    await salvarComentarioGigs(pid);
-                    passos.push('comentario_gigs');
-                }
-            } else if (est.tipo === 'tri_marcar_aud') {
-                const audNova = await _marcarAudienciaSeNecessario(res.idProc);
-                const dataNova = audNova && (audNova.dataInicio || audNova.data || audNova.dataAudiencia);
-                if (!audNova && !dataAud) {
-                    _toast(`⚠️ Triagem [${chaveFluxo}] interrompida: falha ao marcar audiência.`, '#b45309', 4800);
-                    return { ok: false, fluxo: chaveFluxo, erro: 'Falha ao marcar audiência', acoes: passos, triagem: res };
-                }
-                dataAud = dataNova || dataAud;
-                passos.push('marcar_audiencia');
-            } else if (est.tipo === 'tri_citacao') {
-                const rCit = await _executarCitacaoPosTriagem(res, dataAud);
-                passos.push(...(rCit.acoes || []));
-                citacaoInfo = rCit.citacao;
-                if (!rCit.ok) {
-                    _toast(`⚠️ Triagem [${chaveFluxo}] interrompida na citação: ${rCit.erro}`, '#b45309', 4800);
-                    return { ok: false, fluxo: chaveFluxo, erro: rCit.erro, acoes: passos, triagem: res };
-                }
-            } else if (est.tipo === 'tri_despacho_auto') {
-                const isSegTerSex = citacaoInfo ? citacaoInfo.is_seg_ter_sex : (() => {
-                    const d = _diaSemanaPython(_parseDataObj(dataAud));
-                    return d === 0 || d === 1 || d === 4;
-                })();
-                if (chaveFluxo === 'bucket_c' && !isSegTerSex) {
-                    continue;
-                }
-                const chaveAto = chaveFluxo === 'bucket_b'
-                    ? (isSegTerSex ? 'ato_v100' : 'ato_100')
-                    : (chaveFluxo === 'bucket_c'
-                        ? 'ato_vpp'
-                        : (res.juizo100
-                            ? (isSegTerSex ? 'ato_v100' : 'ato_100')
-                            : (isSegTerSex ? 'ato_vpp' : 'ato_unap')));
-                await _executarDespachoTriagem(res.idProc, chaveAto);
-                passos.push(chaveAto);
-            } else if (est.tipo === 'tri_mov_aud') {
-                const isSegTerSexMov = citacaoInfo ? citacaoInfo.is_seg_ter_sex : (() => {
-                    const d = _diaSemanaPython(_parseDataObj(dataAud));
-                    return d === 0 || d === 1 || d === 4;
-                })();
-                if (chaveFluxo === 'bucket_c' && isSegTerSexMov) {
-                    continue;
-                }
-                const deveMov = !citacaoInfo || citacaoInfo.modoCitacao === 'todos_domicilio';
-                if (deveMov) {
-                    await _executarMovAudTriagem(res.idProc);
-                    passos.push('Ag Aud');
-                }
-            } else if (est.tipo === 'pjeaction' && est.acaoNome) {
-                if (window.PjeActionsApi && typeof window.PjeActionsApi.executarPorNome === 'function') {
-                    await window.PjeActionsApi.executarPorNome(est.acaoNome, { toastFn: _toast });
-                    passos.push(est.acaoNome);
+        try {
+            for (let idx = 0; idx < estagios.length; idx++) {
+                const est = estagios[idx];
+                const etId = `est_${idx}`;
+                if (prog) prog.setEtapa(etId, 'andamento');
+
+                if (est.tipo === 'tri_comentario') {
+                    if (!pularComentario) {
+                        await salvarComentarioGigs(pid);
+                        passos.push('comentario_gigs');
+                        if (prog) prog.setEtapa(etId, 'concluido', 'Relatório salvo');
+                    } else if (prog) {
+                        prog.setEtapa(etId, 'pulado');
+                    }
+                } else if (est.tipo === 'tri_marcar_aud') {
+                    const audNova = await _marcarAudienciaSeNecessario(res.idProc);
+                    const dataNova = audNova && (audNova.dataInicio || audNova.data || audNova.dataAudiencia);
+                    if (!audNova && !dataAud) {
+                        if (prog) {
+                            prog.setEtapa(etId, 'erro', 'Falha ao marcar audiência');
+                            prog.finalizar(false, '❌ Interrompido: falha ao marcar audiência.', 0);
+                        }
+                        _toast(`⚠️ Triagem [${chaveFluxo}] interrompida: falha ao marcar audiência.`, '#b45309', 4800);
+                        return { ok: false, fluxo: chaveFluxo, erro: 'Falha ao marcar audiência', acoes: passos, triagem: res };
+                    }
+                    dataAud = dataNova || dataAud;
+                    passos.push('marcar_audiencia');
+                    if (prog) prog.setEtapa(etId, 'concluido', dataAud ? `Data: ${String(dataAud).slice(0, 10)}` : 'OK');
+                } else if (est.tipo === 'tri_citacao') {
+                    const rCit = await _executarCitacaoPosTriagem(res, dataAud);
+                    passos.push(...(rCit.acoes || []));
+                    citacaoInfo = rCit.citacao;
+                    if (!rCit.ok) {
+                        if (prog) {
+                            prog.setEtapa(etId, 'erro', rCit.erro);
+                            prog.finalizar(false, `❌ Interrompido na citação: ${rCit.erro}`, 0);
+                        }
+                        _toast(`⚠️ Triagem [${chaveFluxo}] interrompida na citação: ${rCit.erro}`, '#b45309', 4800);
+                        return { ok: false, fluxo: chaveFluxo, erro: rCit.erro, acoes: passos, triagem: res };
+                    }
+                    if (prog) prog.setEtapa(etId, 'concluido', (rCit.acoes || []).join(' → '));
+                } else if (est.tipo === 'tri_despacho_auto') {
+                    const isSegTerSex = citacaoInfo ? citacaoInfo.is_seg_ter_sex : (() => {
+                        const d = _diaSemanaPython(_parseDataObj(dataAud));
+                        return d === 0 || d === 1 || d === 4;
+                    })();
+                    if (chaveFluxo === 'bucket_c' && !isSegTerSex) {
+                        if (prog) prog.setEtapa(etId, 'pulado', 'Qua/qui sem despacho');
+                        continue;
+                    }
+                    const chaveAto = chaveFluxo === 'bucket_b'
+                        ? (isSegTerSex ? 'ato_v100' : 'ato_100')
+                        : (chaveFluxo === 'bucket_c'
+                            ? 'ato_vpp'
+                            : (res.juizo100
+                                ? (isSegTerSex ? 'ato_v100' : 'ato_100')
+                                : (isSegTerSex ? 'ato_vpp' : 'ato_unap')));
+                    await _executarDespachoTriagem(res.idProc, chaveAto);
+                    passos.push(chaveAto);
+                    if (prog) prog.setEtapa(etId, 'concluido', chaveAto);
+                } else if (est.tipo === 'tri_mov_aud') {
+                    const isSegTerSexMov = citacaoInfo ? citacaoInfo.is_seg_ter_sex : (() => {
+                        const d = _diaSemanaPython(_parseDataObj(dataAud));
+                        return d === 0 || d === 1 || d === 4;
+                    })();
+                    if (chaveFluxo === 'bucket_c' && isSegTerSexMov) {
+                        if (prog) prog.setEtapa(etId, 'pulado', 'Mantido concluso (ato_vpp)');
+                        continue;
+                    }
+                    const deveMov = !citacaoInfo || citacaoInfo.modoCitacao === 'todos_domicilio';
+                    if (deveMov) {
+                        await _executarMovAudTriagem(res.idProc);
+                        passos.push('Ag Aud');
+                        if (prog) prog.setEtapa(etId, 'concluido', 'Aguardando Audiência');
+                    } else if (prog) {
+                        prog.setEtapa(etId, 'pulado', 'Aguardando citação correio');
+                    }
+                } else if (est.tipo === 'pjeaction' && est.acaoNome) {
+                    if (window.PjeActionsApi && typeof window.PjeActionsApi.executarPorNome === 'function') {
+                        await window.PjeActionsApi.executarPorNome(est.acaoNome, { toastFn: _toast });
+                        passos.push(est.acaoNome);
+                        if (prog) prog.setEtapa(etId, 'concluido', est.acaoNome);
+                    }
                 }
             }
+        } catch (errEst) {
+            if (prog) {
+                prog.finalizar(false, `❌ Erro: ${errEst && errEst.message ? errEst.message : String(errEst)}`, 0);
+            }
+            throw errEst;
         }
 
         const tituloFl = (cfg && cfg.titulo) || chaveFluxo;
+        if (prog) prog.finalizar(true, `✅ Triagem concluída (${passos.length} etapa(s)).`, 8000);
         const passosTxt = passos.join(' → ');
         _toast(
             `🧭 Triagem [${tituloFl}]\n${res.fluxoExplicito}${passosTxt ? '\nEtapas: ' + passosTxt : ''}`,

@@ -2896,5 +2896,129 @@
 
     window.PjeActionsUiEscolherDestinatarios = abrirModalEscolherDestinatarios;
     window.PjeActionsUiEscolherModoModelo = abrirModalEscolherModoModelo;
-    window.PjeActionsUI = { montarDock, mostrarToast, abrirModalEscolherDestinatarios, abrirModalEscolherModoModelo };
+    function criarCardProgresso(titulo, etapasIniciais = []) {
+        const CARD_ID = 'pjeactions-progresso-card';
+        const antigo = document.getElementById(CARD_ID);
+        if (antigo) antigo.remove();
+
+        const card = document.createElement('div');
+        card.id = CARD_ID;
+        card.style.cssText =
+            'position:fixed;bottom:16px;left:16px;z-index:2147483646;min-width:290px;max-width:430px;' +
+            'background:#0f172a;color:#e2e8f0;border:1px solid #334155;border-radius:10px;' +
+            'box-shadow:0 10px 28px rgba(0,0,0,.45);font:12px/1.4 system-ui,-apple-system,sans-serif;' +
+            'overflow:hidden;';
+
+        const hdr = document.createElement('div');
+        hdr.style.cssText =
+            'display:flex;align-items:center;justify-content:space-between;gap:8px;' +
+            'padding:8px 11px;background:#1e293b;border-bottom:1px solid #334155;';
+        const titEl = document.createElement('div');
+        titEl.textContent = String(titulo || 'Executando rotina…');
+        titEl.style.cssText = 'font-weight:700;font-size:12px;color:#f8fafc;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;';
+        const btnX = document.createElement('button');
+        btnX.type = 'button';
+        btnX.textContent = '✕';
+        btnX.title = 'Fechar';
+        btnX.style.cssText = 'background:transparent;border:none;color:#94a3b8;font:700 12px system-ui;cursor:pointer;padding:0 4px;';
+        btnX.onclick = () => card.remove();
+        hdr.append(titEl, btnX);
+
+        const subEl = document.createElement('div');
+        subEl.style.cssText = 'display:none;padding:5px 11px 0;font-size:11px;color:#93c5fd;';
+
+        const listEl = document.createElement('div');
+        listEl.style.cssText = 'padding:8px 11px;display:flex;flex-direction:column;gap:5px;';
+
+        const ftrEl = document.createElement('div');
+        ftrEl.style.cssText = 'display:none;padding:6px 11px;font-size:11px;font-weight:600;border-top:1px solid #334155;';
+
+        card.append(hdr, subEl, listEl, ftrEl);
+        (document.body || document.documentElement).appendChild(card);
+
+        let etapas = [];
+        let autoTimer = null;
+
+        const ICONES = { pendente: '○', andamento: '⏳', concluido: '✅', pulado: '⏭️', erro: '❌' };
+        const CORES = { pendente: '#94a3b8', andamento: '#60a5fa', concluido: '#4ade80', pulado: '#64748b', erro: '#f87171' };
+
+        function renderEtapas() {
+            listEl.innerHTML = '';
+            for (const et of etapas) {
+                const row = document.createElement('div');
+                row.style.cssText = 'display:flex;align-items:flex-start;gap:7px;font-size:11.5px;';
+                const ic = document.createElement('span');
+                ic.textContent = ICONES[et.status] || '○';
+                ic.style.cssText = 'flex-shrink:0;width:16px;text-align:center;';
+                const txWrap = document.createElement('div');
+                txWrap.style.cssText = 'flex:1;min-width:0;';
+                const lb = document.createElement('span');
+                lb.textContent = et.label;
+                lb.style.cssText = `color:${CORES[et.status] || '#e2e8f0'};font-weight:${et.status === 'andamento' ? '700' : '500'};`;
+                txWrap.appendChild(lb);
+                if (et.detalhe) {
+                    const det = document.createElement('div');
+                    det.textContent = et.detalhe;
+                    det.style.cssText = 'font-size:10.5px;color:#94a3b8;margin-top:1px;word-break:break-word;';
+                    txWrap.appendChild(det);
+                }
+                row.append(ic, txWrap);
+                listEl.appendChild(row);
+            }
+        }
+
+        function setEtapas(novas) {
+            etapas = (Array.isArray(novas) ? novas : []).map((e, i) => ({
+                id: (typeof e === 'string' ? `et_${i}` : (e.id || `et_${i}`)),
+                label: (typeof e === 'string' ? e : (e.label || String(e.id || i))),
+                status: (typeof e === 'object' && e.status) ? e.status : 'pendente',
+                detalhe: (typeof e === 'object' && e.detalhe) ? e.detalhe : '',
+            }));
+            renderEtapas();
+        }
+
+        function setEtapa(idOuIdx, status, detalhe) {
+            const et = typeof idOuIdx === 'number'
+                ? etapas[idOuIdx]
+                : etapas.find(x => x.id === idOuIdx);
+            if (!et) return;
+            et.status = status || et.status;
+            if (detalhe !== undefined) et.detalhe = String(detalhe || '');
+            renderEtapas();
+        }
+
+        function addEtapa(id, label, status = 'pendente', detalhe = '') {
+            const exist = etapas.find(x => x.id === id);
+            if (exist) {
+                exist.label = label || exist.label;
+                exist.status = status;
+                exist.detalhe = detalhe;
+            } else {
+                etapas.push({ id, label, status, detalhe });
+            }
+            renderEtapas();
+        }
+
+        function setSubtitulo(txt) {
+            if (!txt) { subEl.style.display = 'none'; return; }
+            subEl.textContent = String(txt);
+            subEl.style.display = 'block';
+        }
+
+        function finalizar(ok, msg, autoFecharMs = 7000) {
+            if (autoTimer) clearTimeout(autoTimer);
+            ftrEl.style.display = 'block';
+            ftrEl.style.background = ok ? '#052e16' : '#450a0a';
+            ftrEl.style.color = ok ? '#86efac' : '#fca5a5';
+            ftrEl.textContent = msg || (ok ? '✅ Fluxo concluído.' : '❌ Fluxo interrompido com erro.');
+            if (ok && autoFecharMs > 0) {
+                autoTimer = setTimeout(() => { if (card.parentNode) card.remove(); }, autoFecharMs);
+            }
+        }
+
+        setEtapas(etapasIniciais);
+        return { el: card, setEtapas, setEtapa, addEtapa, setSubtitulo, finalizar, fechar: () => card.remove() };
+    }
+
+    window.PjeActionsUI = { montarDock, mostrarToast, criarCardProgresso, abrirModalEscolherDestinatarios, abrirModalEscolherModoModelo };
 })();

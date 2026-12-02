@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PJe Actions API
 // @namespace    http://tampermonkey.net/
-// @version      1.3.3
+// @version      1.3.4
 // @description  Ações automatizadas do PJe via API REST + integração sob demanda de PJeTools, HCalc e PJe Probe
 // @author       Silas
 // @updateURL    https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/pjeactions.user.js
@@ -39,7 +39,7 @@
 // @require      https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.16.105/pdf.min.js
 // @require      https://unpkg.com/pdf-lib@1.17.1/dist/pdf-lib.min.js
 // @require      https://unpkg.com/tesseract.js@5.1.1/dist/tesseract.min.js
-// @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/84b807fcfdac/Script/pjeactions/modulos_bundle.js?v=1.3.3
+// @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/24f52569141f/Script/pjeactions/modulos_bundle.js?v=1.3.4
 // @run-at       document-idle
 // ==/UserScript==
 
@@ -69,7 +69,7 @@
     if (document.documentElement.getAttribute('data-pjeactions-boot')) return;
     document.documentElement.setAttribute('data-pjeactions-boot', '1');
 
-    console.log('[PJeActions] v1.3.3 iniciado (bundle único: PJeTools v2.6.106, HCalc v3.1.94, Probe v2.3)');
+    console.log('[PJeActions] v1.3.4 iniciado (bundle único: PJeTools v2.6.106, HCalc v3.1.94, Robô PJe, Probe v2.3)');
 
     // ── AUD (pode rodar em iframe) ──
     if (isAud) {
@@ -342,6 +342,7 @@
             // Ao trocar de processo/rota, limpa cache compartilhado e instâncias anteriores
             try { window.PjeActionsApi?.invalidarCacheTimeline?.(); } catch (_) {}
             try { if (typeof window.invalidarCacheTimeline === 'function') window.invalidarCacheTimeline(); } catch (_) {}
+            try { window.PjeRobo?.resetarExecucaoAuto?.(); } catch (_) {}
             if (window.PJeState && window.PJeState.dispose) {
                 window.PJeState.dispose();
             }
@@ -371,6 +372,16 @@
             const pronto = document.querySelector('pje-cabecalho-processo, pje-cabecalho, li.tl-item-container');
             if (pronto && window.PjeActionsUI && typeof window.PjeActionsUI.montarDock === 'function') {
                 window.PjeActionsUI.montarDock();
+                if (window.PjeRobo && typeof window.PjeRobo.executarRegrasAoAbrir === 'function') {
+                    const mProc = path.match(/\/processo\/(\d+)\/detalhe/);
+                    if (mProc) {
+                        setTimeout(() => {
+                            window.PjeRobo.executarRegrasAoAbrir(mProc[1]).catch(err =>
+                                console.error('[PJeActions] Erro no Robô PJe automático:', err)
+                            );
+                        }, 600);
+                    }
+                }
             } else {
                 setTimeout(tentar, 250);
             }

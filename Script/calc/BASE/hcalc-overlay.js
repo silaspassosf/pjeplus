@@ -69,7 +69,7 @@
             s.id = 'hcalc-btn-style';
             s.innerText = `
         #hcalc-floating-wrap {
-            position: fixed; bottom: 20px; right: 20px; z-index: 99999;
+            position: fixed; bottom: 60px; right: 20px; z-index: 99999;
             display: flex; flex-direction: column; gap: 6px; align-items: stretch;
         }
         #btn-abrir-homologacao {

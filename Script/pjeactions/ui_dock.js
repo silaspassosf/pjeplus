@@ -1397,12 +1397,20 @@
         } catch (_) {}
 
         const hdr = document.createElement('div');
-        hdr.style.cssText = 'padding:8px 10px;background:#f8fafc;border-bottom:1px solid #e2e8f0;display:flex;align-items:center;gap:5px;';
+        hdr.style.cssText = 'padding:8px 10px;background:#f8fafc;border-bottom:1px solid #e2e8f0;display:flex;align-items:center;flex-wrap:wrap;gap:5px;';
         const inpBusca = document.createElement('input');
         inpBusca.type = 'search';
         inpBusca.placeholder = 'Buscar ação...';
         inpBusca.title = 'Buscar ação (Enter executa a 1ª)';
         inpBusca.style.cssText = 'flex:1;min-width:95px;max-width:175px;padding:5px 7px;border:1px solid #cbd5e1;border-radius:6px;font-size:12px;outline:none;';
+
+        const btnModulos = document.createElement('button');
+        btnModulos.id = 'pjeactions-btn-modulos';
+        btnModulos.type = 'button';
+        btnModulos.textContent = '🧩 Módulos';
+        btnModulos.title = 'Carregar PJeTools, HCalc e Probe (empilhados sem sobreposição)';
+        btnModulos.style.cssText = 'padding:5px 8px;border:1px solid #c7d2fe;border-radius:6px;background:#eef2ff;color:#3730a3;' +
+            'font-size:11px;font-weight:700;cursor:pointer;white-space:nowrap;';
 
         const btnNovoTop = document.createElement('button');
         btnNovoTop.type = 'button';
@@ -1429,7 +1437,7 @@
         btnLimpar.style.cssText = 'padding:5px 7px;border:1px solid #fecaca;border-radius:6px;background:#fff5f5;color:#b91c1c;' +
             'font-size:11px;font-weight:600;cursor:pointer;white-space:nowrap;';
 
-        hdr.append(inpBusca, btnNovoTop, btnTodos, btnLimpar, btnCfg);
+        hdr.append(inpBusca, btnModulos, btnNovoTop, btnTodos, btnLimpar, btnCfg);
 
         const tabsBar = document.createElement('div');
         tabsBar.style.cssText = 'display:flex;border-bottom:1px solid #e2e8f0;background:#f1f5f9;padding:0 6px;gap:2px;overflow-x:auto;';
@@ -1546,6 +1554,35 @@
             if (aberto) {
                 render();
                 setTimeout(() => inpBusca.focus(), 50);
+            }
+        });
+
+        function atualizarEstadoBtnModulos() {
+            const apiMod = window.PjeActionsModulos;
+            const ativo = !!(apiMod && typeof apiMod.estaCarregado === 'function' && apiMod.estaCarregado());
+            btnModulos.textContent = ativo ? '🧩 Módulos ✓' : '🧩 Módulos';
+            btnModulos.style.background = ativo ? '#dcfce7' : '#eef2ff';
+            btnModulos.style.borderColor = ativo ? '#86efac' : '#c7d2fe';
+            btnModulos.style.color = ativo ? '#166534' : '#3730a3';
+        }
+        atualizarEstadoBtnModulos();
+
+        btnModulos.addEventListener('click', () => {
+            const apiMod = window.PjeActionsModulos;
+            if (!apiMod || typeof apiMod.carregarTodos !== 'function') {
+                mostrarToast('⚠️ Integrador de módulos indisponível. Atualize o userscript PJe Actions API.', '#b45309', 4500);
+                return;
+            }
+            const res = apiMod.carregarTodos();
+            atualizarEstadoBtnModulos();
+            const carregados = [];
+            if (res.pjetools) carregados.push('PJeTools');
+            if (res.hcalc) carregados.push('HCalc');
+            if (res.probe) carregados.push('Probe');
+            if (carregados.length) {
+                mostrarToast(`🧩 Módulos carregados: ${carregados.join(' · ')}`, '#166534', 3200);
+            } else {
+                mostrarToast('⚠️ Nenhum módulo respondeu ao carregamento.', '#b45309', 4000);
             }
         });
 

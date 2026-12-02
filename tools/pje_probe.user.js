@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PJe Probe
 // @namespace    pjeplus.probe
-// @version      2.2
+// @version      2.3
 // @description  Botao PROBE v2.2: grava seletores estaveis, endpoints API completos (fetch/XHR/form-submit, payload + headers sanitizados + shape JSON ou content-type, incluindo iframes same-origin) e hovers maisPJe. Compativel com *.jus.br, cav.receita.fazenda.gov.br e *.acesso.gov.br. Sobrevive a navegacao/origens diferentes via GM_setValue.
 // @updateURL    https://raw.githubusercontent.com/silaspassosf/pjeplus/main/tools/pje_probe.user.js
 // @downloadURL  https://raw.githubusercontent.com/silaspassosf/pjeplus/main/tools/pje_probe.user.js
@@ -15,10 +15,14 @@
 // @grant        GM_getValue
 // @grant        GM_deleteValue
 // ==/UserScript==
-(function pjeProbe() {
+(function pjeProbeBootstrap() {
   'use strict';
 
-  if (unsafeWindow.__pjeProbe) return;
+  function pjeProbe() {
+  'use strict';
+
+  var hostWin = (typeof unsafeWindow !== 'undefined') ? unsafeWindow : window;
+  if (hostWin.__pjeProbe) return;
 
   var STORAGE_KEY = '__pjeProbeState_v2__';
   var SENSIVEIS_RE = /(senha|chave|password|passwd|secret|token|authorization|cookie|otp|totp|pin)/i;
@@ -36,7 +40,7 @@
     patchedWindows: [],
     iframeTimer: null,
   };
-  unsafeWindow.__pjeProbe = state;
+  hostWin.__pjeProbe = state;
 
   // ── Persistencia cross-origin (GM_setValue) ───────────────────────────
 
@@ -751,9 +755,10 @@
   var COLOR_TEXT = '#cdd6f4';
 
   var btn = document.createElement('button');
+  btn.id = 'pje-probe-btn';
   btn.setAttribute('data-pje-probe-ui', '1');
-  btn.textContent = '● PROBE v2.2';
-  btn.style.cssText = 'position:fixed;bottom:16px;right:16px;z-index:2147483647;' +
+  btn.textContent = '● PROBE v2.3';
+  btn.style.cssText = 'position:fixed;bottom:16px;right:20px;z-index:2147483647;' +
     'padding:10px 18px;border:none;border-radius:20px;font:600 13px monospace;' +
     'background:' + COLOR_IDLE + ';color:' + COLOR_TEXT + ';box-shadow:0 4px 16px rgba(0,0,0,.4);cursor:pointer;';
   document.body.appendChild(btn);
@@ -798,7 +803,7 @@
       Object.keys(state.hovers).length + ' hov)';
     btn.style.background = COLOR_DONE;
     setTimeout(function () {
-      btn.textContent = '● PROBE v2.2';
+      btn.textContent = '● PROBE v2.3';
       btn.style.background = COLOR_IDLE;
     }, 2500);
   }
@@ -812,5 +817,28 @@
   if (salvo && salvo.recording) {
     iniciarGravacao(salvo);
     console.log('[PJE_PROBE] gravacao retomada (' + salvo.selectors.length + ' sel / ' + Object.keys(salvo.endpoints).length + ' ep).');
+  }
+  }
+
+  window.PjeProbeInit = pjeProbe;
+
+  var hostedInActions = false;
+  try {
+    hostedInActions = !!(
+      window.__pjeActionsHost ||
+      (typeof GM_info !== 'undefined' && GM_info.script && /PJe Actions/i.test(GM_info.script.name || ''))
+    );
+  } catch (e) {}
+
+  var hasActiveRecording = false;
+  try {
+    if (typeof GM_getValue === 'function') {
+      var raw = GM_getValue('__pjeProbeState_v2__', null);
+      hasActiveRecording = !!(raw && JSON.parse(raw).recording);
+    }
+  } catch (e) {}
+
+  if (!hostedInActions || hasActiveRecording) {
+    pjeProbe();
   }
 })();

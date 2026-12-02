@@ -20,7 +20,7 @@
 
         const painel = document.createElement('div');
         painel.id = 'pjetools-painel';
-        painel.style.cssText = `position:fixed;bottom:170px;right:20px;z-index:99999;` +
+        painel.style.cssText = `position:fixed;bottom:142px;right:20px;z-index:99999;` +
             `background:#fff;border:2px solid #333;border-radius:8px;` +
             `box-shadow:0 4px 16px rgba(0,0,0,.2);padding:6px 10px;font-family:sans-serif;` +
             `min-width:140px;user-select:none;transition:padding .15s ease, min-width .15s ease;`;
@@ -33,7 +33,8 @@
             `gap:8px;padding-bottom:0;`;
 
         const textoTitulo = document.createElement('span');
-        textoTitulo.textContent = '🛠️ PJeTools v2.6.75';
+        const versaoPainel = window.__pjeToolsVersion || '2.6.106';
+        textoTitulo.textContent = `🛠️ PJeTools v${versaoPainel}`;
 
         const setaToggle = document.createElement('span');
         setaToggle.id = 'pjetools-painel-seta';

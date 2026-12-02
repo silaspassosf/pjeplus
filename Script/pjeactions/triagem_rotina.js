@@ -241,7 +241,7 @@
     function _extrairCepParte(parte) {
         if (!parte || typeof parte !== 'object') return '';
         const end = parte.endereco || (Array.isArray(parte.enderecos) ? parte.enderecos[0] : null) || {};
-        return String(end.cep || parte.cep || '').replace(/\D/g, '');
+        return String(end.nroCep || end.cep || parte.nroCep || parte.cep || '').replace(/\D/g, '');
     }
 
     function _extrairDocParte(parte) {
@@ -434,10 +434,10 @@
 
         const [resProc, resPartes, tlRaw, resAud, resAssoc] = await Promise.all([
             api.pjeFetch(`/pje-comum-api/api/processos/id/${idProc}`).catch(() => ({ data: {} })),
-            api.pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/partes`).catch(() => ({ data: {} })),
+            api.pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/partes`, { params: { retornaEndereco: 'true' } }).catch(() => ({ data: {} })),
             api.getTimelineCacheada(idProc).catch(() => []),
             api.pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/audiencias`).catch(() => ({ data: [] })),
-            api.pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/associados`).catch(() => ({ data: [] })),
+            api.pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/processosAssociados`).catch(() => ({ data: [] })),
         ]);
 
         const proc = (resProc && resProc.data && typeof resProc.data === 'object') ? resProc.data : {};
@@ -457,10 +457,43 @@
         }) || docsCrono[0] || null;
 
         const idInicial = docInicial ? (docInicial.id || docInicial.idDocumento) : null;
-        const textoInicial = idInicial ? await _baixarTextoDocumento(idProc, idInicial, 14) : '';
+        // Lê toda a Petição Inicial (até 80 páginas) para nunca cortar a seção "DOS PEDIDOS"
+        const textoInicial = idInicial ? await _baixarTextoDocumento(idProc, idInicial, 80) : '';
         const textoNorm = _norm(textoInicial);
 
-        const anexosIniciais = docsCrono.slice(0, 25).map(d => ({
+        // Anexos da Petição Inicial: prioridade para docInicial.anexos (paridade com bianca/triagem/coleta.py),
+        // fallback para idDocumentoPai === idInicial e documentos juntados na mesma data da inicial
+        const dataPi = String((docInicial && (docInicial.data || docInicial.dataJuntada)) || '').slice(0, 10);
+        const anexosRaw = [];
+        const seenAnx = new Set();
+        const addAnx = (d) => {
+            if (!d || typeof d !== 'object') return;
+            const idA = String(d.id || d.idDocumento || d.idUnicoDocumento || '');
+            const key = idA || `${d.tipo || ''}|${d.titulo || ''}`;
+            if (seenAnx.has(key)) return;
+            seenAnx.add(key);
+            anexosRaw.push({
+                id: d.id || d.idDocumento || null,
+                tipo: String(d.tipo || d.tipoDocumento || ''),
+                titulo: String(d.titulo || d.descricao || ''),
+            });
+        };
+        if (docInicial && Array.isArray(docInicial.anexos)) {
+            docInicial.anexos.forEach(addAnx);
+        }
+        for (const d of docsCrono) {
+            if (Array.isArray(d.anexos)) {
+                const ehMesmaData = dataPi && String(d.data || d.dataJuntada || '').slice(0, 10) === dataPi;
+                if (d === docInicial || ehMesmaData) d.anexos.forEach(addAnx);
+            }
+            if (idInicial && d.idDocumentoPai && String(d.idDocumentoPai) === String(idInicial)) {
+                addAnx(d);
+            }
+            if (dataPi && d !== docInicial && String(d.data || d.dataJuntada || '').slice(0, 10) === dataPi) {
+                addAnx(d);
+            }
+        }
+        const anexosIniciais = anexosRaw.length ? anexosRaw : docsCrono.slice(0, 25).map(d => ({
             id: d.id || d.idDocumento,
             tipo: String(d.tipo || d.tipoDocumento || ''),
             titulo: String(d.titulo || d.descricao || ''),
@@ -470,10 +503,34 @@
         const okItens = [];
         const flags = new Set();
 
-        // B1_DOCS
-        const titulosAnexos = anexosIniciais.map(a => _norm(`${a.tipo} ${a.titulo}`));
-        const temProcuracao = titulosAnexos.some(t => /\b(procuracao|substabelecimento|mandato)\b/.test(t));
-        const temIdentidade = titulosAnexos.some(t => /\b(rg|cnh|cpf|ctps|identidade|documento pessoal|doc pessoal|doc\.? pessoal|documento de identificacao|comprovante)\b/.test(t));
+        // B1_DOCS (títulos dos anexos + fallback de conteúdo da procuração para detectar RG/CNH anexado junto)
+        const reProc = /\b(procuracao|substabelecimento|mandato)\b/;
+        const reIdTit = /\b(rg|cnh|cpf|ctps|identidade|documento pessoal|doc pessoal|doc\.?\s*pessoal|documento de identificacao|carteira de trabalho|identificacao|comprovante de residencia|documentos pessoais)\b/;
+        const reIdConteudo = /\b(carteira de identidade|registro geral|carteira nacional de habilitacao|cnh|orgao expedidor|ssp\s*[/-]?\s*[a-z]{2}|detran|filiacao|naturalidade|carteira de trabalho|ctps|documento de identificacao)\b/;
+
+        let temProcuracao = false;
+        let temIdentidade = false;
+        const anexosProcIds = [];
+        for (const a of anexosIniciais) {
+            const rot = _norm(`${a.tipo} ${a.titulo}`);
+            if (reProc.test(rot)) {
+                temProcuracao = true;
+                if (a.id) anexosProcIds.push(a.id);
+            }
+            if (reIdTit.test(rot)) {
+                temIdentidade = true;
+            }
+        }
+        // Fallback igual ao Python: se há procuração mas não achou identidade pelo título, verifica o conteúdo da procuração
+        if (temProcuracao && !temIdentidade && anexosProcIds.length) {
+            for (const idAnx of anexosProcIds.slice(0, 2)) {
+                const txtAnx = _norm(await _baixarTextoDocumento(idProc, idAnx, 6).catch(() => ''));
+                if (txtAnx && reIdConteudo.test(txtAnx)) {
+                    temIdentidade = true;
+                    break;
+                }
+            }
+        }
         if (!temProcuracao || !temIdentidade) {
             const faltando = [];
             if (!temProcuracao) faltando.push('procuração');
@@ -538,8 +595,17 @@
             flags.add('segredo');
         }
 
-        // B6_TUTELA
-        if (/\b(tutela de urgencia|tutela provisoria|tutela antecipada|pedido liminar|medida liminar|liminarmente)\b/.test(textoNorm)) {
+        // B6_TUTELA (paridade com bianca/triagem/regras.py: busca apenas na seção de pedidos e no cabeçalho)
+        const idxPedidosTut = Math.max(
+            textoNorm.lastIndexOf('dos pedidos'),
+            textoNorm.lastIndexOf('pedidos'),
+            textoNorm.lastIndexOf('requerimentos'),
+            textoNorm.length - 4000,
+        );
+        const secPedidosTut = textoNorm.slice(Math.max(0, idxPedidosTut));
+        const cabecalhoTut = textoNorm.slice(0, 3000);
+        const reTutela = /\b(tutela de urgencia|tutela urgencia|tutela antecipada|tutela provisoria|tutela de evidencia|tutela cautelar|medida liminar|pedido liminar|medida cautelar|medida de urgencia|tutela liminar|art\.?\s*300|art\.?\s*305|art\.?\s*311)\b/;
+        if (reTutela.test(secPedidosTut) || reTutela.test(cabecalhoTut)) {
             alertas.push('Tutela provisória: pedido de tutela provisória / liminar detectado; encaminhar para despacho');
             flags.add('b6_tutela');
         }
@@ -554,14 +620,21 @@
             okItens.push(`Juízo 100% digital: ${juizo100 ? 'ativo' : 'inativo'}`);
         }
 
-        // B8_PEDIDOS
+        // B8_PEDIDOS (paridade com bianca/triagem/regras.py: seção de pedidos com fallback para últimos 6000 chars)
         const idxPedidos = Math.max(
             textoNorm.lastIndexOf('dos pedidos'),
+            textoNorm.lastIndexOf('requerimentos finais'),
             textoNorm.lastIndexOf('requer a condenacao'),
             textoNorm.lastIndexOf('diante do exposto'),
         );
-        const trechoPedidos = idxPedidos >= 0 ? textoInicial.slice(idxPedidos) : textoInicial.slice(-4000);
-        const valoresNoPedido = trechoPedidos.match(/R\$\s*[\d.,]+/gi) || [];
+        const trechoInicialPed = (idxPedidos >= 0 && (textoInicial.length - idxPedidos) >= 400)
+            ? textoInicial.slice(idxPedidos)
+            : textoInicial.slice(-6000);
+        let valoresNoPedido = trechoInicialPed.match(/R\$\s*[\d.,]+/gi) || [];
+        if (valoresNoPedido.length < 2 && textoInicial.length > trechoInicialPed.length) {
+            const valoresFim = textoInicial.slice(-8000).match(/R\$\s*[\d.,]+/gi) || [];
+            if (valoresFim.length > valoresNoPedido.length) valoresNoPedido = valoresFim;
+        }
         if (valoresNoPedido.length === 0) {
             alertas.push('Pedidos liquidados: nenhum valor em R$ identificado na seção de pedidos (art. 840 §1º CLT)');
             flags.add('c_pedidos');

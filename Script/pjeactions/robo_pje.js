@@ -293,6 +293,7 @@
                 { origem: 'modulo', id: 'mod_argos_nova', nome: 'Argos: Nova', label: '⚖️ Argos: Nova' },
                 { origem: 'modulo', id: 'mod_argos_poupa', nome: 'Argos: Poupa', label: '⚖️ Argos: Poupa' },
                 { origem: 'modulo', id: 'mod_debito', nome: 'Registrar Débito', label: '💰 Registrar Débito' },
+                { origem: 'modulo', id: 'mod_triagem_executar_fluxo', nome: 'Triagem: Executar fluxo automático', label: '⚡ Triagem: Executar fluxo automático' },
                 { origem: 'modulo', id: 'mod_triagem_comentar', nome: 'Triagem: Salvar comentário GIGS', label: '📝 Triagem: Salvar comentário GIGS' },
                 { origem: 'modulo', id: 'mod_triagem_copiar', nome: 'Triagem: Copiar relatório', label: '📋 Triagem: Copiar relatório' },
             ],
@@ -360,6 +361,12 @@
                 case 'mod_argos_nova': window.executarArgos?.(); return { ok: true };
                 case 'mod_argos_poupa': window.executarArgosPoupa?.(); return { ok: true };
                 case 'mod_debito': window.PjeRegistrarDebito?.executar?.(); return { ok: true };
+                case 'mod_triagem_executar_fluxo':
+                    if (window.PjeTriagem && typeof window.PjeTriagem.executarFluxoAutomatico === 'function') {
+                        await window.PjeTriagem.executarFluxoAutomatico();
+                        return { ok: true };
+                    }
+                    throw new Error('PjeTriagem não disponível');
                 case 'mod_triagem_comentar':
                     if (window.PjeTriagem && typeof window.PjeTriagem.salvarComentarioGigs === 'function') {
                         await window.PjeTriagem.salvarComentarioGigs();

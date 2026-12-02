@@ -1,9 +1,14 @@
 'use strict';
-// Script/pjeactions/triagem_rotina.js — Migração do módulo Bianca/Triagem para o Robô PJe (PJeActions)
+// Script/pjeactions/triagem_rotina.js — Migração completa do módulo Bianca/Triagem para o Robô PJe (PJeActions)
 // Arquitetura:
-//   1) Rotina geral `triagem_inicial` registrada em window.PjeRobo (coleta + regras B1..B14 via API, com cache por idProc)
-//   2) Ações pós-triagem (fluxos) como regras separadas no Robô PJe, filtrando pelo parâmetro da rotina
-//      (ex.: b2_incompetencia, e_menor, c_pedidos, d_docs, b6_tutela, b1_normal, pjdp, segredo, art611b, ...)
+//   1) Função geral de triagem (`executarTriagemGeral` / rotina `triagem_inicial`): coleta via API + regras B1..B14 + def_citacao.
+//   2) Fluxos pós-triagem separados (`FLUXOS_TRIAGEM`: b2_incompetencia, e_menor, c_pedidos, d_docs, b6_tutela,
+//      carta_precatoria, bucket_a, bucket_b, bucket_c, bucket_d), cada um encapsulando suas ações nativas PJeActions
+//      (GIGS, comentário, despachos ato_v100/ato_100/ato_vpp, PEC pec_ord/sum/ordc/sumc, Ag Aud e PjeMarcarAud).
+//   3) Modo automático (parâmetro vazio ou 'auto'): faz a triagem, grava o comentário de relatório no GIGS,
+//      decide sozinho o fluxo que se encaixou e executa todas as ações dele.
+//   4) Modo por regra separada (parâmetro = código do fluxo, ex.: 'bucket_b', 'b2_incompetencia'):
+//      permite configurar/sobrescrever ações de cada fluxo separadamente no Robô PJe.
 
 (function () {
     const SALARIO_MINIMO = 1622.00;
@@ -39,6 +44,101 @@
         [5670000, 5691999], [5693000, 5693999],
     ];
 
+    // Wrappers Python -> configurações nativas PJeActionsApi.executarAcao
+    const CFG_DESPACHOS = {
+        ato_100: {
+            acaoTipo: 'despacho',
+            nm_botao: 'ato_100',
+            tipo: 'Despacho',
+            descricao: 'Despacho 100% digital',
+            sigilo: 'nao',
+            modelo: 'aud100',
+            assinar: 'nao',
+            comandosEspeciais: '[intimar:sim;prazo:5;destinatario:Primeiro;enviarpec:não;]',
+        },
+        ato_v100: {
+            acaoTipo: 'despacho',
+            nm_botao: 'ato_v100',
+            tipo: 'Despacho',
+            descricao: 'Despacho 100% digital (seg/ter/sex)',
+            sigilo: 'nao',
+            modelo: 'Dr. Victor -Aud p',
+            assinar: 'nao',
+            comandosEspeciais: '[intimar:sim;prazo:5;destinatario:Primeiro;enviarpec:não;]',
+        },
+        ato_vpp: {
+            acaoTipo: 'despacho',
+            nm_botao: 'ato_vpp',
+            tipo: 'Despacho',
+            descricao: 'Despacho audiência (seg/ter/sex)',
+            sigilo: 'nao',
+            modelo: 'Dr. Victor -Aud u',
+            assinar: 'nao',
+            comandosEspeciais: '[intimar:sim;prazo:5;destinatario:Primeiro;enviarpec:não;]',
+        },
+    };
+
+    const CFG_PECS = {
+        pec_ord: {
+            acaoTipo: 'comunicacao',
+            nm_botao: 'pec_ord',
+            tipo: 'Notificação Inicial',
+            subtipo: 'Notificação',
+            tipo_prazo: 'Dias Úteis',
+            prazo: '5',
+            descricao: '',
+            sigilo: 'nao',
+            modelo: 'zordd',
+            salvar: 'nao',
+            comandosEspeciais: '[ativo:não;passivo:sim;terceiros:não;assinar:não;]',
+        },
+        pec_sum: {
+            acaoTipo: 'comunicacao',
+            nm_botao: 'pec_sum',
+            tipo: 'Notificação Inicial',
+            subtipo: 'Notificação',
+            tipo_prazo: 'Dias Úteis',
+            prazo: '5',
+            descricao: 'Not UNA',
+            sigilo: 'nao',
+            modelo: 'zsumd',
+            salvar: 'nao',
+            comandosEspeciais: '[ativo:não;passivo:sim;terceiros:não;assinar:não;]',
+        },
+        pec_ordc: {
+            acaoTipo: 'comunicacao',
+            nm_botao: 'pec_ordc',
+            tipo: 'Notificação Inicial',
+            subtipo: 'Notificação',
+            tipo_prazo: 'Dias Úteis',
+            prazo: '5',
+            descricao: '',
+            sigilo: 'nao',
+            modelo: 'zordc',
+            salvar: 'nao',
+            comandosEspeciais: '[ativo:não;passivo:sim;terceiros:não;assinar:não;]',
+        },
+        pec_sumc: {
+            acaoTipo: 'comunicacao',
+            nm_botao: 'pec_sumc',
+            tipo: 'Notificação Inicial',
+            subtipo: 'Notificação',
+            tipo_prazo: 'Dias Úteis',
+            prazo: '5',
+            descricao: 'Not UNA',
+            sigilo: 'nao',
+            modelo: 'zsumc',
+            salvar: 'nao',
+            comandosEspeciais: '[ativo:não;passivo:sim;terceiros:não;assinar:não;]',
+        },
+    };
+
+    const CFG_MOV_AUD = {
+        acaoTipo: 'movimento',
+        nm_botao: 'Ag Aud',
+        destino: 'Aguardando Audiência',
+    };
+
     const _cache = new Map(); // idProc -> { ts, resultado }
     let _ultimoResultado = null;
 
@@ -52,7 +152,7 @@
         return c ? decodeURIComponent(c.split('=').slice(1).join('=')) : '';
     }
 
-    function _toast(msg, cor = '#0f172a', ms = 4500) {
+    function _toast(msg, cor = '#0f172a', ms = 4800) {
         if (window.PjeActionsUI && typeof window.PjeActionsUI.mostrarToast === 'function') {
             window.PjeActionsUI.mostrarToast(msg, cor, ms);
         } else {
@@ -79,7 +179,24 @@
         return { cep: fmt, num: n, zonaSul: false, foro: 'Outro município / fora de SP-ZS' };
     }
 
-    async function _baixarTextoDocumento(idProc, idDoc, maxPaginas = 12) {
+    function _parseDataObj(val) {
+        if (!val) return null;
+        if (val instanceof Date && !isNaN(val.getTime())) return val;
+        const s = String(val).trim();
+        const mIso = s.match(/(\d{4})-(\d{2})-(\d{2})/);
+        if (mIso) return new Date(Number(mIso[1]), Number(mIso[2]) - 1, Number(mIso[3]));
+        const mBr = s.match(/(\d{1,2})[/-](\d{1,2})[/-](\d{4})/);
+        if (mBr) return new Date(Number(mBr[3]), Number(mBr[2]) - 1, Number(mBr[1]));
+        return null;
+    }
+
+    // 0=seg .. 6=dom (mesma convenção do Python date.weekday())
+    function _diaSemanaPython(dt) {
+        if (!dt) return null;
+        return (dt.getDay() + 6) % 7;
+    }
+
+    async function _baixarTextoDocumento(idProc, idDoc, maxPaginas = 14) {
         if (!idProc || !idDoc) return '';
         const xsrf = _getCookie('XSRF-TOKEN');
         const headers = { 'Accept': '*/*', 'X-Grau-Instancia': '1' };
@@ -140,19 +257,137 @@
     }
 
     function _idadeAnos(dataNascStr) {
-        if (!dataNascStr) return null;
-        const s = String(dataNascStr).trim();
-        let d = null;
-        const mIso = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
-        if (mIso) d = new Date(Number(mIso[1]), Number(mIso[2]) - 1, Number(mIso[3]));
-        const mBr = s.match(/^(\d{2})\/(\d{2})\/(\d{4})/);
-        if (!d && mBr) d = new Date(Number(mBr[3]), Number(mBr[2]) - 1, Number(mBr[1]));
-        if (!d || isNaN(d.getTime())) return null;
+        const d = _parseDataObj(dataNascStr);
+        if (!d) return null;
         const hoje = new Date();
         let idade = hoje.getFullYear() - d.getFullYear();
         const mDiff = hoje.getMonth() - d.getMonth();
         if (mDiff < 0 || (mDiff === 0 && hoje.getDate() < d.getDate())) idade--;
         return idade;
+    }
+
+    // ── def_citacao via API (paridade 1:1 com bianca/triagem/citacao.py) ─────
+    async function _checarDomicilioParteApi(idParte, idPessoa) {
+        const api = window.PjeActionsApi;
+        for (const idAlvo of [idParte, idPessoa]) {
+            if (!idAlvo) continue;
+            try {
+                const r = await api.pjeFetch(`/pje-comum-api/api/pessoas/id/${idAlvo}/domicilio-eletronico`);
+                if (r && r.ok && r.data !== undefined && r.data !== null) {
+                    if (typeof r.data === 'boolean') return r.data;
+                    if (typeof r.data === 'object') {
+                        const fl = r.data.habilitado ?? r.data.ativo ?? r.data.domicilioEletronico ?? r.data.possuiDomicilioEletronico;
+                        if (typeof fl === 'boolean') return fl;
+                    }
+                }
+            } catch (_) {}
+        }
+        return false;
+    }
+
+    async function calcularCitacao(idProc, { passivos, tipoClasse, dataAudiencia }) {
+        const base = String(tipoClasse || '').toUpperCase().includes('ATSUM') ? 'sum' : 'ord';
+        const lista = Array.isArray(passivos) ? passivos : [];
+        if (!lista.length) {
+            return { sucesso: false, gigs_obs: [], pec_wrappers: [], com_domicilio: 0, sem_domicilio: 0, total: 0, dia_sem: null, is_seg_ter_sex: false };
+        }
+        let comDom = 0;
+        let semDom = 0;
+        for (const parte of lista) {
+            const inline = parte.domicilioEletronico ?? parte.possuiDomicilioEletronico;
+            if (inline === true) {
+                comDom++;
+                continue;
+            }
+            const idParte = parte.id || parte.idParte || parte.idParticipante || '';
+            const idPessoa = parte.idPessoa || '';
+            const hab = await _checarDomicilioParteApi(idParte, idPessoa);
+            if (hab) comDom++;
+            else semDom++;
+        }
+
+        const dtAud = _parseDataObj(dataAudiencia);
+        const diaSem = _diaSemanaPython(dtAud);
+        const isSegTerSex = diaSem === 0 || diaSem === 1 || diaSem === 4;
+
+        let gigsObs;
+        let pecList;
+        if (isSegTerSex) {
+            if (comDom >= 1) {
+                gigsObs = [base === 'ord' ? 'xs ordv' : 'xs sumv'];
+                pecList = [`pec_${base}`];
+            } else {
+                gigsObs = [base === 'ord' ? 'xs ordcv' : 'xs sumcv'];
+                pecList = [`pec_${base}c`];
+            }
+        } else {
+            if (comDom >= 1) {
+                gigsObs = [base === 'ord' ? 'xs ord' : 'xs sum'];
+                pecList = [`pec_${base}`];
+            } else {
+                gigsObs = [base === 'ord' ? 'xs ordc' : 'xs sumc'];
+                pecList = [`pec_${base}c`];
+            }
+        }
+
+        return {
+            sucesso: true,
+            gigs_obs: gigsObs,
+            pec_wrappers: pecList,
+            com_domicilio: comDom,
+            sem_domicilio: semDom,
+            total: lista.length,
+            dia_sem: diaSem,
+            is_seg_ter_sex: isSegTerSex,
+        };
+    }
+
+    // ── Helpers de execução via PJeActionsApi / PjeMarcarAud ─────────────────
+    async function _criarGigsTriagem(idProc, obs, responsavel = 'Bianca', dias = 1) {
+        return window.PjeActionsApi.executarAcao('autogigs', {
+            acaoTipo: 'autogigs',
+            nm_botao: `GIGS ${obs}`,
+            dias: String(dias),
+            responsavel,
+            observacao: obs,
+        }, idProc);
+    }
+
+    async function _executarDespachoTriagem(idProc, chaveAto) {
+        const cfg = CFG_DESPACHOS[chaveAto];
+        if (!cfg) throw new Error(`Despacho desconhecido: ${chaveAto}`);
+        return window.PjeActionsApi.executarAcao('despacho', cfg, idProc);
+    }
+
+    async function _executarPecTriagem(idProc, chavePec) {
+        const cfg = CFG_PECS[chavePec];
+        if (!cfg) throw new Error(`Comunicação PEC desconhecida: ${chavePec}`);
+        return window.PjeActionsApi.executarAcao('comunicacao', cfg, idProc);
+    }
+
+    async function _executarMovAudTriagem(idProc) {
+        return window.PjeActionsApi.executarAcao('movimento', CFG_MOV_AUD, idProc);
+    }
+
+    async function _obterAudienciaAtivaApi(idProc) {
+        try {
+            const r = await window.PjeActionsApi.pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/audiencias`);
+            const auds = Array.isArray(r && r.data) ? r.data : [];
+            const ativa = auds.find(a => a && !_norm(a.status || a.situacao || '').includes('cancel')) || null;
+            return ativa;
+        } catch (_) {
+            return null;
+        }
+    }
+
+    async function _marcarAudienciaSeNecessario(idProc) {
+        if (window.PjeMarcarAud && typeof window.PjeMarcarAud.executarNova === 'function') {
+            await window.PjeMarcarAud.executarNova();
+            // Aguarda breve assentamento e reconsulta a data da audiência recém-designada
+            await new Promise(r => setTimeout(r, 1500));
+            return _obterAudienciaAtivaApi(idProc);
+        }
+        throw new Error('PjeMarcarAud.executarNova indisponível');
     }
 
     // ── Coleta + Análise Geral (Bianca/Triagem via API) ──────────────────────
@@ -185,7 +420,6 @@
 
         const timeline = Array.isArray(tlRaw) ? tlRaw : [];
         const docs = timeline.filter(it => it && (it.id || it.idDocumento));
-        // Timeline vem do mais recente para o mais antigo; petição inicial costuma estar no final
         const docsCrono = docs.slice().reverse();
         const docInicial = docsCrono.find(d => {
             const t = _norm(d.tipo || d.tipoDocumento || '');
@@ -197,7 +431,6 @@
         const textoInicial = idInicial ? await _baixarTextoDocumento(idProc, idInicial, 14) : '';
         const textoNorm = _norm(textoInicial);
 
-        // Anexos iniciais (documentos juntados próximos à inicial)
         const anexosIniciais = docsCrono.slice(0, 25).map(d => ({
             id: d.id || d.idDocumento,
             tipo: String(d.tipo || d.tipoDocumento || ''),
@@ -208,7 +441,7 @@
         const okItens = [];
         const flags = new Set();
 
-        // ── B1_DOCS: Procuração + Documento de Identidade ──
+        // B1_DOCS
         const titulosAnexos = anexosIniciais.map(a => _norm(`${a.tipo} ${a.titulo}`));
         const temProcuracao = titulosAnexos.some(t => /\b(procuracao|substabelecimento|mandato)\b/.test(t));
         const temIdentidade = titulosAnexos.some(t => /\b(rg|cnh|cpf|ctps|identidade|documento pessoal|doc pessoal|doc\.? pessoal|documento de identificacao|comprovante)\b/.test(t));
@@ -222,7 +455,7 @@
             okItens.push('Documentos essenciais: procuração e identidade presentes');
         }
 
-        // ── B2_CEP: Competência Territorial (Zona Sul SP) ──
+        // B2_CEP
         const cepsTexto = [];
         const reCep = /\b(\d{2}\.?\d{3}-?\d{3})\b/g;
         let mCep;
@@ -247,16 +480,14 @@
             flags.add('domicilio_autor');
         } else {
             const ref = cepsReus[0] || cepsTexto[0] || cepAutor;
-            if (ref) {
-                competenciaLinha = `CEP: ALERTA - Zona Sul não detectado - CEP ${ref.cep} (${ref.foro})`;
-            } else {
-                competenciaLinha = 'CEP: ALERTA - Zona Sul não detectado - nenhum CEP identificado';
-            }
+            competenciaLinha = ref
+                ? `CEP: ALERTA - Zona Sul não detectado - CEP ${ref.cep} (${ref.foro})`
+                : 'CEP: ALERTA - Zona Sul não detectado - nenhum CEP identificado';
             alertas.push(`Incompetência territorial: ${competenciaLinha}`);
             flags.add('b2_incompetencia');
         }
 
-        // ── B3_PARTES: Menor de idade + PJDP ──
+        // B3_PARTES
         const rec1 = ativos[0] || {};
         const idadeAutor = _idadeAnos(rec1.dataNascimento || rec1.nascimento);
         const menorNoTexto = /\b(menor de idade|menor impubere|menor pubere|assistido por sua mae|representado por sua mae|estatuto da crianca)\b/.test(textoNorm);
@@ -270,7 +501,7 @@
             flags.add('pjdp');
         }
 
-        // ── B4_SEGREDO ──
+        // B4_SEGREDO
         const segredoCapa = Boolean(proc.segredoJustica || proc.segredoDeJustica);
         const segredoTexto = /\b(segredo de justica|tramitacao em segredo|sigilo processual)\b/.test(textoNorm);
         if (segredoCapa || segredoTexto) {
@@ -278,13 +509,13 @@
             flags.add('segredo');
         }
 
-        // ── B6_TUTELA ──
+        // B6_TUTELA
         if (/\b(tutela de urgencia|tutela provisoria|tutela antecipada|pedido liminar|medida liminar|liminarmente)\b/.test(textoNorm)) {
             alertas.push('Tutela provisória: pedido de tutela provisória / liminar detectado; encaminhar para despacho');
             flags.add('b6_tutela');
         }
 
-        // ── B7_DIGITAL ──
+        // B7_DIGITAL
         const juizo100 = Boolean(proc.juizoDigital);
         const opoeDigital = /\b(nao adere ao juizo 100%|oposicao ao juizo 100%|recusa ao juizo 100%|nao opta pelo juizo 100%)\b/.test(textoNorm);
         if (opoeDigital) {
@@ -294,7 +525,7 @@
             okItens.push(`Juízo 100% digital: ${juizo100 ? 'ativo' : 'inativo'}`);
         }
 
-        // ── B8_PEDIDOS: Pedidos liquidados ──
+        // B8_PEDIDOS
         const idxPedidos = Math.max(
             textoNorm.lastIndexOf('dos pedidos'),
             textoNorm.lastIndexOf('requer a condenacao'),
@@ -309,37 +540,41 @@
             okItens.push(`Pedidos liquidados: ${valoresNoPedido.length} valor(es) identificado(s)`);
         }
 
-        // ── B9_PESSOA_FISICA no polo passivo ──
+        // B9_PESSOA_FISICA
         const pfPassivo = passivos.filter(p => _extrairDocParte(p).length === 11);
         if (pfPassivo.length) {
             okItens.push(`Pessoa física no polo passivo: ${pfPassivo.map(p => p.nome).join(', ')}`);
             flags.add('pessoa_fisica');
         }
 
-        // ── B10_LITISPENDENCIA / associados ──
+        // B10_LITISPENDENCIA
         const assocArr = Array.isArray(resAssoc && resAssoc.data) ? resAssoc.data : [];
         if (assocArr.length || /\b(prevencao|distribuicao por dependencia|conexao|continencia)\b/.test(textoNorm)) {
             alertas.push(`Litispendência / prevenção: ${assocArr.length ? `${assocArr.length} associado(s) no sistema` : 'menção na inicial'}`);
             flags.add('litispendencia');
         }
 
-        // ── B11_RESPONSABILIDADE ──
+        // B11_RESPONSABILIDADE
         if (/\b(responsabilidade subsidiaria|responsabilidade solidaria|grupo economico|tomadora de servicos)\b/.test(textoNorm)) {
             okItens.push('Responsabilidade subsidiária / solidária mencionada');
             flags.add('responsabilidade');
         }
 
-        // ── B12_AUD_VIRTUAL ──
+        // B12_AUD_VIRTUAL
         if (/\b(audiencia telepresencial|audiencia virtual|videoconferencia|balcao virtual)\b/.test(textoNorm)) {
             alertas.push('Audiência virtual / telepresencial: pedido detectado na inicial');
             flags.add('aud_virtual');
         }
 
-        // ── B13_RITO ──
+        // B13_RITO / Classe
         const classeSigla = String((proc.classeJudicial && (proc.classeJudicial.sigla || proc.classeJudicial.descricao)) || proc.siglaClasse || '').toUpperCase();
         const valorCausa = Number(proc.valorDaCausa || proc.valorCausa || 0);
-        if (classeSigla.includes('CARTPREC') || classeSigla.includes('CP')) {
+        const ehCP = classeSigla.includes('CARTPREC') || classeSigla === 'CP' || classeSigla.includes('CARTA PRECATORIA');
+        const ehHTE = classeSigla.includes('HTE') || classeSigla.includes('HOMOLOGACAO DE TRANSACAO');
+        if (ehCP) {
             flags.add('carta_precatoria');
+        } else if (ehHTE) {
+            flags.add('bucket_d');
         } else if (classeSigla.includes('ATSUM')) {
             flags.add('rito_sumarissimo');
             if (pjdps.length || (valorCausa > RITO_SUMARISSIMO_MAX)) {
@@ -350,25 +585,39 @@
             flags.add('rito_ordinario');
         }
 
-        // ── B14_ART611B ──
+        // B14_ART611B
         if (/\b611[\s-]*b\b/.test(textoNorm)) {
             alertas.push('Art. 611-B CLT: menção ao art. 611-B CLT - colocar lembrete no processo');
             flags.add('art611b');
         }
 
-        // ── Audiências designadas ──
+        // Audiência ativa
         const auds = Array.isArray(resAud && resAud.data) ? resAud.data : [];
-        const temAud = auds.some(a => a && !_norm(a.status || a.situacao || '').includes('cancel'));
+        const audAtiva = auds.find(a => a && !_norm(a.status || a.situacao || '').includes('cancel')) || null;
+        const temAud = Boolean(audAtiva);
+        const dataAudiencia = audAtiva ? (audAtiva.dataInicio || audAtiva.data || audAtiva.dataAudiencia || '') : '';
         flags.add(temAud ? 'com_audiencia' : 'sem_audiencia');
+        if (juizo100) flags.add('juizo_100_digital');
 
-        // ── Fluxo principal pós-triagem (mesma prioridade de bianca/triagem/acoes.py::_determinar_acao_pos_triagem) ──
-        let fluxoPrincipal = 'b1_normal';
+        // Sub-bucket normal (paridade 1:1 com bianca/triagem/acoes.py)
+        let bucketNormal = 'bucket_c';
+        if (ehCP) bucketNormal = 'carta_precatoria';
+        else if (ehHTE) bucketNormal = 'bucket_d';
+        else if (!temAud) bucketNormal = 'bucket_a';
+        else if (juizo100) bucketNormal = 'bucket_b';
+        else bucketNormal = 'bucket_c';
+
+        // Fluxo principal pós-triagem (ordem de prioridade de _determinar_acao_pos_triagem)
+        let fluxoPrincipal = bucketNormal;
         if (flags.has('b2_incompetencia')) fluxoPrincipal = 'b2_incompetencia';
         else if (flags.has('e_menor')) fluxoPrincipal = 'e_menor';
         else if (flags.has('c_pedidos')) fluxoPrincipal = 'c_pedidos';
         else if (flags.has('d_docs')) fluxoPrincipal = 'd_docs';
         else if (flags.has('b6_tutela')) fluxoPrincipal = 'b6_tutela';
-        else if (flags.has('carta_precatoria')) fluxoPrincipal = 'carta_precatoria';
+        else {
+            flags.add('b1_normal');
+            flags.add(bucketNormal);
+        }
         flags.add(fluxoPrincipal);
 
         const relatorioLinhas = [
@@ -380,13 +629,19 @@
             '',
             '[Resumo]',
             `- Fluxo pós-triagem: ${fluxoPrincipal}`,
-            `- Classe: ${classeSigla || '-'} | Valor da causa: R$ ${valorCausa.toFixed(2)} | Audiência: ${temAud ? 'designada' : 'não designada'}`,
+            `- Classe: ${classeSigla || '-'} | Valor da causa: R$ ${valorCausa.toFixed(2)} | 100% digital: ${juizo100 ? 'sim' : 'não'} | Audiência: ${temAud ? (String(dataAudiencia).slice(0, 10) || 'designada') : 'não designada'}`,
             ...okItens.map(o => `- ${o}`),
         ];
 
         const resultado = {
             idProc: String(idProc),
             numero: proc.numero || proc.numeroProcesso || '',
+            classeSigla,
+            juizo100,
+            temAud,
+            dataAudiencia,
+            passivos,
+            bucketNormal,
             fluxoPrincipal,
             flags: Array.from(flags),
             alertas,
@@ -394,6 +649,7 @@
             competencia: competenciaLinha,
             relatorio: relatorioLinhas.join('\n'),
             resumo: `Fluxo=${fluxoPrincipal} | Alertas=${alertas.length} | ${competenciaLinha.slice(0, 70)}`,
+            comentarioSalvo: false,
         };
 
         _cache.set(String(idProc), { ts: Date.now(), resultado });
@@ -405,20 +661,178 @@
         const pid = String(idProc || (window.PjeActionsApi && window.PjeActionsApi.getIdProcesso()) || '');
         if (!pid) throw new Error('Processo não identificado');
         const res = (_cache.get(pid) && _cache.get(pid).resultado) || await executarTriagemGeral(pid);
-        const texto = res.relatorio;
+        if (res.comentarioSalvo) return { ok: true, jaSalvo: true };
         const r = await window.PjeActionsApi.pjeFetch('/pje-gigs-api/api/comentario', {
             method: 'POST',
             body: {
                 idProcesso: Number(pid),
-                descricao: texto.slice(0, 3900),
+                descricao: res.relatorio.slice(0, 3900),
                 visibilidade: 'LOCAL',
             },
         });
         if (!r || !r.ok) {
             throw new Error(`Falha ao gravar comentário GIGS (HTTP ${r ? r.status : '?'})`);
         }
-        _toast('📝 Comentário de Triagem salvo no GIGS!', '#15803d', 3200);
+        res.comentarioSalvo = true;
         return r;
+    }
+
+    // ── Fluxos Pós-Triagem Separados (lógica completa migrada de bianca/triagem/acoes.py) ──
+    const FLUXOS_TRIAGEM = {
+        b2_incompetencia: {
+            nome: 'Fluxo B2 — Incompetência Territorial',
+            descricao: 'Registra comentário de triagem e não prossegue para audiência/citação.',
+            executar: async (res) => {
+                return { ok: true, acoes: ['comentario_gigs (alerta incompetência territorial)'] };
+            },
+        },
+        e_menor: {
+            nome: 'Fluxo E — Menor de Idade (MPT)',
+            descricao: 'Registra comentário de triagem alertando intimação do MPT.',
+            executar: async (res) => {
+                return { ok: true, acoes: ['comentario_gigs (menor de idade — intimar MPT)'] };
+            },
+        },
+        c_pedidos: {
+            nome: 'Fluxo C — Pedidos Não Liquidados',
+            descricao: 'Registra comentário de triagem alertando ausência de liquidação dos pedidos.',
+            executar: async (res) => {
+                return { ok: true, acoes: ['comentario_gigs (pedidos não liquidados)'] };
+            },
+        },
+        d_docs: {
+            nome: 'Fluxo D — Falta Documentos Essenciais',
+            descricao: 'Registra comentário de triagem alertando falta de procuração/documento pessoal.',
+            executar: async (res) => {
+                return { ok: true, acoes: ['comentario_gigs (falta docs essenciais)'] };
+            },
+        },
+        b6_tutela: {
+            nome: 'Fluxo B6 — Tutela Provisória / Liminar',
+            descricao: 'Registra comentário de triagem alertando pedido de tutela/liminar para despacho.',
+            executar: async (res) => {
+                return { ok: true, acoes: ['comentario_gigs (tutela provisória / liminar)'] };
+            },
+        },
+        carta_precatoria: {
+            nome: 'Fluxo CP — Carta Precatória',
+            descricao: 'Apenas registra o comentário de triagem (Carta Precatória).',
+            executar: async (res) => {
+                return { ok: true, acoes: ['comentario_gigs (Carta Precatória)'] };
+            },
+        },
+        bucket_d: {
+            nome: 'Fluxo Bucket D — HTE',
+            descricao: 'Apenas registra o comentário de triagem (HTE).',
+            executar: async (res) => {
+                return { ok: true, acoes: ['comentario_gigs (HTE)'] };
+            },
+        },
+        bucket_a: {
+            nome: 'Fluxo Bucket A — Sem Audiência (Marcar Aud + Citação + Despacho)',
+            descricao: 'Marca audiência (inclui 100% digital), calcula def_citacao, cria GIGS e elabora despacho (ato_v100 / ato_100 / ato_vpp).',
+            executar: async (res) => {
+                const passos = [];
+                const audNova = await _marcarAudienciaSeNecessario(res.idProc);
+                passos.push('marcar_audiencia');
+                const dataAud = (audNova && (audNova.dataInicio || audNova.data || audNova.dataAudiencia)) || res.dataAudiencia;
+                const cit = await calcularCitacao(res.idProc, {
+                    passivos: res.passivos,
+                    tipoClasse: res.classeSigla,
+                    dataAudiencia: dataAud,
+                });
+                if (!cit.sucesso) return { ok: false, erro: 'Polo passivo vazio', acoes: passos };
+
+                for (const obs of cit.gigs_obs) {
+                    await _criarGigsTriagem(res.idProc, obs, 'Bianca', 1);
+                    passos.push(`gigs:${obs}`);
+                }
+                const chaveAto = cit.is_seg_ter_sex
+                    ? (res.juizo100 ? 'ato_v100' : 'ato_vpp')
+                    : 'ato_100';
+                await _executarDespachoTriagem(res.idProc, chaveAto);
+                passos.push(chaveAto);
+                return { ok: true, acoes: passos, citacao: cit };
+            },
+        },
+        bucket_b: {
+            nome: 'Fluxo Bucket B — Com Audiência + 100% Digital',
+            descricao: 'Calcula def_citacao, cria GIGS Bianca e elabora ato_v100 (seg/ter/sex) ou ato_100 (qua/qui).',
+            executar: async (res) => {
+                const passos = [];
+                const cit = await calcularCitacao(res.idProc, {
+                    passivos: res.passivos,
+                    tipoClasse: res.classeSigla,
+                    dataAudiencia: res.dataAudiencia,
+                });
+                if (!cit.sucesso) return { ok: false, erro: 'Polo passivo vazio', acoes: passos };
+
+                for (const obs of cit.gigs_obs) {
+                    await _criarGigsTriagem(res.idProc, obs, 'Bianca', 1);
+                    passos.push(`gigs:${obs}`);
+                }
+                const chaveAto = cit.is_seg_ter_sex ? 'ato_v100' : 'ato_100';
+                await _executarDespachoTriagem(res.idProc, chaveAto);
+                passos.push(chaveAto);
+                return { ok: true, acoes: passos, citacao: cit };
+            },
+        },
+        bucket_c: {
+            nome: 'Fluxo Bucket C — Com Audiência, Sem 100% Digital',
+            descricao: 'Seg/ter/sex: GIGS + ato_vpp. Qua/qui: comunicação pec_ord/sum/ordc/sumc + Ag Aud.',
+            executar: async (res) => {
+                const passos = [];
+                const cit = await calcularCitacao(res.idProc, {
+                    passivos: res.passivos,
+                    tipoClasse: res.classeSigla,
+                    dataAudiencia: res.dataAudiencia,
+                });
+                if (!cit.sucesso) return { ok: false, erro: 'Polo passivo vazio', acoes: passos };
+
+                if (cit.is_seg_ter_sex) {
+                    for (const obs of cit.gigs_obs) {
+                        await _criarGigsTriagem(res.idProc, obs, 'Bianca', 1);
+                        passos.push(`gigs:${obs}`);
+                    }
+                    await _executarDespachoTriagem(res.idProc, 'ato_vpp');
+                    passos.push('ato_vpp');
+                    return { ok: true, acoes: passos, citacao: cit };
+                }
+
+                for (const pecNome of cit.pec_wrappers) {
+                    await _executarPecTriagem(res.idProc, pecNome);
+                    passos.push(pecNome);
+                }
+                await _executarMovAudTriagem(res.idProc);
+                passos.push('mov_aud');
+                return { ok: true, acoes: passos, citacao: cit };
+            },
+        },
+    };
+
+    async function executarFluxoAutomatico(idProc, { fluxoForcado = '', pularComentario = false } = {}) {
+        const pid = String(idProc || (window.PjeActionsApi && window.PjeActionsApi.getIdProcesso()) || '');
+        if (!pid) throw new Error('Processo não identificado');
+
+        const res = await executarTriagemGeral(pid);
+        if (!pularComentario) {
+            await salvarComentarioGigs(pid);
+        }
+
+        const chaveFluxo = fluxoForcado || res.fluxoPrincipal;
+        const handler = FLUXOS_TRIAGEM[chaveFluxo];
+        if (!handler) {
+            return { ok: false, fluxo: chaveFluxo, erro: `Fluxo desconhecido: ${chaveFluxo}`, triagem: res };
+        }
+
+        const execRes = await handler.executar(res);
+        const passosTxt = (execRes.acoes || []).join(' → ');
+        _toast(
+            `🤖 Triagem [${chaveFluxo}] concluída${passosTxt ? ': ' + passosTxt : ''}`,
+            execRes.ok ? '#15803d' : '#b45309',
+            5200,
+        );
+        return { ok: execRes.ok, fluxo: chaveFluxo, acoes: execRes.acoes || [], triagem: res, detalhe: execRes };
     }
 
     function copiarRelatorio() {
@@ -436,15 +850,39 @@
         }
     }
 
-    // ── Preset de regras pós-triagem separadas (1 regra por fluxo) ───────────
+    // ── Preset de regras: 1 regra automática completa + fluxos separados configuráveis ──
     const REGRAS_PRESET = [
         {
-            id: 'triagem_geral_relatorio',
-            nome: 'Triagem — 0. Relatório Geral (sempre)',
+            id: 'triagem_auto_completa',
+            nome: 'Triagem Bianca — Automática Completa (Triagem + Comentário + Fluxo)',
             ativa: false,
             gatilho: 'ao_abrir_processo',
-            etapa2: { tipo: 'executar_rotina', rotinaId: 'triagem_inicial', filtro: '' },
-            acoes: [{ origem: 'modulo', id: 'mod_triagem_comentar', nome: 'Triagem: Salvar comentário GIGS' }],
+            etapa2: { tipo: 'executar_rotina', rotinaId: 'triagem_inicial', filtro: 'auto' },
+            acoes: [],
+        },
+        {
+            id: 'triagem_fluxo_bucket_a',
+            nome: 'Triagem — Fluxo Bucket A (Sem Audiência)',
+            ativa: false,
+            gatilho: 'ao_abrir_processo',
+            etapa2: { tipo: 'executar_rotina', rotinaId: 'triagem_inicial', filtro: 'bucket_a' },
+            acoes: [{ origem: 'modulo', id: 'mod_triagem_executar_fluxo', nome: 'Triagem: Executar fluxo automático' }],
+        },
+        {
+            id: 'triagem_fluxo_bucket_b',
+            nome: 'Triagem — Fluxo Bucket B (Com Aud + 100% Digital)',
+            ativa: false,
+            gatilho: 'ao_abrir_processo',
+            etapa2: { tipo: 'executar_rotina', rotinaId: 'triagem_inicial', filtro: 'bucket_b' },
+            acoes: [{ origem: 'modulo', id: 'mod_triagem_executar_fluxo', nome: 'Triagem: Executar fluxo automático' }],
+        },
+        {
+            id: 'triagem_fluxo_bucket_c',
+            nome: 'Triagem — Fluxo Bucket C (Com Aud, Sem 100% Digital)',
+            ativa: false,
+            gatilho: 'ao_abrir_processo',
+            etapa2: { tipo: 'executar_rotina', rotinaId: 'triagem_inicial', filtro: 'bucket_c' },
+            acoes: [{ origem: 'modulo', id: 'mod_triagem_executar_fluxo', nome: 'Triagem: Executar fluxo automático' }],
         },
         {
             id: 'triagem_fluxo_b2_incompetencia',
@@ -452,7 +890,7 @@
             ativa: false,
             gatilho: 'ao_abrir_processo',
             etapa2: { tipo: 'executar_rotina', rotinaId: 'triagem_inicial', filtro: 'b2_incompetencia' },
-            acoes: [],
+            acoes: [{ origem: 'modulo', id: 'mod_triagem_comentar', nome: 'Triagem: Salvar comentário GIGS' }],
         },
         {
             id: 'triagem_fluxo_e_menor',
@@ -460,7 +898,7 @@
             ativa: false,
             gatilho: 'ao_abrir_processo',
             etapa2: { tipo: 'executar_rotina', rotinaId: 'triagem_inicial', filtro: 'e_menor' },
-            acoes: [],
+            acoes: [{ origem: 'modulo', id: 'mod_triagem_comentar', nome: 'Triagem: Salvar comentário GIGS' }],
         },
         {
             id: 'triagem_fluxo_c_pedidos',
@@ -468,7 +906,7 @@
             ativa: false,
             gatilho: 'ao_abrir_processo',
             etapa2: { tipo: 'executar_rotina', rotinaId: 'triagem_inicial', filtro: 'c_pedidos' },
-            acoes: [],
+            acoes: [{ origem: 'modulo', id: 'mod_triagem_comentar', nome: 'Triagem: Salvar comentário GIGS' }],
         },
         {
             id: 'triagem_fluxo_d_docs',
@@ -476,7 +914,7 @@
             ativa: false,
             gatilho: 'ao_abrir_processo',
             etapa2: { tipo: 'executar_rotina', rotinaId: 'triagem_inicial', filtro: 'd_docs' },
-            acoes: [],
+            acoes: [{ origem: 'modulo', id: 'mod_triagem_comentar', nome: 'Triagem: Salvar comentário GIGS' }],
         },
         {
             id: 'triagem_fluxo_b6_tutela',
@@ -484,15 +922,7 @@
             ativa: false,
             gatilho: 'ao_abrir_processo',
             etapa2: { tipo: 'executar_rotina', rotinaId: 'triagem_inicial', filtro: 'b6_tutela' },
-            acoes: [],
-        },
-        {
-            id: 'triagem_fluxo_b1_normal',
-            nome: 'Triagem — Fluxo B1: Normal (Sem Alertas)',
-            ativa: false,
-            gatilho: 'ao_abrir_processo',
-            etapa2: { tipo: 'executar_rotina', rotinaId: 'triagem_inicial', filtro: 'b1_normal' },
-            acoes: [],
+            acoes: [{ origem: 'modulo', id: 'mod_triagem_comentar', nome: 'Triagem: Salvar comentário GIGS' }],
         },
     ];
 
@@ -513,7 +943,7 @@
         window.PjeRobo.salvarRegras(atuais);
         _toast(
             adicionadas
-                ? `📥 ${adicionadas} regra(s) de Triagem carregadas (desativadas — configure as ações e marque para ativar).`
+                ? `📥 ${adicionadas} regra(s) de Triagem Bianca carregadas (use "Automática Completa" ou ative os fluxos separados).`
                 : 'ℹ️ Todas as regras de Triagem (Bianca) já estão carregadas.',
             adicionadas ? '#15803d' : '#0284c7',
             4500,
@@ -525,14 +955,24 @@
     function _registrarNoRobo() {
         if (!window.PjeRobo || typeof window.PjeRobo.registrarRotina !== 'function') return;
         window.PjeRobo.registrarRotina('triagem_inicial', {
-            nome: 'Triagem Inicial (Bianca — B1..B14 via API)',
-            descricao: 'Analisa petição inicial, anexos, partes, CEP Zona Sul, tutela, pedidos liquidados e rito (com cache por processo). Parâmetro opcional: fluxo/flag (ex.: b2_incompetencia; e_menor; c_pedidos; d_docs; b6_tutela; b1_normal; pjdp; segredo; art611b).',
+            nome: 'Triagem Inicial (Bianca — Auto + Fluxos)',
+            descricao: 'Parâmetro "auto" (ou vazio): faz triagem B1..B14, grava comentário GIGS e EXECUTA automaticamente o fluxo detectado (bucket_a/b/c/d ou alertas). Parâmetro com nome de fluxo (ex.: bucket_a; bucket_b; bucket_c; b2_incompetencia; e_menor; c_pedidos; d_docs; b6_tutela): apenas testa se o processo caiu naquele fluxo.',
             fn: async (ctx) => {
-                const res = await executarTriagemGeral(ctx.idProc);
                 const param = String(ctx.parametro || '').trim();
-                if (!param) {
-                    return { casou: true, resumo: res.resumo, dados: res };
+                const paramNorm = _norm(param);
+
+                // Modo automático completo: triagem + comentário + executa fluxo correspondente
+                if (!paramNorm || paramNorm === 'auto') {
+                    const execRes = await executarFluxoAutomatico(ctx.idProc);
+                    return {
+                        casou: true,
+                        resumo: `${execRes.triagem.resumo} → Executado [${execRes.fluxo}]: ${(execRes.acoes || []).join(' → ') || 'ok'}`,
+                        dados: execRes,
+                    };
                 }
+
+                // Modo filtro por fluxo/flag (para regras separadas configuráveis)
+                const res = await executarTriagemGeral(ctx.idProc);
                 const alvos = param.split(/[;|,]/).map(_norm).filter(Boolean);
                 const flagsSet = new Set(res.flags.map(_norm));
                 const casou = alvos.some(a => flagsSet.has(a) || _norm(res.fluxoPrincipal) === a);
@@ -549,10 +989,13 @@
 
     window.PjeTriagem = {
         executar: executarTriagemGeral,
+        executarFluxoAutomatico,
+        calcularCitacao,
         obterUltimoResultado: () => _ultimoResultado,
         salvarComentarioGigs,
         copiarRelatorio,
         instalarRegrasPreset,
+        FLUXOS_TRIAGEM,
         REGRAS_PRESET,
     };
 })();

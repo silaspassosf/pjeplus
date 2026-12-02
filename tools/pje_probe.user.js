@@ -754,16 +754,67 @@
   var COLOR_DONE = '#a6e3a1';
   var COLOR_TEXT = '#cdd6f4';
 
+  var wrap = document.createElement('div');
+  wrap.id = 'pje-probe-wrap';
+  wrap.setAttribute('data-pje-probe-ui', '1');
+  wrap.style.cssText = 'position:fixed;bottom:16px;right:20px;z-index:2147483647;' +
+    'display:flex;align-items:center;gap:4px;';
+
   var btn = document.createElement('button');
   btn.id = 'pje-probe-btn';
   btn.setAttribute('data-pje-probe-ui', '1');
+  btn.type = 'button';
   btn.textContent = '● PROBE v2.3';
-  btn.style.cssText = 'position:fixed;bottom:16px;right:20px;z-index:2147483647;' +
-    'padding:10px 18px;border:none;border-radius:20px;font:600 13px monospace;' +
+  btn.style.cssText = 'padding:10px 18px;border:none;border-radius:20px;font:600 13px monospace;' +
     'background:' + COLOR_IDLE + ';color:' + COLOR_TEXT + ';box-shadow:0 4px 16px rgba(0,0,0,.4);cursor:pointer;';
-  document.body.appendChild(btn);
+
+  var btnClose = document.createElement('button');
+  btnClose.id = 'pje-probe-close';
+  btnClose.setAttribute('data-pje-probe-ui', '1');
+  btnClose.type = 'button';
+  btnClose.textContent = '✕';
+  btnClose.title = 'Fechar PJe Probe (poderá reativar pelo painel PJeActions)';
+  btnClose.style.cssText = 'width:26px;height:26px;border:none;border-radius:50%;font:700 12px system-ui;' +
+    'background:#45475a;color:#cdd6f4;box-shadow:0 4px 12px rgba(0,0,0,.35);cursor:pointer;' +
+    'display:flex;align-items:center;justify-content:center;padding:0;line-height:1;';
+
+  wrap.appendChild(btn);
+  wrap.appendChild(btnClose);
+  (document.body || document.documentElement).appendChild(wrap);
 
   var liveTimer = null;
+
+  function desmontarProbe(desativarGlobal) {
+    if (state.recording) {
+      state.recording = false;
+      clearInterval(liveTimer);
+      document.removeEventListener('click', onInteraction, true);
+      document.removeEventListener('focusin', onInteraction, true);
+      document.removeEventListener('mouseover', onHoverMaisPje, true);
+      document.removeEventListener('click', onCliqueMaisPje, true);
+      unpatchNetwork();
+      if (desativarGlobal) limparEstadoSalvo();
+    }
+    if (desativarGlobal) {
+      try {
+        if (typeof GM_setValue === 'function') GM_setValue('__pjeProbeEnabled_v2__', false);
+      } catch (e) {}
+    }
+    if (wrap && wrap.parentNode) wrap.parentNode.removeChild(wrap);
+    try { delete hostWin.__pjeProbe; } catch (e) { hostWin.__pjeProbe = null; }
+    try {
+      window.dispatchEvent(new CustomEvent('pje-probe-state-change', { detail: { disponivel: false } }));
+    } catch (e) {}
+  }
+
+  btnClose.addEventListener('click', function (ev) {
+    ev.stopPropagation();
+    desmontarProbe(true);
+  });
+
+  window.PjeProbeClose = function (desativarGlobal) {
+    desmontarProbe(desativarGlobal !== false);
+  };
 
   function iniciarGravacao(retomarDe) {
     state.recording = true;
@@ -836,15 +887,45 @@
 
   var ENABLED_KEY = '__pjeProbeEnabled_v2__';
 
+  function _montarQuandoPronto() {
+    if (window.self !== window.top) return;
+    if (document.getElementById('pje-probe-wrap') || document.getElementById('pje-probe-btn')) return;
+    if (!document.body) {
+      document.addEventListener('DOMContentLoaded', function onReady() {
+        document.removeEventListener('DOMContentLoaded', onReady);
+        if (!document.getElementById('pje-probe-wrap') && !document.getElementById('pje-probe-btn')) {
+          pjeProbe();
+          try { window.dispatchEvent(new CustomEvent('pje-probe-state-change', { detail: { disponivel: true } })); } catch (e) {}
+        }
+      });
+      return;
+    }
+    pjeProbe();
+    try { window.dispatchEvent(new CustomEvent('pje-probe-state-change', { detail: { disponivel: true } })); } catch (e) {}
+  }
+
   window.PjeProbeInit = function () {
     try {
       if (typeof GM_setValue === 'function') GM_setValue(ENABLED_KEY, true);
     } catch (e) {}
-    if (document.getElementById('pje-probe-btn') || document.querySelector('[data-pje-probe-ui="1"]')) {
+    if (document.getElementById('pje-probe-wrap') || document.getElementById('pje-probe-btn')) {
       return;
     }
-    pjeProbe();
+    _montarQuandoPronto();
   };
+
+  // Sincroniza abertura/fechamento do botão flutuante entre todas as abas abertas
+  try {
+    if (typeof GM_addValueChangeListener === 'function') {
+      GM_addValueChangeListener(ENABLED_KEY, function (_name, _oldVal, newVal) {
+        if (newVal) {
+          _montarQuandoPronto();
+        } else if (typeof window.PjeProbeClose === 'function') {
+          window.PjeProbeClose(false);
+        }
+      });
+    }
+  } catch (e) {}
 
   var hostedInActions = false;
   try {
@@ -865,6 +946,6 @@
   } catch (e) {}
 
   if (!hostedInActions || hasActiveRecording || probeEnabled) {
-    pjeProbe();
+    _montarQuandoPronto();
   }
 })();

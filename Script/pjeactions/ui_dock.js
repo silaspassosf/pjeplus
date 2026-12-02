@@ -2280,7 +2280,7 @@
             }
 
             // 4) PJe Probe
-            const probeJaDisponivel = !!(document.getElementById('pje-probe-btn') || document.querySelector('[data-pje-probe-ui="1"]'));
+            const probeJaDisponivel = !!(document.getElementById('pje-probe-wrap') || document.getElementById('pje-probe-btn'));
             const secProbe = mkSecao('● PJe Probe v2.3');
             const probeAction = acoes.find(a => a.id === 'mod_probe');
             const bProbe = mkBtnMod({
@@ -2289,6 +2289,12 @@
                 bg: probeJaDisponivel ? '#475569' : '#313244',
             });
             secProbe.grid.appendChild(bProbe);
+            if (!window.__pjeProbeUiListener) {
+                window.__pjeProbeUiListener = true;
+                window.addEventListener('pje-probe-state-change', () => {
+                    if (grupoAtivoId === MODULOS_TAB_ID) render();
+                });
+            }
 
             wrap.append(secTools.card, secHcalc.card, secRobo.card, secProbe.card);
             body.appendChild(wrap);

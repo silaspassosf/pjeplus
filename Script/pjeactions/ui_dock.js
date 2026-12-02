@@ -2057,6 +2057,106 @@
             const secRobo = mkSecao('🤖 Robô PJe', wrapBtnsRobo);
             secRobo.grid.style.cssText = 'display:flex;flex-direction:column;gap:5px;width:100%;';
 
+            // Rotinas próprias do Robô PJe (logo abaixo do título, com toggle Ligado/Desligado)
+            const mkToggleRotina = (idRot, icone, titulo, subtitulo, onRun, btnExtra) => {
+                const ativo = Boolean(window.PjeRobo && typeof window.PjeRobo.isRotinaAtiva === 'function' && window.PjeRobo.isRotinaAtiva(idRot));
+                const cardRot = document.createElement('div');
+                cardRot.style.cssText = `display:flex;align-items:center;gap:7px;padding:6px 8px;border-radius:7px;` +
+                    `background:${ativo ? '#f0fdf4' : '#f8fafc'};border:1px solid ${ativo ? '#86efac' : '#cbd5e1'};`;
+
+                const btnToggle = document.createElement('button');
+                btnToggle.type = 'button';
+                btnToggle.title = ativo ? `Desligar rotina ${titulo} (ao abrir processo)` : `Ligar rotina ${titulo} (executa sozinha ao abrir processo)`;
+                btnToggle.textContent = ativo ? 'ON' : 'OFF';
+                btnToggle.style.cssText = `min-width:40px;padding:3px 7px;border:none;border-radius:999px;font:800 10px system-ui;cursor:pointer;` +
+                    `background:${ativo ? '#16a34a' : '#94a3b8'};color:#fff;letter-spacing:.3px;`;
+                btnToggle.onclick = () => {
+                    if (window.PjeRobo && typeof window.PjeRobo.setRotinaAtiva === 'function') {
+                        const novoEstado = !ativo;
+                        window.PjeRobo.setRotinaAtiva(idRot, novoEstado);
+                        if (novoEstado && typeof window.PjeRobo.resetarExecucaoAuto === 'function') {
+                            window.PjeRobo.resetarExecucaoAuto();
+                        }
+                        mostrarToast(`${icone} Rotina ${titulo} ${novoEstado ? 'LIGADA' : 'DESLIGADA'} ao abrir processos.`, novoEstado ? '#15803d' : '#475569', 2600);
+                        render();
+                    }
+                };
+
+                const infoRot = document.createElement('div');
+                infoRot.style.cssText = 'flex:1;min-width:0;';
+                const nmRot = document.createElement('div');
+                nmRot.textContent = `${icone} ${titulo}`;
+                nmRot.style.cssText = 'font:700 12px system-ui;color:#0f172a;';
+                const subRot = document.createElement('div');
+                subRot.textContent = subtitulo;
+                subRot.style.cssText = 'font:10.5px system-ui;color:#64748b;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;';
+                infoRot.append(nmRot, subRot);
+
+                const btnRunRot = document.createElement('button');
+                btnRunRot.type = 'button';
+                btnRunRot.textContent = '▶';
+                btnRunRot.title = `Executar rotina ${titulo} agora neste processo`;
+                btnRunRot.style.cssText = 'padding:3px 7px;border:none;border-radius:5px;background:#15803d;color:#fff;font:700 11px system-ui;cursor:pointer;';
+                btnRunRot.onclick = async () => {
+                    btnRunRot.disabled = true;
+                    try { await onRun(); }
+                    finally { btnRunRot.disabled = false; }
+                };
+
+                cardRot.append(btnToggle, infoRot, btnRunRot);
+                if (btnExtra) cardRot.appendChild(btnExtra);
+                return cardRot;
+            };
+
+            const regrasPetLista = (window.PjeRobo && typeof window.PjeRobo.carregarRegrasPeticao === 'function')
+                ? window.PjeRobo.carregarRegrasPeticao()
+                : [];
+            const petAtivasQtd = regrasPetLista.filter(x => x && x.ativa !== false).length;
+
+            const btnConfigPet = document.createElement('button');
+            btnConfigPet.type = 'button';
+            btnConfigPet.textContent = '⚙️';
+            btnConfigPet.title = 'Gerenciar / editar / adicionar regras da Rotina Petição';
+            btnConfigPet.style.cssText = 'padding:3px 6px;border:1px solid #cbd5e1;border-radius:5px;background:#fff;font:11px system-ui;cursor:pointer;';
+            btnConfigPet.onclick = () => {
+                if (window.PjeRobo && typeof window.PjeRobo.abrirModalGerenciarPeticao === 'function') {
+                    window.PjeRobo.abrirModalGerenciarPeticao(() => render());
+                }
+            };
+
+            const cardRotPet = mkToggleRotina(
+                'peticao',
+                '📄',
+                'Petição',
+                `${petAtivasQtd}/${regrasPetLista.length} regras ativas — lê última petição ao abrir`,
+                async () => {
+                    if (window.PjeRobo && typeof window.PjeRobo.executarRotinaPeticao === 'function') {
+                        await window.PjeRobo.executarRotinaPeticao(null, { manual: true });
+                    }
+                },
+                btnConfigPet
+            );
+
+            const cardRotTri = mkToggleRotina(
+                'triagem',
+                '🧭',
+                'Triagem',
+                'Rotina pós-triagem (Bianca) ao abrir processo',
+                async () => {
+                    if (window.PjeRobo && typeof window.PjeRobo.executarRotinaTriagem === 'function') {
+                        await window.PjeRobo.executarRotinaTriagem(null, { manual: true });
+                    }
+                },
+                null
+            );
+
+            secRobo.grid.append(cardRotPet, cardRotTri);
+
+            const sepExtras = document.createElement('div');
+            sepExtras.textContent = 'Regras extras';
+            sepExtras.style.cssText = 'font:700 10px system-ui;color:#64748b;text-transform:uppercase;letter-spacing:.4px;margin-top:4px;';
+            secRobo.grid.appendChild(sepExtras);
+
             const regrasRobo = (window.PjeRobo && typeof window.PjeRobo.carregarRegras === 'function')
                 ? window.PjeRobo.carregarRegras()
                 : [];

@@ -4,7 +4,10 @@
 
 (function () {
     const STORAGE_KEY = 'pjeactions_robo_regras_v1';
+    const STORAGE_ROTINAS_KEY = 'pjeactions_robo_rotinas_estado_v1';
+    const STORAGE_PET_REGRAS_KEY = 'pjeactions_robo_peticao_regras_v1';
     const MODAL_ID = 'pjeactions-robo-modal';
+    const MODAL_PET_ID = 'pjeactions-robo-peticao-modal';
 
     const OPCOES_ETAPA2 = [
         { value: 'ler_gigs', label: '📋 Ler os GIGS ativos', placeholder: 'Filtro opcional (ex.: xs; prazo; homolog) — vazio sempre passa' },
@@ -75,6 +78,73 @@
         } catch (e) {
             console.warn('[RoboPJe] Erro ao salvar regras:', e);
         }
+    }
+
+    // ── Rotinas Próprias (Petição / Triagem): estado ON/OFF + regras próprias ─
+    function carregarEstadoRotinas() {
+        try {
+            const raw = localStorage.getItem(STORAGE_ROTINAS_KEY);
+            const obj = raw ? JSON.parse(raw) : {};
+            return {
+                peticao: Boolean(obj && obj.peticao),
+                triagem: Boolean(obj && obj.triagem),
+            };
+        } catch (_) {
+            return { peticao: false, triagem: false };
+        }
+    }
+
+    function isRotinaAtiva(id) {
+        const st = carregarEstadoRotinas();
+        return Boolean(st[id]);
+    }
+
+    function setRotinaAtiva(id, ativa) {
+        const st = carregarEstadoRotinas();
+        st[id] = Boolean(ativa);
+        try {
+            localStorage.setItem(STORAGE_ROTINAS_KEY, JSON.stringify(st));
+        } catch (e) {
+            console.warn('[RoboPJe] Erro ao salvar estado das rotinas:', e);
+        }
+        return st;
+    }
+
+    function _gerarRegrasPeticaoPadrao() {
+        const petApi = window.PjeRoboPeticao;
+        if (!petApi || !Array.isArray(petApi.REGRAS_PRONTAS)) return [];
+        return petApi.REGRAS_PRONTAS.map(rg => {
+            const conv = petApi.converterRegraProntaParaRobo(rg);
+            if (conv) conv.grupo = rg.grupo || 'analise';
+            return conv;
+        }).filter(Boolean);
+    }
+
+    function carregarRegrasPeticao() {
+        try {
+            const raw = localStorage.getItem(STORAGE_PET_REGRAS_KEY);
+            if (raw) {
+                const arr = JSON.parse(raw);
+                if (Array.isArray(arr)) return arr;
+            }
+        } catch (_) {}
+        const padrao = _gerarRegrasPeticaoPadrao();
+        if (padrao.length) salvarRegrasPeticao(padrao);
+        return padrao;
+    }
+
+    function salvarRegrasPeticao(lista) {
+        try {
+            localStorage.setItem(STORAGE_PET_REGRAS_KEY, JSON.stringify(Array.isArray(lista) ? lista : []));
+        } catch (e) {
+            console.warn('[RoboPJe] Erro ao salvar regras da rotina Petição:', e);
+        }
+    }
+
+    function resetarRegrasPeticao() {
+        const padrao = _gerarRegrasPeticaoPadrao();
+        salvarRegrasPeticao(padrao);
+        return padrao;
     }
 
     function importarGrupoPeticaoComoRegras(grupoId) {
@@ -567,17 +637,145 @@
         return { ok: true, executada: true, leitura, acoes: resultadosAcoes };
     }
 
+    async function executarRotinaPeticao(idProcArg, { manual = false } = {}) {
+        const idProc = idProcArg || (window.PjeActionsApi && typeof window.PjeActionsApi.getIdProcesso === 'function'
+            ? window.PjeActionsApi.getIdProcesso()
+            : null);
+        if (!idProc) {
+            if (manual) _toast('⚠️ Abra um processo (/detalhe) para executar a rotina Petição.', '#b45309', 3500);
+            return { ok: false, erro: 'Processo não detectado em /detalhe' };
+        }
+
+        const regrasAtivas = carregarRegrasPeticao().filter(r => r && r.ativa !== false);
+        if (!regrasAtivas.length) {
+            if (manual) _toast('📄 Rotina Petição sem regras ativas.', '#b45309', 3500);
+            return { ok: true, executada: false, motivo: 'sem_regras_ativas' };
+        }
+
+        const leitura = await lerUltimaPeticao(idProc);
+        if (!leitura.encontrada) {
+            if (manual) _toast('📄 [Rotina Petição] Nenhuma petição encontrada na timeline.', '#b45309', 4000);
+            return { ok: true, executada: false, motivo: 'sem_peticao', leitura };
+        }
+
+        // Combina metadados necessários de todas as regras ativas (faz cada fetch 1 única vez)
+        const meta = { fase: false, tarefa: false, partes: false, timeline: false, atosJudiciais: {} };
+        if (window.PjeRoboTexto) {
+            for (const reg of regrasAtivas) {
+                const analise = reg.etapa2 && reg.etapa2.analise;
+                if (!analise) continue;
+                const m = window.PjeRoboTexto.analisePrecisaMeta(analise);
+                meta.fase = meta.fase || m.fase;
+                meta.tarefa = meta.tarefa || m.tarefa;
+                meta.partes = meta.partes || m.partes;
+                meta.timeline = meta.timeline || m.timeline;
+                for (const [k, q] of Object.entries(m.atosJudiciais || {})) {
+                    meta.atosJudiciais[k] = Math.max(meta.atosJudiciais[k] || 0, q);
+                }
+            }
+        }
+        const ctxPet = await _enriquecerContextoPeticao(idProc, leitura, meta);
+
+        let regraCasada = null;
+        for (const reg of regrasAtivas) {
+            const et2 = reg.etapa2 || {};
+            let ok = false;
+            if (et2.modoPeticao === 'analise' && et2.analise && window.PjeRoboTexto) {
+                ok = window.PjeRoboTexto.avaliarAnalise(ctxPet, et2.analise);
+            } else if (et2.filtro) {
+                ok = _casarFiltro(ctxPet.texto, et2.filtro);
+            }
+            if (ok) {
+                regraCasada = reg;
+                break;
+            }
+        }
+
+        if (!regraCasada) {
+            const msg = `📄 [Rotina Petição] Nenhuma regra casou (${leitura.resumo})`;
+            console.log('[RoboPJe]', msg);
+            if (manual) _toast(msg, '#b45309', 4500);
+            return { ok: true, executada: false, motivo: 'nenhuma_regra_casou', leitura };
+        }
+
+        const acoes = Array.isArray(regraCasada.acoes) ? regraCasada.acoes : [];
+        const resultadosAcoes = [];
+        for (const acao of acoes) {
+            try {
+                const r = await executarAcaoPasso(acao);
+                resultadosAcoes.push({ acao: acao.nome, ok: true, resultado: r });
+            } catch (err) {
+                console.error('[RoboPJe][Petição] Erro na ação', acao.nome, err);
+                resultadosAcoes.push({ acao: acao.nome, ok: false, erro: err && err.message ? err.message : String(err) });
+            }
+        }
+
+        const resumoFinal = `📄 [Petição → ${regraCasada.nome}] ${leitura.resumo}` +
+            (acoes.length ? `\nAções (${resultadosAcoes.filter(r => r.ok).length}/${acoes.length}): ${acoes.map(a => a.nome).join(' → ')}` : '');
+        console.log('[RoboPJe]', resumoFinal);
+        _toast(resumoFinal, '#15803d', 5200);
+        return { ok: true, executada: true, regra: regraCasada, leitura, acoes: resultadosAcoes };
+    }
+
+    async function executarRotinaTriagem(idProcArg, { manual = false } = {}) {
+        const idProc = idProcArg || (window.PjeActionsApi && typeof window.PjeActionsApi.getIdProcesso === 'function'
+            ? window.PjeActionsApi.getIdProcesso()
+            : null);
+        if (!idProc) {
+            if (manual) _toast('⚠️ Abra um processo (/detalhe) para executar a rotina Triagem.', '#b45309', 3500);
+            return { ok: false, erro: 'Processo não detectado em /detalhe' };
+        }
+        if (window.PjeTriagem && typeof window.PjeTriagem.executar === 'function') {
+            return window.PjeTriagem.executar(idProc, { manual });
+        }
+        if (window.PjeTriagem && typeof window.PjeTriagem.executarNoProcesso === 'function') {
+            return window.PjeTriagem.executarNoProcesso(idProc, { manual });
+        }
+        // Fallback: executa regras de Triagem já instaladas na lista de regras
+        const regrasTri = carregarRegras().filter(r => r && r.ativa && /triagem/i.test(String(r.nome || '') + ' ' + String(r.id || '')));
+        if (!regrasTri.length) {
+            if (manual) _toast('🧭 [Rotina Triagem] Nenhuma rotina/regra de Triagem instalada.', '#b45309', 3800);
+            return { ok: true, executada: false, motivo: 'sem_regras_triagem' };
+        }
+        const saida = [];
+        for (const reg of regrasTri) {
+            saida.push(await executarRegra(reg, { manual }));
+        }
+        return { ok: true, executada: saida.some(x => x && x.executada), resultados: saida };
+    }
+
     async function executarRegrasAoAbrir(idProc) {
         if (!idProc || _executando) return [];
         const chave = `${idProc}:${window.location.pathname}`;
         if (_ultimoProcAuto === chave) return [];
+
+        const rotPetOn = isRotinaAtiva('peticao');
+        const rotTriOn = isRotinaAtiva('triagem');
         const ativas = carregarRegras().filter(r => r && r.ativa);
-        if (!ativas.length) return [];
+        if (!rotPetOn && !rotTriOn && !ativas.length) return [];
 
         _ultimoProcAuto = chave;
         _executando = true;
         const saida = [];
         try {
+            if (rotPetOn) {
+                try {
+                    const rPet = await executarRotinaPeticao(idProc, { manual: false });
+                    saida.push({ id: 'rotina_peticao', nome: 'Rotina Petição', ...rPet });
+                } catch (err) {
+                    console.error('[RoboPJe] Falha na rotina Petição:', err);
+                    saida.push({ id: 'rotina_peticao', nome: 'Rotina Petição', ok: false, erro: String(err) });
+                }
+            }
+            if (rotTriOn && window.PjeTriagem && (typeof window.PjeTriagem.executar === 'function' || typeof window.PjeTriagem.executarNoProcesso === 'function')) {
+                try {
+                    const rTri = await executarRotinaTriagem(idProc, { manual: false });
+                    saida.push({ id: 'rotina_triagem', nome: 'Rotina Triagem', ...rTri });
+                } catch (err) {
+                    console.error('[RoboPJe] Falha na rotina Triagem:', err);
+                    saida.push({ id: 'rotina_triagem', nome: 'Rotina Triagem', ok: false, erro: String(err) });
+                }
+            }
             for (const regra of ativas) {
                 try {
                     const r = await executarRegra(regra, { manual: false });
@@ -598,20 +796,22 @@
     }
 
     // ── Modal Criar / Editar Regra ───────────────────────────────────────────
-    function abrirModalRegra(regraExistente, onSaved) {
+    function abrirModalRegra(regraExistente, onSaved, opts = {}) {
         const prev = document.getElementById(MODAL_ID);
         if (prev) prev.remove();
 
+        const destinoPeticao = opts && opts.destino === 'peticao';
         const editando = !!regraExistente;
         const r = regraExistente
             ? JSON.parse(JSON.stringify(regraExistente))
             : {
-                id: 'regra_' + Date.now().toString(36),
+                id: (destinoPeticao ? 'pet_' : 'regra_') + Date.now().toString(36),
                 nome: '',
                 ativa: true,
+                grupo: destinoPeticao ? 'personalizada' : undefined,
                 gatilho: 'ao_abrir_processo',
                 etapa2: {
-                    tipo: 'ler_gigs',
+                    tipo: destinoPeticao ? 'ler_ultima_peticao' : 'ler_gigs',
                     filtro: '',
                     rotinaId: 'resumo_processo',
                     modoPeticao: 'analise',
@@ -1293,17 +1493,26 @@
                 id: r.id,
                 nome: inpNome.value.trim() || nomeDefault,
                 ativa: cbAtiva.checked,
+                grupo: r.grupo || (destinoPeticao ? 'personalizada' : undefined),
                 gatilho: 'ao_abrir_processo',
                 etapa2: etapa2Out,
                 acoes: acoesState.slice(),
             };
-            const todas = carregarRegras();
-            const idxExist = todas.findIndex(x => x.id === novaRegra.id);
-            if (idxExist >= 0) todas[idxExist] = novaRegra;
-            else todas.push(novaRegra);
-            salvarRegras(todas);
+            if (destinoPeticao) {
+                const todasPet = carregarRegrasPeticao();
+                const idxPet = todasPet.findIndex(x => x.id === novaRegra.id);
+                if (idxPet >= 0) todasPet[idxPet] = novaRegra;
+                else todasPet.push(novaRegra);
+                salvarRegrasPeticao(todasPet);
+            } else {
+                const todas = carregarRegras();
+                const idxExist = todas.findIndex(x => x.id === novaRegra.id);
+                if (idxExist >= 0) todas[idxExist] = novaRegra;
+                else todas.push(novaRegra);
+                salvarRegras(todas);
+            }
             fechar();
-            _toast(`🤖 Regra "${novaRegra.nome}" salva!`, '#15803d', 2800);
+            _toast(`🤖 Regra "${novaRegra.nome}" salva${destinoPeticao ? ' na Rotina Petição' : ''}!`, '#15803d', 2800);
             if (typeof onSaved === 'function') onSaved(novaRegra);
         };
 
@@ -1313,11 +1522,207 @@
         setTimeout(() => inpNome.focus(), 30);
     }
 
+    // ── Modal Gerenciar Rotina Petição (regras pré-estabelecidas + novas) ────
+    function abrirModalGerenciarPeticao(onChanged) {
+        const prev = document.getElementById(MODAL_PET_ID);
+        if (prev) prev.remove();
+
+        const petApi = window.PjeRoboPeticao;
+        let filtroGrupo = 'todos';
+
+        const overlay = document.createElement('div');
+        overlay.id = MODAL_PET_ID;
+        overlay.style.cssText = 'position:fixed;inset:0;z-index:2147483646;background:rgba(15,23,42,.58);' +
+            'display:flex;align-items:center;justify-content:center;padding:16px;font-family:system-ui,-apple-system,sans-serif;';
+
+        const dlg = document.createElement('div');
+        dlg.style.cssText = 'width:700px;max-width:96vw;max-height:92vh;background:#fff;border-radius:12px;' +
+            'box-shadow:0 24px 60px rgba(0,0,0,.42);display:flex;flex-direction:column;overflow:hidden;color:#0f172a;';
+
+        const hdr = document.createElement('div');
+        hdr.style.cssText = 'padding:12px 16px;background:#0f172a;color:#fff;display:flex;align-items:center;justify-content:space-between;gap:8px;';
+        const tit = document.createElement('div');
+        tit.textContent = '📄 Rotina Petição — Regras Automáticas';
+        tit.style.cssText = 'font:700 14px system-ui;';
+        const btnX = document.createElement('button');
+        btnX.type = 'button';
+        btnX.textContent = '✕';
+        btnX.style.cssText = 'background:transparent;border:none;color:#cbd5e1;font-size:16px;cursor:pointer;padding:2px 6px;';
+        hdr.append(tit, btnX);
+
+        const barra = document.createElement('div');
+        barra.style.cssText = 'padding:10px 14px;background:#f8fafc;border-bottom:1px solid #e2e8f0;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;';
+
+        const tabsGrp = document.createElement('div');
+        tabsGrp.style.cssText = 'display:flex;gap:4px;flex-wrap:wrap;';
+
+        const acoesBarra = document.createElement('div');
+        acoesBarra.style.cssText = 'display:flex;gap:6px;align-items:center;';
+        const btnNova = document.createElement('button');
+        btnNova.type = 'button';
+        btnNova.textContent = '➕ Nova regra';
+        btnNova.style.cssText = 'padding:5px 10px;border:none;border-radius:6px;background:#1d4ed8;color:#fff;font:700 11px system-ui;cursor:pointer;';
+        const btnReset = document.createElement('button');
+        btnReset.type = 'button';
+        btnReset.textContent = '↺ Restaurar padrão';
+        btnReset.title = 'Restaura as regras padrão do módulo Petição';
+        btnReset.style.cssText = 'padding:5px 9px;border:1px solid #cbd5e1;border-radius:6px;background:#fff;color:#334155;font:600 11px system-ui;cursor:pointer;';
+        acoesBarra.append(btnNova, btnReset);
+        barra.append(tabsGrp, acoesBarra);
+
+        const listaEl = document.createElement('div');
+        listaEl.style.cssText = 'padding:10px 14px;overflow-y:auto;display:flex;flex-direction:column;gap:6px;flex:1;';
+
+        function renderLista() {
+            const todas = carregarRegrasPeticao();
+            const gruposDef = [
+                { id: 'todos', label: `Todos (${todas.length})` },
+                ...((petApi && petApi.GRUPOS) || []).map(g => ({
+                    id: g.id,
+                    label: `${g.icone} ${g.nome} (${todas.filter(x => x.grupo === g.id).length})`,
+                })),
+                { id: 'personalizada', label: `✨ Novas (${todas.filter(x => !x.grupo || x.grupo === 'personalizada').length})` },
+            ];
+
+            tabsGrp.innerHTML = '';
+            for (const g of gruposDef) {
+                const b = document.createElement('button');
+                b.type = 'button';
+                b.textContent = g.label;
+                const ativo = filtroGrupo === g.id;
+                b.style.cssText = `padding:4px 8px;border:1px solid ${ativo ? '#1d4ed8' : '#cbd5e1'};border-radius:6px;` +
+                    `background:${ativo ? '#1d4ed8' : '#fff'};color:${ativo ? '#fff' : '#334155'};font:700 11px system-ui;cursor:pointer;`;
+                b.onclick = () => { filtroGrupo = g.id; renderLista(); };
+                tabsGrp.appendChild(b);
+            }
+
+            const filtradas = filtroGrupo === 'todos'
+                ? todas
+                : (filtroGrupo === 'personalizada'
+                    ? todas.filter(x => !x.grupo || x.grupo === 'personalizada')
+                    : todas.filter(x => x.grupo === filtroGrupo));
+
+            listaEl.innerHTML = '';
+            if (!filtradas.length) {
+                const vz = document.createElement('div');
+                vz.textContent = 'Nenhuma regra neste grupo. Clique em "➕ Nova regra" para adicionar.';
+                vz.style.cssText = 'font:12px system-ui;color:#64748b;padding:12px 4px;';
+                listaEl.appendChild(vz);
+                return;
+            }
+
+            for (const reg of filtradas) {
+                const row = document.createElement('div');
+                row.style.cssText = 'display:flex;align-items:center;gap:7px;padding:6px 8px;background:#fff;border:1px solid #e2e8f0;border-radius:7px;';
+
+                const cb = document.createElement('input');
+                cb.type = 'checkbox';
+                cb.checked = reg.ativa !== false;
+                cb.title = 'Ativar/desativar esta regra dentro da Rotina Petição';
+                cb.style.cssText = 'cursor:pointer;';
+                cb.onchange = () => {
+                    const arr = carregarRegrasPeticao();
+                    const alvo = arr.find(x => x.id === reg.id);
+                    if (alvo) {
+                        alvo.ativa = cb.checked;
+                        salvarRegrasPeticao(arr);
+                        if (typeof onChanged === 'function') onChanged();
+                    }
+                };
+
+                const info = document.createElement('div');
+                info.style.cssText = 'flex:1;min-width:0;';
+                const nm = document.createElement('div');
+                nm.textContent = reg.nome || reg.id;
+                nm.style.cssText = 'font:700 11.5px system-ui;color:#0f172a;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;';
+                const sub = document.createElement('div');
+                const descAnalise = (reg.etapa2 && reg.etapa2.analise && window.PjeRoboTexto)
+                    ? window.PjeRoboTexto.descreverAnalise(reg.etapa2.analise)
+                    : (reg.etapa2 && reg.etapa2.filtro) || '';
+                const acs = (reg.acoes || []).map(a => a.nome).join(' + ');
+                sub.textContent = `${descAnalise}${acs ? `  →  [${acs}]` : ''}`;
+                sub.title = sub.textContent;
+                sub.style.cssText = 'font:10.5px system-ui;color:#64748b;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;';
+                info.append(nm, sub);
+
+                const btnRun = document.createElement('button');
+                btnRun.type = 'button';
+                btnRun.textContent = '▶';
+                btnRun.title = 'Testar esta regra agora neste processo';
+                btnRun.style.cssText = 'padding:3px 7px;border:none;border-radius:5px;background:#15803d;color:#fff;font:700 11px system-ui;cursor:pointer;';
+                btnRun.onclick = async () => {
+                    btnRun.disabled = true;
+                    try { await executarRegra(reg, { manual: true }); }
+                    finally { btnRun.disabled = false; }
+                };
+
+                const btnEd = document.createElement('button');
+                btnEd.type = 'button';
+                btnEd.textContent = '✏️';
+                btnEd.title = 'Editar filtros e botões PJeActions desta regra';
+                btnEd.style.cssText = 'padding:3px 6px;border:1px solid #cbd5e1;border-radius:5px;background:#fff;font:11px system-ui;cursor:pointer;';
+                btnEd.onclick = () => abrirModalRegra(reg, () => {
+                    renderLista();
+                    if (typeof onChanged === 'function') onChanged();
+                }, { destino: 'peticao' });
+
+                const btnDel = document.createElement('button');
+                btnDel.type = 'button';
+                btnDel.textContent = '🗑️';
+                btnDel.title = 'Excluir esta regra da Rotina Petição';
+                btnDel.style.cssText = 'padding:3px 6px;border:1px solid #fecaca;border-radius:5px;background:#fff5f5;font:11px system-ui;cursor:pointer;';
+                btnDel.onclick = () => {
+                    if (!confirm(`Excluir "${reg.nome}" da Rotina Petição?`)) return;
+                    const arr = carregarRegrasPeticao().filter(x => x.id !== reg.id);
+                    salvarRegrasPeticao(arr);
+                    renderLista();
+                    if (typeof onChanged === 'function') onChanged();
+                };
+
+                row.append(cb, info, btnRun, btnEd, btnDel);
+                listaEl.appendChild(row);
+            }
+        }
+
+        btnNova.onclick = () => abrirModalRegra(null, () => {
+            renderLista();
+            if (typeof onChanged === 'function') onChanged();
+        }, { destino: 'peticao' });
+
+        btnReset.onclick = () => {
+            if (!confirm('Restaurar todas as regras padrão do módulo Petição?')) return;
+            resetarRegrasPeticao();
+            renderLista();
+            if (typeof onChanged === 'function') onChanged();
+            _toast('↺ Regras padrão da Rotina Petição restauradas.', '#1d4ed8', 3000);
+        };
+
+        function fechar() {
+            document.removeEventListener('keydown', onKey);
+            overlay.remove();
+        }
+        function onKey(e) { if (e.key === 'Escape' && !document.getElementById(MODAL_ID)) fechar(); }
+        document.addEventListener('keydown', onKey);
+        btnX.onclick = fechar;
+        overlay.addEventListener('click', e => { if (e.target === overlay) fechar(); });
+
+        renderLista();
+        dlg.append(hdr, barra, listaEl);
+        overlay.appendChild(dlg);
+        document.body.appendChild(overlay);
+    }
+
     window.PjeRoboRotinas = _rotinas;
     window.PjeRobo = {
         OPCOES_ETAPA2,
         carregarRegras,
         salvarRegras,
+        carregarEstadoRotinas,
+        isRotinaAtiva,
+        setRotinaAtiva,
+        carregarRegrasPeticao,
+        salvarRegrasPeticao,
+        resetarRegrasPeticao,
         importarGrupoPeticaoComoRegras,
         registrarRotina,
         lerGigsAtivos,
@@ -1326,9 +1731,12 @@
         lerUltimaPeticao,
         descreverRegra,
         executarRegra,
+        executarRotinaPeticao,
+        executarRotinaTriagem,
         executarRegrasAoAbrir,
         resetarExecucaoAuto,
         abrirModalRegra,
+        abrirModalGerenciarPeticao,
         Texto: window.PjeRoboTexto,
         Peticao: window.PjeRoboPeticao,
     };

@@ -2116,12 +2116,18 @@
                 const btnRunRot = document.createElement('button');
                 btnRunRot.type = 'button';
                 btnRunRot.textContent = '▶';
-                btnRunRot.title = `Executar rotina ${titulo} agora neste processo`;
+                btnRunRot.title = `Executar rotina ${titulo} agora neste processo (funciona mesmo com toggle OFF)`;
                 btnRunRot.style.cssText = 'padding:3px 7px;border:none;border-radius:5px;background:#15803d;color:#fff;font:700 11px system-ui;cursor:pointer;';
                 btnRunRot.onclick = async () => {
                     btnRunRot.disabled = true;
-                    try { await onRun(); }
-                    finally { btnRunRot.disabled = false; }
+                    try {
+                        await onRun();
+                    } catch (err) {
+                        console.error(`[RoboPJe] Erro ao executar rotina ${titulo}:`, err);
+                        mostrarToast(`⚠️ Erro na rotina ${titulo}: ${err && err.message ? err.message : String(err)}`, '#b91c1c', 5000);
+                    } finally {
+                        btnRunRot.disabled = false;
+                    }
                 };
 
                 cardRot.append(btnToggle, infoRot, btnRunRot);

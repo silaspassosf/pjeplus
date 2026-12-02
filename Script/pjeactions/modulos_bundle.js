@@ -5371,12 +5371,18 @@
                 const btnRunRot = document.createElement('button');
                 btnRunRot.type = 'button';
                 btnRunRot.textContent = '▶';
-                btnRunRot.title = `Executar rotina ${titulo} agora neste processo`;
+                btnRunRot.title = `Executar rotina ${titulo} agora neste processo (funciona mesmo com toggle OFF)`;
                 btnRunRot.style.cssText = 'padding:3px 7px;border:none;border-radius:5px;background:#15803d;color:#fff;font:700 11px system-ui;cursor:pointer;';
                 btnRunRot.onclick = async () => {
                     btnRunRot.disabled = true;
-                    try { await onRun(); }
-                    finally { btnRunRot.disabled = false; }
+                    try {
+                        await onRun();
+                    } catch (err) {
+                        console.error(`[RoboPJe] Erro ao executar rotina ${titulo}:`, err);
+                        mostrarToast(`⚠️ Erro na rotina ${titulo}: ${err && err.message ? err.message : String(err)}`, '#b91c1c', 5000);
+                    } finally {
+                        btnRunRot.disabled = false;
+                    }
                 };
 
                 cardRot.append(btnToggle, infoRot, btnRunRot);
@@ -8377,6 +8383,8 @@
             return { ok: true, executada: false, motivo: 'sem_regras_ativas' };
         }
 
+        if (manual) _toast('⏳ [Rotina Petição] Lendo última petição...', '#1d4ed8', 2500);
+
         const leitura = await lerUltimaPeticao(idProc);
         if (!leitura.encontrada) {
             if (manual) _toast('📄 [Rotina Petição] Nenhuma petição encontrada na timeline.', '#b45309', 4000);
@@ -8465,11 +8473,18 @@
             if (manual) _toast(msg, '#b45309', 4200);
             return { ok: true, executada: false, motivo: 'tarefa_nao_triagem_inicial', tarefa: tarefaInfo.nomeTarefa };
         }
-        if (window.PjeTriagem && typeof window.PjeTriagem.executar === 'function') {
-            return window.PjeTriagem.executar(idProc, { manual });
+        if (manual) _toast('⏳ [Triagem] Analisando Petição Inicial e executando fluxo...', '#1d4ed8', 2800);
+
+        if (window.PjeTriagem && typeof window.PjeTriagem.executarFluxoAutomatico === 'function') {
+            const rFluxo = await window.PjeTriagem.executarFluxoAutomatico(idProc);
+            return { ok: Boolean(rFluxo && rFluxo.ok !== false), executada: true, ...rFluxo };
         }
-        if (window.PjeTriagem && typeof window.PjeTriagem.executarNoProcesso === 'function') {
-            return window.PjeTriagem.executarNoProcesso(idProc, { manual });
+        if (window.PjeTriagem && typeof window.PjeTriagem.executar === 'function') {
+            const rAnalise = await window.PjeTriagem.executar(idProc, { forcar: true });
+            if (manual && rAnalise && rAnalise.resumo) {
+                _toast(`🧭 [Triagem] ${rAnalise.resumo}`, '#15803d', 4800);
+            }
+            return { ok: true, executada: true, triagem: rAnalise };
         }
         const regrasTri = carregarRegras().filter(r => r && r.ativa !== false && _ehRegraTriagem(r));
         if (!regrasTri.length) {

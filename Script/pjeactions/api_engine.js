@@ -412,22 +412,70 @@
             }
         }
 
+        // Pós-etapa para tarefa 332 (Escolher tipo de sobrestamento-suspensão) ou 333 (prazo):
+        if (tarefa && Number(tarefa.idTarefa) === 332 && subAcao) {
+            const paraFinal = etapas.length ? etapas[etapas.length - 1].para : 'Sobrestamento';
+            return Object.assign(
+                {
+                    de: etapas.length ? etapas[0].de : tarefa.nomeTarefa,
+                    para: paraFinal,
+                    aviso: `Processo em Escolher tipo de sobrestamento (332) — selecione o motivo "${subMatch ? subMatch[1] : subAcao}".`,
+                    urlConferencia: `${window.location.origin}/pjekz/processo/${idProc}/tarefa/332/sobrestamento/escolhertipo`,
+                },
+                etapas.length > 1 ? { etapas } : {}
+            );
+        }
+
         const deInicial = etapas.length ? etapas[0].de : (tarefa ? tarefa.nomeTarefa : '');
         const paraFinal = etapas.length ? etapas[etapas.length - 1].para : (tarefa ? tarefa.nomeTarefa : destinoTexto);
         return Object.assign({ de: deInicial, para: paraFinal }, etapas.length > 1 ? { etapas } : {});
+    }
+
+    function _familiaEsperadaConclusao(conclusaoTipo) {
+        const alvo = _norm(conclusaoTipo || 'despacho');
+        if (!alvo || alvo.includes('despacho')) return 503;
+        if (alvo.includes('sentenc')) return 505;
+        if (/decis|sobrest|suspens|bacen|idpj|homolog|admiss|extin|embarg|impugn|agrav|liminar|tutela/.test(alvo)) {
+            return 504;
+        }
+        return null;
     }
 
     async function _clsParaMinutar(idProc, conclusaoTipo) {
         let tarefa = await obterTarefaAtual(idProc);
         if (!tarefa) throw new Error('Tarefa atual não encontrada');
         const nomeAtual = _norm(tarefa.nomeTarefa);
-        const jaElaborar = nomeAtual.includes('elaborar despacho') || nomeAtual.includes('elaborar decisao') || nomeAtual.includes('elaborar sentenca');
+        let jaElaborar = nomeAtual.includes('elaborar despacho') || nomeAtual.includes('elaborar decisao') || nomeAtual.includes('elaborar sentenca');
         const estaAssinar = nomeAtual.includes('assinar despacho') || nomeAtual.includes('assinar decisao') || nomeAtual.includes('assinar sentenca');
 
         if (estaAssinar) {
             await transitarParaDestino(idProc, 'Voltar para elaboração');
             tarefa = await obterTarefaAtual(idProc);
-        } else if (!jaElaborar) {
+            const nPos = _norm(tarefa && tarefa.nomeTarefa);
+            jaElaborar = nPos.includes('elaborar despacho') || nPos.includes('elaborar decisao') || nPos.includes('elaborar sentenca');
+        }
+
+        // Se já está em Elaborar (503/504/505), mas de família diferente da pedida, cancela conclusão antes.
+        const famEsp = _familiaEsperadaConclusao(conclusaoTipo);
+        if (jaElaborar && famEsp && [503, 504, 505].includes(Number(tarefa.idTarefa)) && Number(tarefa.idTarefa) !== famEsp) {
+            const base = `/pje-comum-api/api/processos/id/${idProc}`;
+            const idT = Number(tarefa.idTarefa);
+            const rTr = await pjeFetch(`${base}/tarefas/${idT}/transicoes`).catch(() => ({ data: [] }));
+            const trs = (Array.isArray(rTr.data) ? rTr.data : []).filter(t => t && t.transicaoDisponivel !== false);
+            const nomeDe = t => (typeof t === 'string' ? t : (t.nomeTransicaoDestino || t.nome || ''));
+            const canc = trs.find(t => /cancelar|analise|retornar/.test(_norm(nomeDe(t))));
+            if (canc) {
+                await pjeFetch(`${base}/tarefas/${idT}/`, { method: 'PUT', body: { idProcesso: Number(idProc) } }).catch(() => {});
+                await pjeFetch(`${base}/tarefas/${idT}/transicoes`, {
+                    method: 'POST',
+                    body: { idProcesso: Number(idProc), idTarefaOrigem: idT, nomeTransicaoDestino: nomeDe(canc) },
+                });
+                tarefa = await obterTarefaAtual(idProc);
+                jaElaborar = false;
+            }
+        }
+
+        if (!jaElaborar) {
             for (let hop = 0; hop < 3 && Number(tarefa.idTarefa) !== 502; hop++) {
                 await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/tarefas/${tarefa.idTarefa}/`, {
                     method: 'PUT',
@@ -2037,6 +2085,69 @@
             }
             await atualizarDomParcial(['gigsAtividades'], idProc);
             return { ok: true, acao: 'Limpar GIGS Vencidos', removidas, aviso: `${removidas} atividade(s) vencida(s) excluída(s)` };
+        }
+        if (n.includes('remover chip prazo') || n.includes('limpar chip prazo')) {
+            const ets = (await pjeFetch(`/pje-etiquetas-api/api/processos/${idProc}/etiquetas`)).data || [];
+            const lista = Array.isArray(ets) ? ets : [];
+            const alvos = lista.filter(e => {
+                const nm = _norm((e && (e.nome || e.nomeEtiqueta || (e.etiqueta && e.etiqueta.nome))) || '');
+                return nm.includes('prazo vencido');
+            });
+            let removidas = 0;
+            for (const e of alvos) {
+                const idEt = e.id || e.idEtiqueta || (e.etiqueta && e.etiqueta.id);
+                if (!idEt) continue;
+                try {
+                    await pjeFetch(`/pje-etiquetas-api/api/processos/${idProc}/etiquetas/${idEt}`, { method: 'DELETE' });
+                    removidas++;
+                } catch (_) {}
+            }
+            await atualizarDomParcial(['cabecalho'], idProc);
+            return {
+                ok: true,
+                acao: 'Remover Chip Prazo',
+                removidas,
+                totalEtiquetas: lista.length,
+                aviso: removidas ? `${removidas} chip(s) "Prazo vencido" removido(s)` : `Nenhum chip "Prazo vencido" (${lista.length} etiqueta(s) no processo)`,
+            };
+        }
+        if (n.includes('argos poupa') || n.includes('reaproveitamento argos')) {
+            const partes = (await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/partes`)).data || {};
+            const passivo = Array.isArray(partes.PASSIVO) ? partes.PASSIVO : [];
+            const docs = Array.from(new Set(passivo.map(p => String(p.documento || p.cpf || p.cnpj || '').replace(/\D/g, '')).filter(Boolean)));
+            if (!docs.length) {
+                return { ok: true, acao: 'Argos Poupa', total: 0, aviso: 'Polo passivo sem CPF/CNPJ para consulta Argos.' };
+            }
+            const qs = new URLSearchParams();
+            qs.set('pesquisarProcessos', 'true');
+            qs.set('pesquisasRealizadasNaLocalizacaoUsuarioLogado', 'false');
+            for (const d of docs) qs.append('pesquisaRapidaMultiplaTarefas', d);
+            for (const cid of [2, 3, 4]) qs.append('convenio', String(cid));
+            qs.set('pagina', '1');
+            qs.set('tamanhoPagina', '50');
+            const headersArgos = { Accept: 'application/json' };
+            const tk = _xsrf();
+            if (tk) headersArgos['X-XSRF-TOKEN'] = tk;
+            const resp = await fetch(`${window.location.origin}/pje-argos-api/api/consulta-tarefas-reaproveitaveis?${qs.toString()}`, {
+                method: 'GET',
+                credentials: 'include',
+                headers: headersArgos,
+            });
+            if (!resp.ok) {
+                throw new Error(`Argos retornou HTTP ${resp.status}`);
+            }
+            const data = await resp.json().catch(() => ({}));
+            const total = Number(data.totalRegistros || 0);
+            const itens = Array.isArray(data.resultado) ? data.resultado : [];
+            const convenios = Array.from(new Set(itens.map(x => x.tipoTarefa || x.tipotarefa || x.nomeTarefa || '').filter(Boolean)));
+            return {
+                ok: true,
+                acao: 'Argos Poupa',
+                docsConsultados: docs.length,
+                total,
+                convenios,
+                aviso: total ? `${total} tarefa(s) reaproveitável(is) (${convenios.slice(0, 4).join(', ')})` : 'Nenhuma tarefa reaproveitável (RENAJUD/INFOJUD/ARISP).',
+            };
         }
         if (n.includes('fechar prazos abertos') || n.includes('fechar expedientes')) {
             const exps = (await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/expedientes`, {

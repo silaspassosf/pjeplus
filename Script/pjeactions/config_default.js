@@ -227,7 +227,9 @@
             { id: 'Cancelar Conclusao', nm_botao: 'Cancelar Conclusão', cor: '#d97706', visibilidade: 'sim' },
             { id: 'Encerrar Sobrestamento', nm_botao: 'Encerrar Sobrest.', cor: '#ea580c', visibilidade: 'sim' },
             { id: 'Limpar GIGS Vencidos', nm_botao: 'Limpar GIGS Venc.', cor: '#dc2626', visibilidade: 'sim' },
-            { id: 'Fechar Prazos Abertos', nm_botao: 'Fechar Prazos', cor: '#0284c7', visibilidade: 'sim' }
+            { id: 'Fechar Prazos Abertos', nm_botao: 'Fechar Prazos', cor: '#0284c7', visibilidade: 'sim' },
+            { id: 'Remover Chip Prazo', nm_botao: 'Remover Chip Prazo', cor: '#be185d', visibilidade: 'sim' },
+            { id: 'Argos Poupa', nm_botao: 'Argos Poupa', cor: '#0f766e', visibilidade: 'sim' }
         ],
         aaVariados: [
             { id: 'Atualizar Timeline', nm_botao: 'Atualizar Timeline', cor: '#0284c7' },

@@ -87,7 +87,7 @@
             `
             <div id="hcalc-floating-wrap">
                 <button id="btn-abrir-homologacao" type="button">
-                    \uD83D\uDCC4 Carregar Planilha
+                    \uD83E\uDDEE Homologação de Cálculos
                 </button>
                 <div id="hcalc-uid-row" style="display:flex;gap:4px;margin-top:6px;">
                     <input id="input-planilha-uid" type="text" placeholder="UID da planilha"
@@ -253,8 +253,96 @@
                 const m = txt.match(/Id\s+([A-Za-z0-9]+)\s*[-–—]/i);
                 if (m) return m[1].trim();
             }
+            try {
+                const u = new URL(window.location.href);
+                const docParam = u.searchParams.get('documentoId') || u.searchParams.get('idDocumento');
+                if (docParam && /^[A-Za-z0-9]+$/.test(docParam.trim())) return docParam.trim();
+            } catch (e) { /* ignore */ }
             return null;
         }
+        function ehPlanilhaCalculoValida(dados) {
+            if (!dados || !dados.sucesso) return false;
+            const temValor = (v) => v != null && String(v).trim() !== '' && /[1-9]/.test(String(v));
+            if (temValor(dados.verbas)) return true;
+            const camposMonetarios = [
+                dados.fgts,
+                dados.inssTotal,
+                dados.inssAutor,
+                dados.custas,
+                dados.honAutor,
+                dados.honReu,
+                dados.peritoValor,
+            ].filter(temValor);
+            return camposMonetarios.length >= 2;
+        }
+        function abrirDialogCarregarPlanilha(motivo) {
+            const prev = document.getElementById('hcalc-dialog-carregar-planilha');
+            if (prev) prev.remove();
+
+            const backdrop = document.createElement('div');
+            backdrop.id = 'hcalc-dialog-carregar-planilha';
+            backdrop.style.cssText = 'position:fixed;inset:0;z-index:2147483647;background:rgba(15,23,42,.55);' +
+                'display:flex;align-items:center;justify-content:center;padding:16px;font-family:system-ui,-apple-system,sans-serif;';
+
+            const box = document.createElement('div');
+            box.style.cssText = 'width:400px;max-width:92vw;background:#fff;border-radius:10px;' +
+                'box-shadow:0 20px 50px rgba(0,0,0,.35);overflow:hidden;color:#0f172a;';
+
+            const hdr = document.createElement('div');
+            hdr.style.cssText = 'padding:12px 16px;background:#00509e;color:#fff;font-weight:700;font-size:14px;' +
+                'display:flex;align-items:center;justify-content:space-between;';
+            hdr.textContent = '🧮 Homologação de Cálculos';
+
+            const body = document.createElement('div');
+            body.style.cssText = 'padding:16px;font-size:13px;line-height:1.5;color:#334155;';
+            const p1 = document.createElement('p');
+            p1.style.cssText = 'margin:0 0 8px 0;font-weight:600;color:#0f172a;';
+            p1.textContent = motivo || 'O documento ativo na tela não é uma planilha de cálculos.';
+            const p2 = document.createElement('p');
+            p2.style.cssText = 'margin:0;color:#475569;font-size:12.5px;';
+            p2.textContent = 'Carregue o arquivo PDF da planilha a ser homologada ou selecione a planilha na timeline e clique novamente.';
+            body.append(p1, p2);
+
+            const ftr = document.createElement('div');
+            ftr.style.cssText = 'padding:10px 16px;background:#f8fafc;border-top:1px solid #e2e8f0;' +
+                'display:flex;justify-content:flex-end;gap:8px;';
+
+            const btnFechar = document.createElement('button');
+            btnFechar.type = 'button';
+            btnFechar.textContent = 'Cancelar';
+            btnFechar.style.cssText = 'padding:7px 14px;border:1px solid #cbd5e1;border-radius:6px;background:#fff;' +
+                'color:#334155;font-size:12px;font-weight:600;cursor:pointer;';
+
+            const btnCarregar = document.createElement('button');
+            btnCarregar.id = 'hcalc-dialog-btn-carregar';
+            btnCarregar.type = 'button';
+            btnCarregar.textContent = '📄 Carregar planilha (PDF)';
+            btnCarregar.style.cssText = 'padding:7px 14px;border:none;border-radius:6px;background:#00509e;' +
+                'color:#fff;font-size:12px;font-weight:700;cursor:pointer;';
+
+            function fechar() {
+                document.removeEventListener('keydown', onKey);
+                backdrop.remove();
+            }
+            function onKey(e) {
+                if (e.key === 'Escape') fechar();
+            }
+            document.addEventListener('keydown', onKey);
+            backdrop.addEventListener('click', (e) => { if (e.target === backdrop) fechar(); });
+            btnFechar.onclick = fechar;
+            btnCarregar.onclick = () => {
+                fechar();
+                const inp = document.getElementById('input-planilha-pdf');
+                if (inp) inp.click();
+            };
+
+            ftr.append(btnFechar, btnCarregar);
+            box.append(hdr, body, ftr);
+            backdrop.appendChild(box);
+            document.body.appendChild(backdrop);
+        }
+        window.hcalcEhPlanilhaValida = ehPlanilhaCalculoValida;
+        window.hcalcAbrirDialogCarregarPlanilha = abrirDialogCarregarPlanilha;
         async function carregarPlanilhaPorUidBotao(uid) {
             uid = (uid || '').trim();
             if (!uid) uid = detectarIdDocumentoTitulo();
@@ -304,6 +392,13 @@
             if (!resp.ok) throw new Error(`HTTP ${resp.status} ao buscar conteúdo (idDoc=${idDoc})`);
             const buffer = await resp.arrayBuffer();
             if (!buffer || buffer.byteLength < 100) throw new Error('Resposta vazia para idDoc=' + idDoc);
+            const headBytes = new Uint8Array(buffer.slice(0, 5));
+            const headStr = String.fromCharCode(...headBytes);
+            if (headStr !== '%PDF-') {
+                const errPdf = new Error('O documento ativo não é um arquivo PDF.');
+                errPdf.code = 'NOT_PDF';
+                throw errPdf;
+            }
             const loaded = await window.carregarPDFJSSeNecessario();
             if (!loaded) throw new Error('PDF.js não disponível');
             const fakeFile = new File([buffer], `Documento_${uid}.pdf`, { type: 'application/pdf' });
@@ -343,28 +438,21 @@
                     alert('Erro ao carregar via API: ' + e.message);
                     btnUidEarly.textContent = 'API ⇒';
                     btnUidEarly.disabled = false;
-                    if (btnMain) { btnMain.textContent = '📄 Carregar Planilha'; btnMain.disabled = false; }
+                    if (btnMain) { btnMain.textContent = '🧮 Homologação de Cálculos'; btnMain.disabled = false; }
                 }
             });
         }
 
-        // Handler do botão — inicializa overlay lazy na primeira vez
+        // Handler do botão — inicializa overlay lazy na primeira vez e delega ao handler completo
         btn.onclick = async () => {
             if (!window.__hcalcOverlayInitialized) {
                 dbg('Primeiro clique: carregando overlay completo (lazy init)...');
                 initializeOverlay();
                 // initializeOverlay substitui btn.onclick com o handler completo
             }
-
-            // FASE 1: ainda não há planilha carregada
-            if (!window.hcalcState.planilhaCarregada) {
-                dbg('FASE 1: abrindo file picker.');
-                document.getElementById('input-planilha-pdf').click();
-                return;
+            if (typeof btn.onclick === 'function') {
+                await btn.onclick();
             }
-
-            // FASE 3: overlay já inicializado e planilha carregada
-            btn.click();
         };
         dbg('Botão flutuante injetado (lazy init ativo).');
     }
@@ -1344,8 +1432,51 @@
             const hasPlanilha = window.hcalcState && window.hcalcState.planilhaCarregada;
 
             if (!hasDraft && !hasPlanilha) {
-                try { document.getElementById('input-planilha-pdf').click(); } catch (e) { alert('Nenhum rascunho salvo encontrado. Carregue a planilha primeiro (pelo botão de carregar planilha).'); }
-                return;
+                const uidAtivo = (typeof window.hcalcDetectarIdDocumento === 'function') ? window.hcalcDetectarIdDocumento() : null;
+                if (!uidAtivo) {
+                    if (typeof window.hcalcAbrirDialogCarregarPlanilha === 'function') {
+                        window.hcalcAbrirDialogCarregarPlanilha('Nenhum documento ativo foi detectado na tela.');
+                    } else {
+                        try { document.getElementById('input-planilha-pdf').click(); } catch (e) {}
+                    }
+                    return;
+                }
+
+                btn.textContent = `⏳ Lendo Id ${uidAtivo}...`;
+                btn.disabled = true;
+                try {
+                    const dados = await window.carregarPlanilhaPorUidBotao(uidAtivo);
+                    const valida = (typeof window.hcalcEhPlanilhaValida === 'function') ? window.hcalcEhPlanilhaValida(dados) : Boolean(dados && dados.sucesso);
+                    if (!valida) {
+                        throw new Error(`O documento ativo (Id ${uidAtivo}) não é uma planilha de cálculos válida.`);
+                    }
+                    window.hcalcState.planilhaExtracaoData = dados;
+                    window.hcalcState.planilhaCarregada = true;
+                    if (window.hcalcAtualizarResumoPlanilha) window.hcalcAtualizarResumoPlanilha(dados);
+                    if (typeof atualizarDropdownsPlanilhas === 'function') atualizarDropdownsPlanilhas();
+                    if (window.hcalcClearOverlayDraft) window.hcalcClearOverlayDraft();
+                    btn.textContent = '⏳ Abrindo Homologação...';
+                    dbg('Planilha ativa extraída via API com sucesso; seguindo direto para FASE 3:', uidAtivo);
+                } catch (errAuto) {
+                    dbg('Leitura automática do documento ativo falhou ou não é planilha:', errAuto && errAuto.message);
+                    window.hcalcState.planilhaCarregada = false;
+                    btn.textContent = '🧮 Homologação de Cálculos';
+                    btn.disabled = false;
+                    const msgMotivo = (errAuto && errAuto.code === 'NOT_PDF')
+                        ? `O documento ativo na tela (Id ${uidAtivo}) não é um PDF de planilha de cálculos.`
+                        : `O documento ativo na tela (Id ${uidAtivo}) não é uma planilha de cálculos válida.`;
+                    if (typeof window.hcalcAbrirDialogCarregarPlanilha === 'function') {
+                        window.hcalcAbrirDialogCarregarPlanilha(msgMotivo);
+                    } else {
+                        try { document.getElementById('input-planilha-pdf').click(); } catch (e) {}
+                    }
+                    return;
+                } finally {
+                    btn.disabled = false;
+                    if (!window.hcalcState.planilhaCarregada) {
+                        btn.textContent = '🧮 Homologação de Cálculos';
+                    }
+                }
             }
             
             // ATENÇÃO: O script agora segue a execução para forçar o executarPrep() a extrair recursos e Links,
@@ -1713,6 +1844,7 @@
                 }
 
                 $('homologacao-overlay').style.display = 'flex';
+                if (btn) { btn.textContent = '🧮 Homologação de Cálculos'; btn.disabled = false; }
                 dbg('Overlay exibido para o usuario.');
 
                 updateHighlight();
@@ -1773,18 +1905,19 @@
 
                         dbg('Planilha extraída:', dados);
 
-                        // Feedback visual momentâneo
+                        // Já executa a homologação automaticamente após carregar o PDF
+                        btn.textContent = '🧮 Homologação de Cálculos';
+                        btn.style.background = '#00509e';
                         setTimeout(() => {
-                            btn.textContent = 'Gerar Homologação';
-                            btn.style.background = '#00509e';
-                        }, 2000);
+                            if (typeof btn.onclick === 'function') btn.onclick();
+                        }, 150);
                     } else {
                         throw new Error(dados.erro || 'Erro desconhecido');
                     }
                 } catch (error) {
                     console.error('[HCalc] Erro ao processar PDF:', error.message);
                     alert('Erro ao processar PDF: ' + error.message);
-                    btn.textContent = '📄 Carregar Planilha';
+                    btn.textContent = '🧮 Homologação de Cálculos';
                     btn.disabled = false;
                     window.hcalcState.planilhaCarregada = false;
                 }

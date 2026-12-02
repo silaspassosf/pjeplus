@@ -336,14 +336,7 @@
 
     // ── Helpers de execução via PJeActionsApi / PjeMarcarAud ─────────────────
     async function _criarComentarioGigs(idProc, texto) {
-        const r = await window.PjeActionsApi.pjeFetch('/pje-gigs-api/api/comentario', {
-            method: 'POST',
-            body: {
-                idProcesso: Number(idProc),
-                descricao: String(texto || '').slice(0, 3900),
-                visibilidade: 'LOCAL',
-            },
-        });
+        const r = await window.PjeActionsApi.criarComentarioGigs(idProc, texto, 0);
         if (!r || !r.ok) {
             throw new Error(`Falha ao gravar comentário GIGS "${texto}" (HTTP ${r ? r.status : '?'})`);
         }
@@ -767,17 +760,7 @@
         if (!pid) throw new Error('Processo não identificado');
         const res = (_cache.get(pid) && _cache.get(pid).resultado) || await executarTriagemGeral(pid);
         if (res.comentarioSalvo) return { ok: true, jaSalvo: true };
-        const r = await window.PjeActionsApi.pjeFetch('/pje-gigs-api/api/comentario', {
-            method: 'POST',
-            body: {
-                idProcesso: Number(pid),
-                descricao: res.relatorio.slice(0, 3900),
-                visibilidade: 'LOCAL',
-            },
-        });
-        if (!r || !r.ok) {
-            throw new Error(`Falha ao gravar comentário GIGS (HTTP ${r ? r.status : '?'})`);
-        }
+        const r = await _criarComentarioGigs(pid, res.relatorio);
         res.comentarioSalvo = true;
         return r;
     }

@@ -3229,12 +3229,49 @@
         else _timelineCache.clear();
     }
 
+    async function criarComentarioGigs(idProc, descricao, visibilidade = 0) {
+        const pid = Number(idProc || getIdProcesso());
+        if (!pid) throw new Error('idProcesso inválido para comentário GIGS');
+
+        let tipoVis = 0;
+        if (typeof visibilidade === 'number') {
+            tipoVis = visibilidade;
+        } else {
+            const vNorm = _norm(visibilidade || 'local');
+            if (vNorm === 'restrita' || vNorm === 'restrito' || vNorm === 'privado' || vNorm === 'privada' || vNorm === 'r' || vNorm === '1') {
+                tipoVis = 1;
+            } else if (vNorm === 'global' || vNorm === 'g' || vNorm === '2') {
+                tipoVis = 2;
+            } else {
+                tipoVis = 0;
+            }
+        }
+
+        const payload = {
+            idProcesso: pid,
+            descricao: String(descricao || '').slice(0, 3900),
+            tipoVisibilidade: tipoVis,
+        };
+        try {
+            const rp = await pjeFetch(`/pje-comum-api/api/processos/id/${pid}`);
+            const dp = rp && rp.data;
+            const idOj = dp && ((dp.orgaoJulgador && dp.orgaoJulgador.id) || dp.idOrgaoJulgador);
+            if (idOj) payload.idOrgaoJulgador = Number(idOj);
+        } catch (_) {}
+
+        return pjeFetch('/pje-gigs-api/api/comentario', {
+            method: 'POST',
+            body: payload,
+        });
+    }
+
     window.PjeActionsApi = {
         getIdProcesso,
         getFaseProcesso,
         getTimelineCacheada,
         invalidarCacheTimeline,
         pjeFetch,
+        criarComentarioGigs,
         buscarModelo,
         obterCorpoModelo,
         aplicarSigilo,
@@ -9824,14 +9861,7 @@
 
     // ── Helpers de execução via PJeActionsApi / PjeMarcarAud ─────────────────
     async function _criarComentarioGigs(idProc, texto) {
-        const r = await window.PjeActionsApi.pjeFetch('/pje-gigs-api/api/comentario', {
-            method: 'POST',
-            body: {
-                idProcesso: Number(idProc),
-                descricao: String(texto || '').slice(0, 3900),
-                visibilidade: 'LOCAL',
-            },
-        });
+        const r = await window.PjeActionsApi.criarComentarioGigs(idProc, texto, 0);
         if (!r || !r.ok) {
             throw new Error(`Falha ao gravar comentário GIGS "${texto}" (HTTP ${r ? r.status : '?'})`);
         }
@@ -10255,17 +10285,7 @@
         if (!pid) throw new Error('Processo não identificado');
         const res = (_cache.get(pid) && _cache.get(pid).resultado) || await executarTriagemGeral(pid);
         if (res.comentarioSalvo) return { ok: true, jaSalvo: true };
-        const r = await window.PjeActionsApi.pjeFetch('/pje-gigs-api/api/comentario', {
-            method: 'POST',
-            body: {
-                idProcesso: Number(pid),
-                descricao: res.relatorio.slice(0, 3900),
-                visibilidade: 'LOCAL',
-            },
-        });
-        if (!r || !r.ok) {
-            throw new Error(`Falha ao gravar comentário GIGS (HTTP ${r ? r.status : '?'})`);
-        }
+        const r = await _criarComentarioGigs(pid, res.relatorio);
         res.comentarioSalvo = true;
         return r;
     }

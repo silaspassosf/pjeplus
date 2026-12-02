@@ -29329,6 +29329,305 @@ async function preencherMonetario(input, valorBR) {
         return { ok: true, visOk, idDoc: docMaisRecente ? (docMaisRecente.id || docMaisRecente.idDocumento) : null, removidas };
     }
 
+    // ── Configuração do POST de expedição direta no /pje-argos-api ──────────
+    // PENDENTE PROBE (ver docs/PROBES_API_PENDENTES.md §2.E):
+    // Capturar com PJe Probe o POST disparado ao clicar em "Confirmar" na dialog
+    // "Finalizar expedição de ordem de pesquisa(s)" no /argos e preencher aqui.
+    const ARGOS_EXPEDIR_API = {
+        endpoint: null, // ex.: '/pje-argos-api/api/ordens-pesquisa'
+        method: 'POST',
+        buildPayload: null,
+    };
+
+    const CONVENIOS_FALLBACK = [
+        { id: 1, sigla: 'SISBAJUD', nome: 'SISBAJUD' },
+        { id: 2, sigla: 'RENAJUD', nome: 'RENAJUD' },
+        { id: 3, sigla: 'INFOJUD', nome: 'INFOJUD' },
+        { id: 4, sigla: 'ARISP', nome: 'ARISP' },
+        { id: 5, sigla: 'SNIPER', nome: 'SNIPER' },
+        { id: 6, sigla: 'CNIB', nome: 'CNIB' },
+        { id: 7, sigla: 'SERASAJUD', nome: 'SERASAJUD' },
+        { id: 8, sigla: 'CENSEC', nome: 'CENSEC' },
+        { id: 9, sigla: 'CCS', nome: 'CCS' },
+    ];
+
+    async function _carregarConveniosApi() {
+        try {
+            if (window.PjeArgosPoupa && typeof window.PjeArgosPoupa.buscarConvenios === 'function') {
+                const res = await window.PjeArgosPoupa.buscarConvenios();
+                if (res && Array.isArray(res.lista) && res.lista.length) return res.lista;
+            }
+            const data = await _getJson(window.location.origin + '/pje-argos-api/api/convenios');
+            if (Array.isArray(data) && data.length) return data;
+        } catch (e) {
+            console.warn('[Argos] fallback lista de convênios:', e.message);
+        }
+        return CONVENIOS_FALLBACK;
+    }
+
+    async function _expedirOrdemArgosApi(req) {
+        if (!ARGOS_EXPEDIR_API.endpoint || typeof ARGOS_EXPEDIR_API.buildPayload !== 'function') {
+            const err = new Error('PROBE_PENDENTE');
+            err.code = 'PROBE_PENDENTE';
+            throw err;
+        }
+        const payload = ARGOS_EXPEDIR_API.buildPayload(req);
+        const url = ARGOS_EXPEDIR_API.endpoint.startsWith('http')
+            ? ARGOS_EXPEDIR_API.endpoint
+            : (window.location.origin + ARGOS_EXPEDIR_API.endpoint);
+        const r = await fetch(url, {
+            method: ARGOS_EXPEDIR_API.method || 'POST',
+            credentials: 'include',
+            headers: _headers(),
+            body: JSON.stringify(payload),
+        });
+        if (!r.ok) {
+            const txt = await r.text().catch(() => '');
+            throw new Error('HTTP ' + r.status + (txt ? ' — ' + txt.slice(0, 140) : ''));
+        }
+        try { return await r.json(); } catch (_) { return { ok: true }; }
+    }
+
+    function _fmtMoedaBr(n) {
+        if (!n || !Number.isFinite(Number(n))) return '';
+        return Number(n).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    }
+
+    function _fmtDocBr(doc) {
+        const d = String(doc || '').replace(/\D/g, '');
+        if (d.length === 11) return d.replace(/(\d{3})(\d{3})(\d{3})(\d{2})/, '$1.$2.$3-$4');
+        if (d.length === 14) return d.replace(/(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})/, '$1.$2.$3/$4-$5');
+        return d || 'sem doc';
+    }
+
+    async function _abrirModalRevisaoArgos(dados) {
+        const convenios = await _carregarConveniosApi();
+        const excluidosSet = new Set((dados.conveniosExcluidos || []).map(c => normalize(c)));
+        const docsAlvoSet = new Set((dados.docsAlvo || []).map(d => String(d).replace(/\D/g, '')));
+        const partesAlvo = (dados.poloAlvo === 'ATIVO' ? dados.ativo : dados.passivo) || [];
+        const executados = docsAlvoSet.size
+            ? partesAlvo.filter(p => docsAlvoSet.has(String(p.documento || '').replace(/\D/g, '')))
+            : partesAlvo;
+        const temCpf = executados.some(p => String(p.documento || '').replace(/\D/g, '').length === 11);
+
+        return new Promise(resolve => {
+            const prev = document.getElementById('pjetools-argos-revisao-modal');
+            if (prev) prev.remove();
+
+            const overlay = document.createElement('div');
+            overlay.id = 'pjetools-argos-revisao-modal';
+            overlay.style.cssText = 'position:fixed;inset:0;z-index:2147483647;background:rgba(15,23,42,.62);' +
+                'display:flex;align-items:center;justify-content:center;padding:16px;font-family:system-ui,-apple-system,sans-serif;';
+
+            const dlg = document.createElement('div');
+            dlg.style.cssText = 'width:580px;max-width:95vw;max-height:90vh;background:#fff;border-radius:12px;' +
+                'box-shadow:0 24px 60px rgba(0,0,0,.45);display:flex;flex-direction:column;overflow:hidden;color:#0f172a;';
+
+            const hdr = document.createElement('div');
+            hdr.style.cssText = 'padding:12px 16px;background:#4c1d95;color:#fff;display:flex;align-items:center;justify-content:space-between;';
+            const tit = document.createElement('div');
+            tit.textContent = `⚖️ Argos Nova — Revisão (${dados.numero})`;
+            tit.style.cssText = 'font:700 14px system-ui;';
+            const btnX = document.createElement('button');
+            btnX.type = 'button';
+            btnX.textContent = '✕';
+            btnX.style.cssText = 'background:transparent;border:none;color:#e9d5ff;font-size:16px;cursor:pointer;padding:2px 6px;';
+            hdr.append(tit, btnX);
+
+            const body = document.createElement('div');
+            body.style.cssText = 'padding:14px 16px;overflow-y:auto;display:flex;flex-direction:column;gap:11px;font-size:12.5px;';
+
+            // Aviso status Probe
+            if (!ARGOS_EXPEDIR_API.endpoint) {
+                const av = document.createElement('div');
+                av.id = 'argos-revisao-aviso-probe';
+                av.style.cssText = 'padding:8px 10px;border-radius:7px;background:#fffbeb;border:1px solid #fcd34d;color:#92400e;font-size:11.5px;line-height:1.4;';
+                av.innerHTML = '<strong>⚠️ Envio direto 100% API pendente de Probe:</strong> falta capturar 1 vez com o PJe Probe o <code>POST</code> final de "Confirmar" no /argos. Use <strong>"↗️ Abrir no /argos"</strong> abaixo para expedir hoje (a finalização no /detalhe já é 100% API sem F5).';
+                body.appendChild(av);
+            }
+
+            // Polo ativo + Valor
+            const rowTop = document.createElement('div');
+            rowTop.style.cssText = 'display:grid;grid-template-columns:1.3fr 1fr;gap:10px;';
+
+            const boxAtivo = document.createElement('div');
+            const lblAtivo = document.createElement('label');
+            lblAtivo.textContent = 'Polo Ativo (Exequente)';
+            lblAtivo.style.cssText = 'display:block;font:700 11px system-ui;color:#475569;margin-bottom:3px;';
+            const selAtivo = document.createElement('select');
+            selAtivo.id = 'argos-rev-ativo';
+            selAtivo.style.cssText = 'width:100%;padding:6px 8px;border:1px solid #cbd5e1;border-radius:6px;font-size:12px;background:#fff;';
+            (dados.ativo || []).forEach((a, idx) => {
+                const o = document.createElement('option');
+                o.value = String(idx);
+                o.textContent = `${a.nome} (${_fmtDocBr(a.documento)})`;
+                selAtivo.appendChild(o);
+            });
+            boxAtivo.append(lblAtivo, selAtivo);
+
+            const boxValor = document.createElement('div');
+            const lblValor = document.createElement('label');
+            lblValor.textContent = 'Valor da Execução (R$)';
+            lblValor.style.cssText = 'display:block;font:700 11px system-ui;color:#475569;margin-bottom:3px;';
+            const inpValor = document.createElement('input');
+            inpValor.id = 'argos-rev-valor';
+            inpValor.type = 'text';
+            inpValor.placeholder = 'Ex.: 25.400,00';
+            inpValor.value = _fmtMoedaBr(dados.valor);
+            inpValor.style.cssText = 'width:100%;box-sizing:border-box;padding:6px 8px;border:1px solid #cbd5e1;border-radius:6px;font-size:12px;';
+            boxValor.append(lblValor, inpValor);
+            rowTop.append(boxAtivo, boxValor);
+            body.appendChild(rowTop);
+
+            // Partes alvo
+            const boxPartes = document.createElement('div');
+            boxPartes.style.cssText = 'padding:8px 10px;border-radius:7px;background:#f8fafc;border:1px solid #e2e8f0;';
+            const titP = document.createElement('div');
+            titP.textContent = `Partes alvo (${executados.length} — Polo ${dados.poloAlvo || 'PASSIVO'})`;
+            titP.style.cssText = 'font:700 11px system-ui;color:#334155;margin-bottom:4px;';
+            const listP = document.createElement('div');
+            listP.style.cssText = 'display:flex;flex-wrap:wrap;gap:5px;';
+            executados.forEach(p => {
+                const chip = document.createElement('span');
+                chip.textContent = `${p.nome} · ${_fmtDocBr(p.documento)}`;
+                chip.style.cssText = 'padding:3px 7px;border-radius:999px;background:#ede9fe;color:#5b21b6;font:600 11px system-ui;';
+                listP.appendChild(chip);
+            });
+            boxPartes.append(titP, listP);
+            body.appendChild(boxPartes);
+
+            // Convênios
+            const boxConv = document.createElement('div');
+            boxConv.style.cssText = 'padding:8px 10px;border-radius:7px;background:#f8fafc;border:1px solid #e2e8f0;';
+            const titC = document.createElement('div');
+            titC.textContent = 'Convênios para expedição';
+            titC.style.cssText = 'font:700 11px system-ui;color:#334155;margin-bottom:6px;';
+            const gridC = document.createElement('div');
+            gridC.style.cssText = 'display:grid;grid-template-columns:repeat(3,1fr);gap:6px;';
+
+            const convChecks = [];
+            convenios.forEach(c => {
+                const nomeConv = String(c.sigla || c.nome || c.descricao || '').trim();
+                if (!nomeConv) return;
+                const normC = normalize(nomeConv);
+                const cobertoPoupa = excluidosSet.has(normC);
+                const padraoMarcado = !cobertoPoupa && (
+                    normC.includes('SISBAJUD') || normC.includes('RENAJUD') ||
+                    normC.includes('INFOJUD') || normC.includes('ARISP') ||
+                    (temCpf && normC.includes('SNIPER'))
+                );
+                const lbl = document.createElement('label');
+                lbl.style.cssText = `display:flex;align-items:center;gap:6px;padding:5px 7px;border-radius:6px;cursor:pointer;` +
+                    `border:1px solid ${cobertoPoupa ? '#99f6e4' : '#cbd5e1'};background:${cobertoPoupa ? '#f0fdfa' : '#fff'};font-size:11.5px;`;
+                const cb = document.createElement('input');
+                cb.type = 'checkbox';
+                cb.checked = padraoMarcado;
+                cb.dataset.convId = String(c.id || '');
+                cb.dataset.convNome = nomeConv;
+                const sp = document.createElement('span');
+                sp.textContent = nomeConv;
+                sp.style.cssText = 'font-weight:600;flex:1;';
+                lbl.append(cb, sp);
+                if (cobertoPoupa) {
+                    const bg = document.createElement('span');
+                    bg.textContent = '✓ Poupa';
+                    bg.style.cssText = 'font:700 9.5px system-ui;color:#0f766e;';
+                    lbl.appendChild(bg);
+                }
+                gridC.appendChild(lbl);
+                convChecks.push(cb);
+            });
+            boxConv.append(titC, gridC);
+            body.appendChild(boxConv);
+
+            // Opções pós-expedição
+            const boxOpts = document.createElement('div');
+            boxOpts.style.cssText = 'display:flex;flex-direction:column;gap:5px;padding:4px 2px;';
+            const mkChkOpt = (id, label, checked) => {
+                const l = document.createElement('label');
+                l.style.cssText = 'display:flex;align-items:center;gap:6px;font:600 12px system-ui;color:#334155;cursor:pointer;';
+                const c = document.createElement('input');
+                c.id = id;
+                c.type = 'checkbox';
+                c.checked = checked;
+                l.append(c, document.createTextNode(label));
+                return { l, c };
+            };
+            const optSigilo = mkChkOpt('argos-rev-sigilo', 'Atribuir sigilo aos documentos juntados (visível ao Polo Ativo)', true);
+            const optGigs = mkChkOpt('argos-rev-gigs', 'Limpar atividades GIGS (Argos / convênios) via API após expedir', true);
+            boxOpts.append(optSigilo.l, optGigs.l);
+            body.appendChild(boxOpts);
+
+            // Rodapé
+            const ftr = document.createElement('div');
+            ftr.style.cssText = 'padding:10px 16px;background:#f8fafc;border-top:1px solid #e2e8f0;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;';
+            const btnCanc = document.createElement('button');
+            btnCanc.type = 'button';
+            btnCanc.textContent = 'Cancelar';
+            btnCanc.style.cssText = 'padding:7px 13px;border:1px solid #cbd5e1;border-radius:7px;background:#fff;color:#334155;font:600 12px system-ui;cursor:pointer;';
+
+            const rightBtns = document.createElement('div');
+            rightBtns.style.cssText = 'display:flex;gap:8px;';
+
+            const btnClassico = document.createElement('button');
+            btnClassico.id = 'argos-rev-btn-classico';
+            btnClassico.type = 'button';
+            btnClassico.textContent = '↗️ Abrir no /argos';
+            btnClassico.style.cssText = 'padding:7px 13px;border:1px solid #c4b5fd;border-radius:7px;background:#f5f3ff;color:#5b21b6;font:700 12px system-ui;cursor:pointer;';
+
+            const btnApi = document.createElement('button');
+            btnApi.id = 'argos-rev-btn-api';
+            btnApi.type = 'button';
+            btnApi.textContent = ARGOS_EXPEDIR_API.endpoint ? '🚀 Confirmar e Expedir (API)' : '🚀 Expedir via API (falta Probe)';
+            btnApi.style.cssText = `padding:7px 14px;border:none;border-radius:7px;background:${ARGOS_EXPEDIR_API.endpoint ? '#6f42c1' : '#94a3b8'};color:#fff;font:700 12px system-ui;cursor:pointer;`;
+
+            rightBtns.append(btnClassico, btnApi);
+            ftr.append(btnCanc, rightBtns);
+
+            function coletarEscolha(modo) {
+                const idxAtivo = Number(selAtivo.value) || 0;
+                const convSelecionados = convChecks.filter(c => c.checked).map(c => ({
+                    id: c.dataset.convId ? Number(c.dataset.convId) : null,
+                    nome: c.dataset.convNome,
+                }));
+                const convExcluidosAtual = convChecks.filter(c => !c.checked).map(c => c.dataset.convNome);
+                return {
+                    modo,
+                    ativoEscolhido: (dados.ativo || [])[idxAtivo] || null,
+                    valor: _valorParaNumero(inpValor.value),
+                    executados,
+                    conveniosSelecionados: convSelecionados,
+                    conveniosExcluidos: convExcluidosAtual,
+                    sigilo: optSigilo.c.checked,
+                    limparGigs: optGigs.c.checked,
+                };
+            }
+
+            function fechar(res) {
+                document.removeEventListener('keydown', onKey);
+                overlay.remove();
+                resolve(res);
+            }
+            function onKey(e) { if (e.key === 'Escape') fechar(null); }
+            document.addEventListener('keydown', onKey);
+            btnX.onclick = () => fechar(null);
+            btnCanc.onclick = () => fechar(null);
+            overlay.addEventListener('click', e => { if (e.target === overlay) fechar(null); });
+            btnClassico.onclick = () => fechar(coletarEscolha('classico'));
+            btnApi.onclick = () => {
+                if (!ARGOS_EXPEDIR_API.endpoint) {
+                    showToast('Argos API: falta capturar o POST final de "Confirmar" no /argos com o PJe Probe (use "Abrir no /argos").', '#b45309', 5000);
+                    return;
+                }
+                fechar(coletarEscolha('api'));
+            };
+
+            dlg.append(hdr, body, ftr);
+            overlay.appendChild(dlg);
+            document.body.appendChild(overlay);
+        });
+    }
+
     // ── Botão (na página /detalhe) ─────────────────────────────────────────
     window.executarArgos = async function () {
         try {
@@ -29377,27 +29676,44 @@ async function preencherMonetario(input, valorBR) {
             }
 
             const valor = await _obterValorExecucao();
-            console.log('[Argos] valor da execução final:', valor);
-            // Se o valor não foi detectado, pede para o usuário informar antes de abrir o ARGOS
-            let valorFinal = (valor && valor > 0) ? valor : null;
-            if (!valorFinal) {
-                const entrada = _promptValor();
-                if (entrada !== null && String(entrada).trim() !== '') {
-                    valorFinal = _valorParaNumero(entrada);
-                    console.log('[Argos] valor informado manualmente:', entrada, '→', valorFinal);
-                    showToast('Argos: valor informado manualmente', '#6f42c1', 3000);
-                } else {
-                    console.warn('[Argos] valor não informado manualmente — segue sem valor');
-                }
-            }
-            const dados = {
+            const valorInicial = (valor && valor > 0) ? valor : null;
+
+            // Modal próprio de revisão no /detalhe (pré-preenchido via API)
+            const revisao = await _abrirModalRevisaoArgos({
                 numero,
-                valor: valorFinal,
+                valor: valorInicial,
                 ativo: partes.ativo,
                 passivo: partes.passivo,
                 docsAlvo,
                 poloAlvo,
                 conveniosExcluidos,
+            });
+            if (!revisao) {
+                console.log('[Argos] revisão cancelada pelo usuário');
+                return;
+            }
+
+            const idProcAtual = _idProcesso();
+
+            // Caminho 100% API (ativo assim que o Probe do POST final for preenchido em ARGOS_EXPEDIR_API)
+            if (revisao.modo === 'api') {
+                showToast('Argos: expedindo ordem via API...', '#6f42c1', 4000);
+                await _expedirOrdemArgosApi({ numero, idProcesso: idProcAtual, ...revisao });
+                if (idProcAtual) {
+                    await _finalizarDetalheViaApi(idProcAtual);
+                }
+                return;
+            }
+
+            // Fallback clássico: abre /argos preenchido com os dados revisados e finaliza no /detalhe via API
+            const dados = {
+                numero,
+                valor: revisao.valor || valorInicial,
+                ativo: revisao.ativoEscolhido ? [revisao.ativoEscolhido] : partes.ativo,
+                passivo: partes.passivo,
+                docsAlvo,
+                poloAlvo,
+                conveniosExcluidos: revisao.conveniosExcluidos,
             };
             try { sessionStorage.setItem(KEY, JSON.stringify(dados)); } catch (e) { console.warn('[Argos] sessionStorage indisponível:', e); }
             const url = window.location.origin + '/argos/home-servidor/processos/' + numero;
@@ -29411,7 +29727,6 @@ async function preencherMonetario(input, valorBR) {
 
             // Aguarda a aba ARGOS concluir o fluxo e fechar; então finaliza no /detalhe 100% via API (sem F5).
             await _aguardarAbaFechar(win, 15 * 60 * 1000);
-            const idProcAtual = _idProcesso();
             if (idProcAtual) {
                 await _finalizarDetalheViaApi(idProcAtual);
             }
@@ -29427,6 +29742,8 @@ async function preencherMonetario(input, valorBR) {
     window.PjeArgos = {
         executar: window.executarArgos,
         fluxo: executarFluxoArgos,
+        abrirModalRevisao: _abrirModalRevisaoArgos,
+        expedirApiConfig: ARGOS_EXPEDIR_API,
         finalizarViaApi: _finalizarDetalheViaApi,
         _decidirSelecao: _decidirSelecaoExecutados, // helper de teste/debug
         temCpfSelecionado: function () {

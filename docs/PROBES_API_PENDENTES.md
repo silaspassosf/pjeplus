@@ -53,6 +53,12 @@ Documento de controle da campanha de migração de fluxos DOM → API REST (`pje
 - [ ] **Ato com `Assinar=True` (híbrido API + UI)**
   - **O que falta:** avaliar se vale criar a minuta + intimações + movimento via API (1.8s) e abrir a URL `/tarefa/{idTarefa}/minutar` apenas para clicar em **Assinar** (PJeOffice).
 
+### E. Argos Nova — Expedição Direta 100% API (`Script/modules/argos/argos.js`)
+- [ ] **Probe do `POST` final de criação/expedição de ordem no `/argos`**
+  - **O que já está pronto:** modal próprio de revisão no `/detalhe` (`_abrirModalRevisaoArgos`) já pré-preenchido via API (polo ativo, executados, valor da execução, convênios via `/pje-argos-api/api/convenios` com exclusões do Poupa, sigilo) + finalização 100% API sem F5 (`_finalizarDetalheViaApi`: visibilidade polo ativo + limpeza GIGS).
+  - **O que falta:** ativar o **PJe Probe** na aba `/argos` e gravar 1 expedição real até o clique em **"Confirmar"** na dialog *"Finalizar expedição de ordem de pesquisa(s)"* para capturar a URL exata do `POST` e o payload JSON.
+  - **Onde ligar:** preencher `ARGOS_EXPEDIR_API` (`endpoint`, `method`, `buildPayload`) em `Script/modules/argos/argos.js`, rodar `py tools/build_pjeactions_bundle.py` e publicar.
+
 ---
 
 ## 3. Como executar novos probes

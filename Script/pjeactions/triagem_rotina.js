@@ -76,6 +76,16 @@
             assinar: 'nao',
             comandosEspeciais: '[intimar:sim;prazo:5;destinatario:Primeiro;enviarpec:não;]',
         },
+        ato_unap: {
+            acaoTipo: 'despacho',
+            nm_botao: 'ato_unap',
+            tipo: 'Despacho',
+            descricao: 'Despacho audiência presencial (qua/qui)',
+            sigilo: 'nao',
+            modelo: 'aud una presenc',
+            assinar: 'nao',
+            comandosEspeciais: '[intimar:sim;prazo:5;destinatario:Primeiro;enviarpec:não;]',
+        },
     };
 
     const CFG_PECS = {
@@ -269,21 +279,26 @@
         return idade;
     }
 
-    // ── def_citacao via API (paridade 1:1 com bianca/triagem/citacao.py) ─────
+    // ── def_citacao via API (paridade 1:1 com bianca/triagem/citacao.py + Fix/variaveis.py) ──
     async function _checarDomicilioParteApi(idParte, idPessoa) {
         const api = window.PjeActionsApi;
-        for (const idAlvo of [idParte, idPessoa]) {
-            if (!idAlvo) continue;
-            try {
-                const r = await api.pjeFetch(`/pje-comum-api/api/pessoas/id/${idAlvo}/domicilio-eletronico`);
-                if (r && (r.ok || (r.status >= 200 && r.status < 300)) && r.data !== undefined && r.data !== null) {
-                    if (typeof r.data === 'boolean') return r.data;
-                    if (typeof r.data === 'object') {
-                        const fl = r.data.habilitado ?? r.data.ativo ?? r.data.domicilioEletronico ?? r.data.possuiDomicilioEletronico;
-                        if (typeof fl === 'boolean') return fl;
+        const ids = [idParte, idPessoa].map(v => String(v || '').trim()).filter((v, i, arr) => v && v !== '0' && arr.indexOf(v) === i);
+        for (const idAlvo of ids) {
+            for (const path of [
+                `/pje-comum-api/api/pessoajuridicadomicilioeletronico/${idAlvo}`,
+                `/pje-comum-api/api/partes/${idAlvo}/domicilio`,
+            ]) {
+                try {
+                    const r = await api.pjeFetch(path);
+                    if (r && (r.ok || (r.status >= 200 && r.status < 300)) && r.data !== undefined && r.data !== null) {
+                        if (typeof r.data === 'boolean') return r.data;
+                        if (typeof r.data === 'object') {
+                            const fl = r.data.habilitada ?? r.data.habilitado ?? r.data.ativo ?? r.data.domicilioEletronico ?? r.data.possuiDomicilioEletronico;
+                            if (typeof fl === 'boolean') return fl;
+                        }
                     }
-                }
-            } catch (_) {}
+                } catch (_) {}
+            }
         }
         return false;
     }
@@ -391,11 +406,25 @@
         return window.PjeActionsApi.executarAcao('movimento', CFG_MOV_AUD, idProc);
     }
 
+    function _extrairListaAudiencias(raw) {
+        if (Array.isArray(raw)) return raw;
+        if (raw && typeof raw === 'object') {
+            if (Array.isArray(raw.resultado)) return raw.resultado;
+            if (Array.isArray(raw.content)) return raw.content;
+        }
+        return [];
+    }
+
+    function _extrairDataAudienciaItem(a) {
+        if (!a || typeof a !== 'object') return '';
+        return String(a.dataInicio || a.dataHoraInicio || a.data || a.dataAudiencia || '');
+    }
+
     async function _obterAudienciaAtivaApi(idProc) {
         try {
             const r = await window.PjeActionsApi.pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/audiencias`);
-            const auds = Array.isArray(r && r.data) ? r.data : [];
-            const ativa = auds.find(a => a && !_norm(a.status || a.situacao || '').includes('cancel')) || null;
+            const auds = _extrairListaAudiencias(r && r.data);
+            const ativa = auds.find(a => a && !_norm(a.status || a.statusDescricao || a.situacao || '').includes('cancel')) || null;
             return ativa;
         } catch (_) {
             return null;
@@ -695,10 +724,10 @@
         }
 
         // Audiência ativa
-        const auds = Array.isArray(resAud && resAud.data) ? resAud.data : [];
-        const audAtiva = auds.find(a => a && !_norm(a.status || a.situacao || '').includes('cancel')) || null;
-        const temAud = Boolean(audAtiva);
-        const dataAudiencia = audAtiva ? (audAtiva.dataInicio || audAtiva.data || audAtiva.dataAudiencia || '') : '';
+        const auds = _extrairListaAudiencias(resAud && resAud.data);
+        const audAtiva = auds.find(a => a && !_norm(a.status || a.statusDescricao || a.situacao || '').includes('cancel')) || null;
+        const dataAudiencia = _extrairDataAudienciaItem(audAtiva) || String(proc.dataProximaAudiencia || '');
+        const temAud = Boolean(audAtiva || dataAudiencia);
         flags.add(temAud ? 'com_audiencia' : 'sem_audiencia');
         if (juizo100) flags.add('juizo_100_digital');
 
@@ -1098,7 +1127,12 @@
                 }
             } else if (est.tipo === 'tri_marcar_aud') {
                 const audNova = await _marcarAudienciaSeNecessario(res.idProc);
-                dataAud = (audNova && (audNova.dataInicio || audNova.data || audNova.dataAudiencia)) || dataAud;
+                const dataNova = audNova && (audNova.dataInicio || audNova.data || audNova.dataAudiencia);
+                if (!audNova && !dataAud) {
+                    _toast(`⚠️ Triagem [${chaveFluxo}] interrompida: falha ao marcar audiência.`, '#b45309', 4800);
+                    return { ok: false, fluxo: chaveFluxo, erro: 'Falha ao marcar audiência', acoes: passos, triagem: res };
+                }
+                dataAud = dataNova || dataAud;
                 passos.push('marcar_audiencia');
             } else if (est.tipo === 'tri_citacao') {
                 const rCit = await _executarCitacaoPosTriagem(res, dataAud);
@@ -1120,10 +1154,19 @@
                     ? (isSegTerSex ? 'ato_v100' : 'ato_100')
                     : (chaveFluxo === 'bucket_c'
                         ? 'ato_vpp'
-                        : (isSegTerSex ? (res.juizo100 ? 'ato_v100' : 'ato_vpp') : 'ato_100'));
+                        : (res.juizo100
+                            ? (isSegTerSex ? 'ato_v100' : 'ato_100')
+                            : (isSegTerSex ? 'ato_vpp' : 'ato_unap')));
                 await _executarDespachoTriagem(res.idProc, chaveAto);
                 passos.push(chaveAto);
             } else if (est.tipo === 'tri_mov_aud') {
+                const isSegTerSexMov = citacaoInfo ? citacaoInfo.is_seg_ter_sex : (() => {
+                    const d = _diaSemanaPython(_parseDataObj(dataAud));
+                    return d === 0 || d === 1 || d === 4;
+                })();
+                if (chaveFluxo === 'bucket_c' && isSegTerSexMov) {
+                    continue;
+                }
                 const deveMov = !citacaoInfo || citacaoInfo.modoCitacao === 'todos_domicilio';
                 if (deveMov) {
                     await _executarMovAudTriagem(res.idProc);

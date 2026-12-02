@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PJe Actions API
 // @namespace    http://tampermonkey.net/
-// @version      1.3.18
+// @version      1.3.19
 // @description  Ações automatizadas do PJe via API REST + integração sob demanda de PJeTools, HCalc e PJe Probe
 // @author       Silas
 // @updateURL    https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/pjeactions.user.js
@@ -39,7 +39,7 @@
 // @require      https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.16.105/pdf.min.js
 // @require      https://unpkg.com/pdf-lib@1.17.1/dist/pdf-lib.min.js
 // @require      https://unpkg.com/tesseract.js@5.1.1/dist/tesseract.min.js
-// @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/4d10666f78a1/Script/pjeactions/modulos_bundle.js?v=1.3.18
+// @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/6aa9f6d4452a/Script/pjeactions/modulos_bundle.js?v=1.3.19
 // @run-at       document-idle
 // ==/UserScript==
 
@@ -146,7 +146,7 @@
     // INTEGRAÇÃO SOB DEMANDA DOS 3 MÓDULOS (botão "🧩 Módulos" no PJeActions)
     // ═══════════════════════════════════════════════════════════════════════
     function alinharModulosVerticais() {
-        const probeEl = document.getElementById('pje-probe-btn') || document.querySelector('[data-pje-probe-ui="1"]');
+        const probeEl = document.getElementById('pje-probe-wrap') || document.getElementById('pje-probe-btn') || document.querySelector('[data-pje-probe-ui="1"]');
         const hcalcEl = document.getElementById('hcalc-floating-wrap');
         const painelEl = document.getElementById('pjetools-painel');
 

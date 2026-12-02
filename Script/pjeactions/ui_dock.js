@@ -269,98 +269,272 @@
         return box;
     }
 
-    function _mkVinculoBuilder(valorInicial, cfgWork) {
+    function _abrirModalEscolherVinculo(numeroVinculo, cfgWork) {
+        return new Promise(resolve => {
+            const ID_VINC = 'pjeactions-escolher-vinculo-modal';
+            const prev = document.getElementById(ID_VINC);
+            if (prev) prev.remove();
+
+            const overlay = document.createElement('div');
+            overlay.id = ID_VINC;
+            overlay.style.cssText = 'position:fixed;inset:0;z-index:2147483647;background:rgba(15,23,42,.62);' +
+                'display:flex;align-items:center;justify-content:center;font-family:system-ui,-apple-system,sans-serif;padding:16px;';
+
+            const dlg = document.createElement('div');
+            dlg.style.cssText = 'width:680px;max-width:95vw;height:74vh;max-height:580px;background:#fff;' +
+                'border-radius:12px;box-shadow:0 24px 60px rgba(0,0,0,.45);display:flex;flex-direction:column;overflow:hidden;';
+
+            const hdr = document.createElement('div');
+            hdr.style.cssText = 'padding:10px 14px;background:#0f172a;color:#fff;display:flex;align-items:center;justify-content:space-between;gap:8px;';
+            const tit = document.createElement('div');
+            tit.textContent = `🔗 Escolher Vínculo ${numeroVinculo}`;
+            tit.style.cssText = 'font:700 13.5px system-ui;';
+            const btnX = document.createElement('button');
+            btnX.type = 'button';
+            btnX.textContent = '✕';
+            btnX.style.cssText = 'background:transparent;border:none;color:#cbd5e1;font-size:16px;cursor:pointer;padding:2px 6px;';
+            hdr.append(tit, btnX);
+
+            const barBusca = document.createElement('div');
+            barBusca.style.cssText = 'padding:8px 12px;background:#f8fafc;border-bottom:1px solid #e2e8f0;display:flex;align-items:center;gap:8px;';
+            const inpBusca = document.createElement('input');
+            inpBusca.type = 'search';
+            inpBusca.placeholder = 'Buscar ação por nome, modelo ou categoria...';
+            inpBusca.style.cssText = 'flex:1;padding:6px 10px;border:1px solid #cbd5e1;border-radius:7px;font:12.5px system-ui;outline:none;';
+            barBusca.appendChild(inpBusca);
+
+            // Monta catálogo de categorias e opções
+            const categorias = (cfgWork.grupos || []).map(g => ({
+                id: g.id,
+                nome: g.nome,
+                opcoes: (g.itens || []).map(it => {
+                    const pref = LABEL_TIPO[it.acaoTipo] || g.nome;
+                    return {
+                        value: `${pref}|${it.nm_botao}`,
+                        nome: it.nm_botao || '(sem nome)',
+                        pref,
+                        cor: _normalizarHex(it.cor),
+                        catNome: g.nome,
+                        busca: _norm(`${it.nm_botao || ''} ${pref} ${g.nome} ${it.modelo || ''} ${it.descricao || ''} ${it.observacao || ''}`),
+                    };
+                }),
+            }));
+            categorias.push({
+                id: '__atualizar_pagina__',
+                nome: 'Atualizar Página',
+                opcoes: [{
+                    value: 'Atualizar Pagina|Atualizar Pagina',
+                    nome: 'Atualizar Página',
+                    pref: 'Atualizar Pagina',
+                    cor: '#0369a1',
+                    catNome: 'Sistema',
+                    busca: 'atualizar pagina refresh sistema',
+                }],
+            });
+
+            let catAtivaId = categorias[0] ? categorias[0].id : '';
+            let selecionado = null;
+
+            const corpo = document.createElement('div');
+            corpo.style.cssText = 'flex:1;display:flex;min-height:0;overflow:hidden;';
+
+            const colCats = document.createElement('div');
+            colCats.style.cssText = 'width:195px;min-width:165px;border-right:1px solid #e2e8f0;background:#f8fafc;overflow-y:auto;padding:6px;display:flex;flex-direction:column;gap:3px;';
+
+            const colOps = document.createElement('div');
+            colOps.style.cssText = 'flex:1;overflow-y:auto;padding:8px;display:flex;flex-direction:column;gap:4px;background:#fff;';
+
+            corpo.append(colCats, colOps);
+
+            const ftr = document.createElement('div');
+            ftr.style.cssText = 'padding:10px 14px;background:#f8fafc;border-top:1px solid #e2e8f0;display:flex;align-items:center;justify-content:space-between;gap:8px;';
+            const lblSel = document.createElement('div');
+            lblSel.style.cssText = 'font:600 12px system-ui;color:#475569;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
+            const ftrBtns = document.createElement('div');
+            ftrBtns.style.cssText = 'display:flex;gap:8px;flex-shrink:0;';
+            const btnCanc = document.createElement('button');
+            btnCanc.type = 'button';
+            btnCanc.textContent = 'Cancelar';
+            btnCanc.style.cssText = 'padding:7px 14px;border:1px solid #cbd5e1;border-radius:7px;background:#fff;color:#334155;font:600 12px system-ui;cursor:pointer;';
+            const btnSalvarVinc = document.createElement('button');
+            btnSalvarVinc.type = 'button';
+            btnSalvarVinc.textContent = `💾 Salvar Vínculo ${numeroVinculo}`;
+            btnSalvarVinc.style.cssText = 'padding:7px 16px;border:none;border-radius:7px;background:#15803d;color:#fff;font:700 12px system-ui;cursor:pointer;';
+            ftrBtns.append(btnCanc, btnSalvarVinc);
+            ftr.append(lblSel, ftrBtns);
+
+            function atualizarFooter() {
+                if (selecionado) {
+                    lblSel.textContent = `Selecionado: ${selecionado.nome} (${selecionado.pref})`;
+                    btnSalvarVinc.disabled = false;
+                    btnSalvarVinc.style.opacity = '1';
+                } else {
+                    lblSel.textContent = 'Selecione uma ação à direita';
+                    btnSalvarVinc.disabled = true;
+                    btnSalvarVinc.style.opacity = '.5';
+                }
+            }
+
+            function render() {
+                const q = _norm(inpBusca.value);
+                colCats.innerHTML = '';
+                for (const c of categorias) {
+                    const b = document.createElement('button');
+                    b.type = 'button';
+                    const ativa = !q && c.id === catAtivaId;
+                    b.style.cssText = `display:flex;align-items:center;justify-content:space-between;gap:6px;width:100%;text-align:left;` +
+                        `padding:7px 9px;border-radius:6px;border:1px solid ${ativa ? '#2563eb' : 'transparent'};` +
+                        `background:${ativa ? '#eff6ff' : 'transparent'};color:${ativa ? '#1d4ed8' : '#334155'};` +
+                        `font:${ativa ? '700' : '600'} 12px system-ui;cursor:pointer;`;
+                    const spN = document.createElement('span');
+                    spN.textContent = c.nome;
+                    spN.style.cssText = 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
+                    const spQ = document.createElement('span');
+                    spQ.textContent = String(c.opcoes.length);
+                    spQ.style.cssText = 'font:600 10.5px system-ui;color:#64748b;';
+                    b.append(spN, spQ);
+                    b.onclick = () => {
+                        catAtivaId = c.id;
+                        if (inpBusca.value) inpBusca.value = '';
+                        render();
+                    };
+                    colCats.appendChild(b);
+                }
+
+                colOps.innerHTML = '';
+                const listaOps = q
+                    ? categorias.flatMap(c => c.opcoes).filter(o => o.busca.includes(q))
+                    : ((categorias.find(c => c.id === catAtivaId) || categorias[0] || { opcoes: [] }).opcoes);
+
+                if (!listaOps.length) {
+                    const vazio = document.createElement('div');
+                    vazio.textContent = 'Nenhuma ação encontrada.';
+                    vazio.style.cssText = 'padding:18px;text-align:center;color:#64748b;font:12px system-ui;';
+                    colOps.appendChild(vazio);
+                } else {
+                    for (const op of listaOps) {
+                        const row = document.createElement('button');
+                        row.type = 'button';
+                        const isSel = selecionado && selecionado.value === op.value;
+                        row.style.cssText = `display:flex;align-items:center;gap:8px;width:100%;text-align:left;padding:7px 10px;` +
+                            `border-radius:7px;border:1.5px solid ${isSel ? '#1d4ed8' : '#e2e8f0'};` +
+                            `background:${isSel ? '#eff6ff' : '#fff'};cursor:pointer;font:600 12px system-ui;color:#0f172a;`;
+                        const dot = document.createElement('span');
+                        dot.style.cssText = `width:10px;height:10px;border-radius:50%;flex-shrink:0;background:${op.cor};`;
+                        const nm = document.createElement('span');
+                        nm.textContent = op.nome;
+                        nm.style.cssText = 'flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
+                        const tg = document.createElement('span');
+                        tg.textContent = q ? `${op.catNome} · ${op.pref}` : op.pref;
+                        tg.style.cssText = 'font:500 10.5px system-ui;color:#64748b;white-space:nowrap;';
+                        row.append(dot, nm, tg);
+                        row.onclick = () => {
+                            selecionado = op;
+                            render();
+                        };
+                        row.ondblclick = () => {
+                            selecionado = op;
+                            fechar(op.value);
+                        };
+                        colOps.appendChild(row);
+                    }
+                }
+                atualizarFooter();
+            }
+
+            function fechar(val) {
+                document.removeEventListener('keydown', onKey);
+                overlay.remove();
+                resolve(val);
+            }
+            function onKey(e) {
+                if (e.key === 'Escape') fechar(null);
+            }
+            document.addEventListener('keydown', onKey);
+            btnX.onclick = () => fechar(null);
+            btnCanc.onclick = () => fechar(null);
+            overlay.addEventListener('click', e => { if (e.target === overlay) fechar(null); });
+            btnSalvarVinc.onclick = () => { if (selecionado) fechar(selecionado.value); };
+            inpBusca.addEventListener('input', render);
+
+            render();
+            dlg.append(hdr, barBusca, corpo, ftr);
+            overlay.append(dlg);
+            document.body.appendChild(overlay);
+            setTimeout(() => inpBusca.focus(), 30);
+        });
+    }
+
+    function _mkVinculoBuilder(valorInicial, cfgWork, onAutoSave) {
         const wrap = document.createElement('div');
         wrap.style.cssText = 'grid-column:1 / -1;border:1px solid #e2e8f0;border-radius:8px;padding:10px;background:#f8fafc;display:flex;flex-direction:column;gap:8px;';
 
         const head = document.createElement('div');
-        head.textContent = '🔗 Vínculos encadeados (executados em sequência após esta ação)';
+        head.textContent = '🔗 Vínculos encadeados (executados após esta ação)';
         head.style.cssText = 'font:700 11.5px system-ui;color:#1e293b;';
 
-        const chips = document.createElement('div');
-        chips.style.cssText = 'display:flex;flex-wrap:wrap;gap:5px;';
+        const listaArea = document.createElement('div');
+        listaArea.style.cssText = 'display:flex;flex-wrap:wrap;align-items:center;gap:6px;';
 
-        const inpRaw = _mkInput(valorInicial || 'Nenhum', { placeholder: 'Ex.: AutoGigs|pec,Movimento|ag pz-,Nenhum' });
+        let partes = String(valorInicial || '')
+            .split(',')
+            .map(s => s.trim())
+            .filter(s => s && _norm(s) !== 'nenhum');
 
-        const rowAdd = document.createElement('div');
-        rowAdd.style.cssText = 'display:flex;gap:6px;align-items:center;flex-wrap:wrap;';
-
-        const opcoesGrupo = (cfgWork.grupos || []).map(g => ({ value: g.id, label: g.nome }));
-        opcoesGrupo.push({ value: '__atualizar_pagina__', label: 'Atualizar Página' });
-        const selGrp = _mkSelect(opcoesGrupo[0] ? opcoesGrupo[0].value : '', opcoesGrupo);
-        selGrp.style.width = '175px';
-
-        const selAcao = document.createElement('select');
-        selAcao.style.cssText = 'flex:1;min-width:160px;padding:6px 8px;border:1px solid #cbd5e1;border-radius:6px;font:12px system-ui;background:#fff;';
-
-        const btnAdd = document.createElement('button');
-        btnAdd.type = 'button';
-        btnAdd.textContent = '+ Vincular';
-        btnAdd.style.cssText = 'background:#1d4ed8;color:#fff;border:none;border-radius:6px;padding:6px 10px;font:600 11.5px system-ui;cursor:pointer;';
-
-        function popularAcoes() {
-            selAcao.innerHTML = '';
-            if (selGrp.value === '__atualizar_pagina__') {
-                const o = document.createElement('option');
-                o.value = 'Atualizar Pagina|Atualizar Pagina';
-                o.textContent = 'Atualizar Pagina';
-                selAcao.appendChild(o);
-                return;
-            }
-            const g = (cfgWork.grupos || []).find(x => x.id === selGrp.value);
-            for (const it of ((g && g.itens) || [])) {
-                const pref = LABEL_TIPO[it.acaoTipo] || g.nome;
-                const o = document.createElement('option');
-                o.value = `${pref}|${it.nm_botao}`;
-                o.textContent = `${it.nm_botao} [${pref}]`;
-                selAcao.appendChild(o);
-            }
+        function valorAtual() {
+            return partes.length ? partes.join(',') + ',Nenhum' : 'Nenhum';
         }
 
-        function renderChips() {
-            chips.innerHTML = '';
-            const partes = String(inpRaw.value || '').split(',').map(s => s.trim()).filter(s => s && _norm(s) !== 'nenhum');
-            if (!partes.length) {
-                const sp = document.createElement('span');
-                sp.textContent = 'Nenhum vínculo configurado.';
-                sp.style.cssText = 'font-size:11px;color:#64748b;';
-                chips.appendChild(sp);
-                return;
-            }
+        function nomeExibicao(p) {
+            const idx = p.indexOf('|');
+            return idx >= 0 ? p.slice(idx + 1).trim() : p;
+        }
+
+        function renderLista() {
+            listaArea.innerHTML = '';
+
             partes.forEach((p, idx) => {
-                const tag = document.createElement('span');
-                tag.style.cssText = 'display:inline-flex;align-items:center;gap:5px;background:#e0e7ff;color:#1e3a8a;' +
-                    'padding:3px 8px;border-radius:999px;font:600 11px system-ui;';
-                tag.textContent = p;
+                const card = document.createElement('span');
+                card.title = p;
+                card.style.cssText = 'display:inline-flex;align-items:center;gap:6px;background:#dbeafe;color:#1e3a8a;' +
+                    'border:1px solid #93c5fd;padding:5px 10px;border-radius:7px;font:700 11.5px system-ui;';
+
+                const txt = document.createElement('span');
+                txt.textContent = `Vínculo ${idx + 1} - ${nomeExibicao(p)}`;
+
                 const rm = document.createElement('button');
                 rm.type = 'button';
                 rm.textContent = '×';
-                rm.style.cssText = 'border:none;background:transparent;color:#1e3a8a;cursor:pointer;font-weight:700;padding:0;';
+                rm.title = `Remover Vínculo ${idx + 1}`;
+                rm.style.cssText = 'border:none;background:transparent;color:#1e3a8a;cursor:pointer;font-weight:700;font-size:14px;line-height:1;padding:0 2px;';
                 rm.onclick = () => {
-                    const rest = partes.filter((_, j) => j !== idx);
-                    inpRaw.value = rest.length ? rest.join(',') + ',Nenhum' : 'Nenhum';
-                    renderChips();
+                    partes = partes.filter((_, j) => j !== idx);
+                    renderLista();
+                    if (typeof onAutoSave === 'function') onAutoSave(`🗑️ Vínculo ${idx + 1} removido e ação salva!`);
                 };
-                tag.appendChild(rm);
-                chips.appendChild(tag);
+
+                card.append(txt, rm);
+                listaArea.appendChild(card);
             });
+
+            const proxNum = partes.length + 1;
+            const btnAdd = document.createElement('button');
+            btnAdd.type = 'button';
+            btnAdd.textContent = `➕ Adicionar Vínculo ${proxNum}`;
+            btnAdd.style.cssText = 'background:#1d4ed8;color:#fff;border:none;border-radius:7px;padding:6px 11px;font:600 11.5px system-ui;cursor:pointer;white-space:nowrap;';
+            btnAdd.onclick = async () => {
+                const escolhido = await _abrirModalEscolherVinculo(proxNum, cfgWork);
+                if (!escolhido) return;
+                partes.push(escolhido);
+                renderLista();
+                if (typeof onAutoSave === 'function') onAutoSave(`🔗 Vínculo ${proxNum} adicionado e ação salva!`);
+            };
+            listaArea.appendChild(btnAdd);
         }
 
-        selGrp.addEventListener('change', popularAcoes);
-        btnAdd.addEventListener('click', () => {
-            if (!selAcao.value) return;
-            const atuais = String(inpRaw.value || '').split(',').map(s => s.trim()).filter(s => s && _norm(s) !== 'nenhum');
-            atuais.push(selAcao.value);
-            inpRaw.value = atuais.join(',') + ',Nenhum';
-            renderChips();
-        });
-        inpRaw.addEventListener('input', renderChips);
-
-        popularAcoes();
-        renderChips();
-        rowAdd.append(selGrp, selAcao, btnAdd);
-        wrap.append(head, chips, rowAdd, inpRaw);
-        wrap.getValue = () => (inpRaw.value || '').trim() || 'Nenhum';
+        renderLista();
+        wrap.append(head, listaArea);
+        wrap.getValue = valorAtual;
         return wrap;
     }
 
@@ -684,22 +858,7 @@
                 ]), true);
             }
 
-            vinculoBuilder = _mkVinculoBuilder(rascunho.vinculo, cfgWork);
-            grid.appendChild(vinculoBuilder);
-
-            const footer = document.createElement('div');
-            footer.style.cssText = 'margin-top:14px;padding-top:12px;border-top:1px solid #e2e8f0;display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;';
-
-            if (callbacks.extraFooterBtns) {
-                for (const b of callbacks.extraFooterBtns) footer.appendChild(b);
-            }
-
-            const btnSalvar = document.createElement('button');
-            btnSalvar.type = 'button';
-            btnSalvar.textContent = '💾 Salvar Ação';
-            btnSalvar.style.cssText = 'background:#15803d;color:#fff;border:none;border-radius:8px;padding:8px 18px;font:700 12.5px system-ui;cursor:pointer;';
-
-            btnSalvar.onclick = () => {
+            function salvarAcaoInterna(msgPersonalizada, fecharModal) {
                 const nome = (campos.nm_botao.value || '').trim();
                 if (!nome) {
                     mostrarToast('❌ Informe o nome do botão.', '#b91c1c', 3000);
@@ -719,12 +878,39 @@
                     grupos[grupoDestinoIdx].itens.push(atualizado);
                     finalGrpIdx = grupoDestinoIdx;
                     finalItemIdx = grupos[grupoDestinoIdx].itens.length - 1;
-                    callbacks.onMutate(finalGrpIdx, finalItemIdx, `✅ "${atualizado.nm_botao}" movida para "${grupos[finalGrpIdx].nome}" e salva!`, true);
+                    callbacks.onMutate(
+                        finalGrpIdx,
+                        finalItemIdx,
+                        msgPersonalizada || `✅ "${atualizado.nm_botao}" movida para "${grupos[finalGrpIdx].nome}" e salva!`,
+                        fecharModal
+                    );
                 } else {
                     arr[itemIdx] = atualizado;
-                    callbacks.onMutate(finalGrpIdx, finalItemIdx, `✅ Ação "${atualizado.nm_botao}" salva!`, true);
+                    callbacks.onMutate(
+                        finalGrpIdx,
+                        finalItemIdx,
+                        msgPersonalizada || `✅ Ação "${atualizado.nm_botao}" salva!`,
+                        fecharModal
+                    );
                 }
-            };
+            }
+
+            vinculoBuilder = _mkVinculoBuilder(rascunho.vinculo, cfgWork, msg => salvarAcaoInterna(msg, false));
+            grid.appendChild(vinculoBuilder);
+
+            const footer = document.createElement('div');
+            footer.style.cssText = 'margin-top:14px;padding-top:12px;border-top:1px solid #e2e8f0;display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;';
+
+            if (callbacks.extraFooterBtns) {
+                for (const b of callbacks.extraFooterBtns) footer.appendChild(b);
+            }
+
+            const btnSalvar = document.createElement('button');
+            btnSalvar.type = 'button';
+            btnSalvar.textContent = '💾 Salvar Ação';
+            btnSalvar.style.cssText = 'background:#15803d;color:#fff;border:none;border-radius:8px;padding:8px 18px;font:700 12.5px system-ui;cursor:pointer;';
+
+            btnSalvar.onclick = () => salvarAcaoInterna(null, true);
 
             campos.nm_botao.addEventListener('input', () => { previewBtn.textContent = campos.nm_botao.value || '(sem nome)'; });
             campos.cor.addEventListener('input', () => {

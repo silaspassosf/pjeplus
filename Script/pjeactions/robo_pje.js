@@ -532,7 +532,8 @@
             }
         }
         if (window.PjeActionsApi && typeof window.PjeActionsApi.executarPorNome === 'function') {
-            return window.PjeActionsApi.executarPorNome(acao.nome, { toastFn: _toast });
+            const cat = (acao.id && String(acao.id).includes('::')) ? String(acao.id).split('::')[0] : '';
+            return window.PjeActionsApi.executarPorNome(cat, acao.nome, { toastFn: _toast });
         }
         throw new Error('PjeActionsApi.executarPorNome indisponível');
     }

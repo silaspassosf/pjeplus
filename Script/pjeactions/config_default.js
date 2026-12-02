@@ -274,7 +274,12 @@
         aaVariados: [
             { id: 'Atualizar Timeline', nm_botao: 'Atualizar Timeline', cor: '#0284c7' },
             { id: 'Atualizar Pagina', nm_botao: 'Atualizar Página', cor: '#0369a1' },
-            { id: 'Fechar Pagina', nm_botao: 'Fechar Página', cor: '#475569' }
+            { id: 'Fechar Pagina', nm_botao: 'Fechar Página', cor: '#475569' },
+            { id: 'Retificar Excluir Partes', nm_botao: 'Excluir Partes', cor: '#dc2626', visibilidade: 'sim', petPreset: true },
+            { id: 'Retificar Incluir PF', nm_botao: 'Incluir PF', cor: '#1d4ed8', visibilidade: 'sim', petPreset: true },
+            { id: 'Retificar Incluir PJ', nm_botao: 'Incluir PJ', cor: '#0f766e', visibilidade: 'sim', petPreset: true },
+            { id: 'Retificar Incluir Uniao INSS', nm_botao: 'Incluir União (INSS)', cor: '#7c3aed', visibilidade: 'sim', petPreset: true },
+            { id: 'Retificar Incluir MPT', nm_botao: 'Incluir MPT', cor: '#6d28d9', visibilidade: 'sim', petPreset: true }
         ]
     };
 
@@ -359,6 +364,7 @@
             const mergeMap = [
                 { grpId: 'autogigs', legacyKey: 'aaAutogigs', acaoTipo: 'autogigs' },
                 { grpId: 'despacho', legacyKey: 'aaDespacho', acaoTipo: 'despacho' },
+                { grpId: 'variados', legacyKey: 'aaVariados', acaoTipo: 'variados' },
             ];
             for (const mm of mergeMap) {
                 const alvoGrp = grupos.find(g => g.id === mm.grpId || g.legacyKey === mm.legacyKey);

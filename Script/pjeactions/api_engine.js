@@ -2048,6 +2048,26 @@
             setTimeout(() => window.close(), 300);
             return { ok: true, acao: 'Fechar Página' };
         }
+        if (n.includes('excluir partes') || n.includes('retificar excluir partes')) {
+            if (!window.PjeRetificarAutuacao) throw new Error('Módulo Retificar Autuação indisponível.');
+            return window.PjeRetificarAutuacao.abrirModalExcluirPartes(idProc);
+        }
+        if (n.includes('incluir pf') || n.includes('incluir pessoa fisica') || n.includes('retificar incluir pf')) {
+            if (!window.PjeRetificarAutuacao) throw new Error('Módulo Retificar Autuação indisponível.');
+            return window.PjeRetificarAutuacao.abrirModalIncluirPF(idProc);
+        }
+        if (n.includes('incluir pj') || n.includes('incluir pessoa juridica') || n.includes('retificar incluir pj')) {
+            if (!window.PjeRetificarAutuacao) throw new Error('Módulo Retificar Autuação indisponível.');
+            return window.PjeRetificarAutuacao.abrirModalIncluirPJ(idProc);
+        }
+        if (n.includes('incluir uniao') || n.includes('uniao (inss)') || n.includes('retificar incluir uniao')) {
+            if (!window.PjeRetificarAutuacao) throw new Error('Módulo Retificar Autuação indisponível.');
+            return window.PjeRetificarAutuacao.incluirUniaoInss(idProc);
+        }
+        if (n.includes('incluir mpt') || n.includes('retificar incluir mpt')) {
+            if (!window.PjeRetificarAutuacao) throw new Error('Módulo Retificar Autuação indisponível.');
+            return window.PjeRetificarAutuacao.incluirMptTerceiro(idProc);
+        }
         if (n.includes('guardar dados') || n.includes('guardar partes') || n.includes('guardardados')) {
             const proc = (await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}`)).data || {};
             const partes = (await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/partes`)).data || {};

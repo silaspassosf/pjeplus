@@ -1303,7 +1303,7 @@
                     }
                 } else if (est.tipo === 'pjeaction' && est.acaoNome) {
                     if (window.PjeActionsApi && typeof window.PjeActionsApi.executarPorNome === 'function') {
-                        await window.PjeActionsApi.executarPorNome(est.acaoNome, { toastFn: _toast });
+                        await window.PjeActionsApi.executarPorNome('', est.acaoNome, { toastFn: _toast });
                         passos.push(est.acaoNome);
                         if (prog) prog.setEtapa(etId, 'concluido', est.acaoNome);
                     }

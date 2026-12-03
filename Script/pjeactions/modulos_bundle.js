@@ -17654,12 +17654,21 @@ console.log('[WORKER_SCRIPT] atalhos.worker.js obsoleto. Lógica importada em at
         try {
             const hdrs = String(resp.responseHeaders || '');
             const m = hdrs.match(/content-type:[^\r\n]*charset=([^\s;]+)/i);
-            const charset = (m ? m[1].trim().toLowerCase() : 'utf-8');
+            const charset = m ? m[1].trim().toLowerCase() : '';
             if (resp.response instanceof ArrayBuffer) {
-                const enc = (charset.includes('8859') || charset.includes('1252') || charset.includes('latin'))
-                    ? 'iso-8859-1'
-                    : 'utf-8';
-                return new TextDecoder(enc).decode(resp.response);
+                if (charset.includes('8859') || charset.includes('1252') || charset.includes('latin')) {
+                    return new TextDecoder('iso-8859-1').decode(resp.response);
+                }
+                if (charset.includes('utf')) {
+                    return new TextDecoder('utf-8').decode(resp.response);
+                }
+                // Classic ASP do Decjuiz retorna "Content-Type: text/html" sem charset em ISO-8859-1.
+                // Tenta UTF-8 estrito (fatal: true); se houver byte Latin-1 (ex.: 0xe7 em "Endereço"), usa iso-8859-1.
+                try {
+                    return new TextDecoder('utf-8', { fatal: true }).decode(resp.response);
+                } catch (_) {
+                    return new TextDecoder('iso-8859-1').decode(resp.response);
+                }
             }
         } catch (e) {}
         return String(resp.responseText || '');
@@ -18005,16 +18014,16 @@ console.log('[WORKER_SCRIPT] atalhos.worker.js obsoleto. Lógica importada em at
         const d = { empresaNome: '', empresaCep: '', empresaEnderecoRaw: '', empresaEndereco: null, cpfResponsavel: '', cnpj: '', logradouro: '', complemento: '', bairro: '', municipio: '', uf: '' };
         docRef.querySelectorAll('td.azulEsquerdaNeg').forEach(td => {
             const rawLabel = (td.textContent || '').replace(/:/g, '').trim();
-            const label = rawLabel.toUpperCase();
+            const label = normalizar(rawLabel);
             const valor = (td.nextElementSibling?.textContent || '').replace(/\s+/g, ' ').trim();
             if (label.includes('CPF') && label.includes('RESP')) d.cpfResponsavel = apenasNumeros(valor);
             if (label === 'CNPJ' || label.includes('CNPJ')) d.cnpj = apenasNumeros(valor);
-            if (label.includes('NOME EMPRESARIAL') || label.includes('NOME FANTASIA') || label.includes('RAZÃO SOCIAL') || label.includes('RAZAO SOCIAL')) {
+            if (label.includes('NOME EMPRESARIAL') || label.includes('NOME FANTASIA') || label.includes('RAZAO SOCIAL')) {
                 // preferir Nome Empresarial (razão social)
                 if (!d.empresaNome || label.includes('EMPRESARIAL') || label.includes('RAZ')) d.empresaNome = valor;
             }
             if (label === 'CEP' || label.includes('CEP')) d.empresaCep = apenasNumeros(valor);
-            if (label === 'ENDEREÇO' || label.includes('LOGRADOURO') || label.includes('RUA') || label.includes('AVENIDA') || label.includes('AV')) {
+            if (label === 'ENDERECO' || label.includes('ENDERE') || label.includes('LOGRADOURO') || label.includes('RUA') || label.includes('AVENIDA') || label.includes('AV')) {
                 d.empresaEnderecoRaw = valor;
                 d.empresaEndereco = parseEndereco(valor);
                 d.logradouro = d.empresaEndereco.rua || '';
@@ -18041,12 +18050,12 @@ console.log('[WORKER_SCRIPT] atalhos.worker.js obsoleto. Lógica importada em at
         const d = { nome: '', cpf: '', cepRaw: '', endRaw: '', cep: '', rua: '', numero: '', complemento: '', bairro: '', municipio: '', uf: '' };
         docRef.querySelectorAll('td.azulEsquerdaNeg').forEach(td => {
             const rawLabel = (td.textContent || '').replace(/:/g, '').trim();
-            const label = rawLabel.toUpperCase();
+            const label = normalizar(rawLabel);
             const valor = (td.nextElementSibling?.textContent || '').replace(/\s+/g, ' ').trim();
             if (label.includes('NOME') && label.includes('COMPLETO')) d.nome = valor;
             if (label === 'CPF' || label.includes('CPF')) d.cpf = apenasNumeros(valor);
             if (label === 'CEP' || label.includes('CEP')) d.cepRaw = valor;
-            if (label === 'ENDEREÇO' || label.includes('LOGRADOURO') || label.includes('RUA') || label.includes('AV')) d.endRaw = valor;
+            if (label === 'ENDERECO' || label.includes('ENDERE') || label.includes('LOGRADOURO') || label.includes('RUA') || label.includes('AV')) d.endRaw = valor;
             if (label.includes('COMPLEMENTO')) d.complemento = valor;
             if (label.includes('BAIRRO')) d.bairro = valor;
             if (label.includes('MUNICIP') || label.includes('MUNICI')) d.municipio = valor;

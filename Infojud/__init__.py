@@ -1,0 +1,46 @@
+# -*- coding: utf-8 -*-
+"""Pacote Infojud (e-CAC / Decjuiz) para automação Playwright nativa (pw.py)."""
+
+from Infojud.core import (
+    URL_BASE_CNPJ,
+    URL_BASE_CPF,
+    URL_DECJUIZ_APP,
+    consultar_infojud_http,
+    consultar_partes_processo_infojud,
+    construir_html_certidao,
+    construir_texto_certidao,
+    enderecos_iguais_pje_infojud,
+    extrair_dados_cnpj_html,
+    extrair_dados_cpf_html,
+    formatar_documento,
+    formatar_endereco_certidao,
+    formatar_endereco_certidao_empresa,
+    formatar_endereco_relatorio,
+    garantir_sessao_ecac,
+    montar_item_certidao,
+    montar_relatorio,
+    parse_endereco,
+    texto_minuta_aud,
+)
+
+__all__ = [
+    "URL_BASE_CNPJ",
+    "URL_BASE_CPF",
+    "URL_DECJUIZ_APP",
+    "garantir_sessao_ecac",
+    "consultar_infojud_http",
+    "consultar_partes_processo_infojud",
+    "extrair_dados_cpf_html",
+    "extrair_dados_cnpj_html",
+    "parse_endereco",
+    "formatar_documento",
+    "formatar_endereco_relatorio",
+    "montar_relatorio",
+    "texto_minuta_aud",
+    "enderecos_iguais_pje_infojud",
+    "formatar_endereco_certidao",
+    "formatar_endereco_certidao_empresa",
+    "montar_item_certidao",
+    "construir_html_certidao",
+    "construir_texto_certidao",
+]

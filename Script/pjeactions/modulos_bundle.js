@@ -986,21 +986,38 @@
         return tarefa;
     }
 
-    // ── 1. ANEXAR (API) ───────────────────────────────────────────
+    // ── 1. ANEXAR (API: Modelo HTML ou PDF direto do PC) ──────────
+    function _lerArquivoComoBase64(file) {
+        return new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => {
+                const res = String(reader.result || '');
+                const idx = res.indexOf(',');
+                resolve(idx >= 0 ? res.slice(idx + 1) : res);
+            };
+            reader.onerror = () => reject(new Error('Falha ao ler arquivo PDF local'));
+            reader.readAsDataURL(file);
+        });
+    }
+
     async function executarAnexar(cfg, idProc) {
-        if (_norm(cfg.modelo) === 'pdf') {
-            window.open(`/pjekz/processo/${idProc}/detalhe`, '_blank');
-            return { ok: true, aviso: 'Modelo PDF: abra Anexar para selecionar o arquivo PDF local.' };
-        }
+        const ehPdf = _norm(cfg.modo) === 'pdf'
+            || _norm(cfg.tipoArquivo) === 'pdf'
+            || _norm(cfg.modelo) === 'pdf';
+
         const params = (await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/documentos/minuta/A/parametros`)).data;
         const estruturas = params.estruturasDocumento || [];
         const estrutura = estruturas.find(e => e.padraoFuncionalidade) || estruturas[0];
         const tiposRec = params.tiposDocumentoProcessoRecurso || [];
+        const tiposCompativeis = ehPdf
+            ? tiposRec.filter(x => x && x.documentoPrincipalPdf !== false)
+            : tiposRec;
+        const poolTipos = tiposCompativeis.length ? tiposCompativeis : tiposRec;
         const tipoAlvo = _norm(cfg.tipo || 'Certidão');
         const tipoEntry =
-            tiposRec.find(x => _norm(x.tipo && x.tipo.nomeTipoProcessoDocumento) === tipoAlvo) ||
-            tiposRec.find(x => _norm(x.tipo && x.tipo.nomeTipoProcessoDocumento).includes(tipoAlvo)) ||
-            tiposRec[0];
+            poolTipos.find(x => _norm(x.tipo && x.tipo.nomeTipoProcessoDocumento) === tipoAlvo) ||
+            poolTipos.find(x => _norm(x.tipo && x.tipo.nomeTipoProcessoDocumento).includes(tipoAlvo)) ||
+            poolTipos[0];
         const tipoObj = tipoEntry.tipo;
 
         let existing = null;
@@ -1008,6 +1025,102 @@
             const rEx = await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/documentos/minuta/A/metadados`);
             if (rEx.data && rEx.data.id) existing = rEx.data;
         } catch (_) {}
+
+        if (ehPdf) {
+            let conteudoBase64 = cfg.conteudoBase64 || '';
+            let nomeArquivo = cfg.nomeArquivo || '';
+            let tamanho = Number(cfg.tamanho || 0);
+            let descricaoEfetiva = (cfg.descricao || '').trim();
+            let sigiloEfetivo = cfg.sigilo;
+
+            if (!conteudoBase64 && cfg.arquivoPdf) {
+                conteudoBase64 = await _lerArquivoComoBase64(cfg.arquivoPdf);
+                nomeArquivo = nomeArquivo || cfg.arquivoPdf.name || 'documento.pdf';
+                tamanho = tamanho || Number(cfg.arquivoPdf.size || 0);
+            }
+
+            if (!conteudoBase64) {
+                const uiModal = window.PjeActionsUI && window.PjeActionsUI.abrirModalAnexarPdf;
+                if (typeof uiModal !== 'function') {
+                    throw new Error('Modal de upload PDF indisponível (PjeActionsUI.abrirModalAnexarPdf)');
+                }
+                const escolha = await uiModal({
+                    tituloAcao: cfg.nm_botao || 'Anexar PDF',
+                    tipo: tipoObj.nomeTipoProcessoDocumento,
+                    descricao: descricaoEfetiva,
+                    sigilo: sigiloEfetivo,
+                });
+                if (!escolha || escolha.cancelado) {
+                    return { ok: false, cancelado: true, aviso: 'Anexar PDF cancelado pelo usuário.' };
+                }
+                conteudoBase64 = escolha.conteudoBase64;
+                nomeArquivo = escolha.nomeArquivo;
+                tamanho = escolha.tamanho;
+                if (escolha.descricao !== undefined && escolha.descricao !== null) {
+                    descricaoEfetiva = String(escolha.descricao).trim();
+                }
+                if (escolha.sigilo !== undefined) {
+                    sigiloEfetivo = escolha.sigilo;
+                }
+            }
+
+            if (conteudoBase64.startsWith('data:')) {
+                const idxComma = conteudoBase64.indexOf(',');
+                if (idxComma >= 0) conteudoBase64 = conteudoBase64.slice(idxComma + 1);
+            }
+            nomeArquivo = nomeArquivo || 'documento.pdf';
+            if (!tamanho && conteudoBase64) {
+                tamanho = Math.floor((conteudoBase64.length * 3) / 4);
+            }
+            const tituloPadrao = nomeArquivo.replace(/\.pdf$/i, '').trim() || tipoObj.nomeTipoProcessoDocumento || 'Certidão';
+            const tituloFinal = (!descricaoEfetiva || descricaoEfetiva === '-') ? tituloPadrao : descricaoEfetiva;
+            const sigiloOn = _sim(sigiloEfetivo);
+
+            const metaPayload = {
+                responder: true,
+                estruturaDocumento: estrutura,
+                numComentariosNaoLidos: 0,
+                tipoArquivo: 'PDF',
+                tipo: tipoObj.nomeTipoProcessoDocumento,
+                anexos: [],
+                titulo: tituloFinal,
+                sigiloso: sigiloOn,
+                conteudoBase64,
+                nomeArquivo,
+                persistirPDF: true,
+                idTipo: Number(tipoObj.id),
+                tamanho: Number(tamanho),
+                mimeType: 'application/pdf',
+            };
+            if (existing && _norm(existing.tipoArquivo) === 'pdf') {
+                for (const k of ['id', 'version', 'idProcesso']) {
+                    if (existing[k] !== undefined && existing[k] !== null) metaPayload[k] = existing[k];
+                }
+            }
+
+            const metaRes = (await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/documentos/minuta/A/metadados`, {
+                method: 'POST',
+                body: metaPayload,
+            })).data;
+
+            if (sigiloOn && _norm(sigiloEfetivo).includes('polo ativo')) {
+                await aplicarSigilo(idProc, [metaRes.id]);
+                await atribuirVisibilidadePolo(idProc, [metaRes.id], 'ATIVO');
+            } else if (sigiloOn && _norm(sigiloEfetivo).includes('polo passivo')) {
+                await aplicarSigilo(idProc, [metaRes.id]);
+                await atribuirVisibilidadePolo(idProc, [metaRes.id], 'PASSIVO');
+            }
+
+            return {
+                ok: true,
+                idDoc: metaRes.id,
+                tipoArquivo: 'PDF',
+                nomeArquivo,
+                titulo: tituloFinal,
+                sigiloso: sigiloOn,
+                assinarPendente: _sim(cfg.assinar),
+            };
+        }
 
         const modelo = await buscarModelo(cfg.modelo);
         if (!modelo) throw new Error(`Modelo "${cfg.modelo}" não encontrado`);
@@ -1062,9 +1175,12 @@
         if (sigiloOn && _norm(cfg.sigilo).includes('polo ativo')) {
             await aplicarSigilo(idProc, [metaRes.id]);
             await atribuirVisibilidadePolo(idProc, [metaRes.id], 'ATIVO');
+        } else if (sigiloOn && _norm(cfg.sigilo).includes('polo passivo')) {
+            await aplicarSigilo(idProc, [metaRes.id]);
+            await atribuirVisibilidadePolo(idProc, [metaRes.id], 'PASSIVO');
         }
 
-        return { ok: true, idDoc: metaRes.id, modelo: modelo.titulo, assinarPendente: _sim(cfg.assinar) };
+        return { ok: true, idDoc: metaRes.id, tipoArquivo: 'HTML', modelo: modelo.titulo, assinarPendente: _sim(cfg.assinar) };
     }
 
     function _cortarAposVistos(html) {
@@ -4050,11 +4166,40 @@
                 addField('responsavel_processo', 'Responsável do Processo', _mkInput(rascunho.responsavel_processo));
                 addField('observacao', 'Observação / Texto', _mkInput(rascunho.observacao, { textarea: true, rows: 3 }), true);
             } else if (tipoAtual === 'anexar') {
+                const modoInicial = (_norm(rascunho.modo) === 'pdf' || _norm(rascunho.tipoArquivo) === 'pdf' || _norm(rascunho.modelo) === 'pdf') ? 'pdf' : 'modelo';
+                rascunho.modo = modoInicial;
+                const selModo = _mkSelect(modoInicial, [
+                    { value: 'modelo', label: '📝 Modelo PJe (Editor HTML)' },
+                    { value: 'pdf', label: '📄 PDF Direto (Upload do PC)' },
+                ]);
+                addField('modo', 'Modo de Anexar (Toggle PDF / Modelo)', selModo, true);
                 addField('tipo', 'Tipo de Documento', _mkInput(rascunho.tipo || 'Certidão', {
                     datalist: ['Certidão', 'Planilha de a', 'Extrato Bancário', 'Ofício', 'Mandado'],
                 }));
-                addField('modelo', 'Modelo PJe (ou "PDF")', _mkInput(rascunho.modelo, { placeholder: 'Ex.: xs carta, xteim, PDF' }));
-                addField('descricao', 'Descrição / Título', _mkInput(rascunho.descricao));
+                const inpModeloAnx = _mkInput(modoInicial === 'pdf' ? 'PDF' : rascunho.modelo, { placeholder: 'Ex.: xs carta, xteim' });
+                addField('modelo', 'Nome do Modelo PJe', inpModeloAnx);
+                const wrapModeloAnx = inpModeloAnx.closest('div');
+                const syncModoAnx = () => {
+                    const ehPdf = selModo.value === 'pdf';
+                    rascunho.modo = ehPdf ? 'pdf' : 'modelo';
+                    rascunho.tipoArquivo = ehPdf ? 'PDF' : 'HTML';
+                    if (ehPdf) {
+                        rascunho.modelo = 'PDF';
+                        inpModeloAnx.value = 'PDF';
+                        inpModeloAnx.disabled = true;
+                        if (wrapModeloAnx) wrapModeloAnx.style.opacity = '0.55';
+                    } else {
+                        if (_norm(inpModeloAnx.value) === 'pdf') {
+                            inpModeloAnx.value = '';
+                            rascunho.modelo = '';
+                        }
+                        inpModeloAnx.disabled = false;
+                        if (wrapModeloAnx) wrapModeloAnx.style.opacity = '1';
+                    }
+                };
+                selModo.addEventListener('change', syncModoAnx);
+                syncModoAnx();
+                addField('descricao', 'Descrição / Título (vazio = nome do PDF)', _mkInput(rascunho.descricao));
                 addField('sigilo', 'Sigilo / Visibilidade', _mkSelect(rascunho.sigilo || 'não', [
                     { value: 'não', label: 'Não sigiloso' },
                     { value: 'sim', label: 'Sigiloso (sem visibilidade extra)' },
@@ -6339,7 +6484,192 @@
         return { el: card, setEtapas, setEtapa, addEtapa, setSubtitulo, finalizar, fechar: () => card.remove() };
     }
 
-    window.PjeActionsUI = { montarDock, mostrarToast, criarCardProgresso, abrirModalEscolherDestinatarios, abrirModalEscolherModoModelo };
+    // =========================================================================
+    // MODAL ANEXAR PDF DIRETO (Upload local -> Base64 -> API minuta/A)
+    // =========================================================================
+    function abrirModalAnexarPdf({ tituloAcao = 'Anexar PDF', tipo = 'Certidão', descricao = '', sigilo = 'não' } = {}) {
+        return new Promise((resolve) => {
+            const ID_MOD = 'pjeactions-anexar-pdf-modal';
+            const prev = document.getElementById(ID_MOD);
+            if (prev) prev.remove();
+
+            let arquivoSelecionado = null;
+            let encerrado = false;
+            const concluir = (val) => {
+                if (encerrado) return;
+                encerrado = true;
+                overlay.remove();
+                document.removeEventListener('keydown', onKey);
+                resolve(val);
+            };
+            const onKey = (ev) => { if (ev.key === 'Escape') concluir({ cancelado: true }); };
+            document.addEventListener('keydown', onKey);
+
+            const overlay = document.createElement('div');
+            overlay.id = ID_MOD;
+            overlay.style.cssText = 'position:fixed;inset:0;z-index:2147483645;background:rgba(15,23,42,.62);backdrop-filter:blur(2px);display:flex;align-items:center;justify-content:center;padding:16px;font-family:system-ui,-apple-system,sans-serif;';
+            overlay.addEventListener('click', (e) => { if (e.target === overlay) concluir({ cancelado: true }); });
+
+            const box = document.createElement('div');
+            box.style.cssText = 'width:460px;max-width:96vw;background:#fff;border-radius:12px;box-shadow:0 20px 50px rgba(0,0,0,.35);overflow:hidden;border:1px solid #cbd5e1;';
+
+            const hdr = document.createElement('div');
+            hdr.style.cssText = 'background:#0f172a;color:#fff;padding:12px 16px;display:flex;align-items:center;justify-content:space-between;';
+            const tit = document.createElement('div');
+            tit.style.cssText = 'font-weight:700;font-size:13.5px;';
+            tit.textContent = `📎 ${tituloAcao} — ${tipo}`;
+            const btnX = document.createElement('button');
+            btnX.type = 'button';
+            btnX.textContent = '✕';
+            btnX.style.cssText = 'background:transparent;border:none;color:#94a3b8;font-size:16px;cursor:pointer;padding:0 4px;';
+            btnX.onclick = () => concluir({ cancelado: true });
+            hdr.append(tit, btnX);
+
+            const body = document.createElement('div');
+            body.style.cssText = 'padding:14px 16px;display:flex;flex-direction:column;gap:12px;';
+
+            const dropZone = document.createElement('label');
+            dropZone.style.cssText = 'border:2px dashed #94a3b8;border-radius:10px;padding:18px 12px;text-align:center;cursor:pointer;background:#f8fafc;transition:all .15s;display:flex;flex-direction:column;align-items:center;gap:6px;';
+            const inpFile = document.createElement('input');
+            inpFile.type = 'file';
+            inpFile.accept = 'application/pdf,.pdf';
+            inpFile.style.display = 'none';
+            const dzIcon = document.createElement('div');
+            dzIcon.style.cssText = 'font-size:24px;';
+            dzIcon.textContent = '📄';
+            const dzTxt = document.createElement('div');
+            dzTxt.style.cssText = 'font-size:12.5px;font-weight:600;color:#1e293b;';
+            dzTxt.textContent = 'Clique para selecionar um arquivo PDF ou arraste aqui';
+            const dzSub = document.createElement('div');
+            dzSub.style.cssText = 'font-size:11px;color:#64748b;';
+            dzSub.textContent = 'Formato aceito: .pdf';
+            dropZone.append(inpFile, dzIcon, dzTxt, dzSub);
+
+            const lblDesc = document.createElement('label');
+            lblDesc.style.cssText = 'display:flex;flex-direction:column;gap:4px;font-size:11.5px;font-weight:600;color:#334155;';
+            lblDesc.textContent = 'Descrição / Título no PJe';
+            const inpDesc = document.createElement('input');
+            inpDesc.type = 'text';
+            const descLimpa = String(descricao || '').trim();
+            inpDesc.value = descLimpa === '-' ? '' : descLimpa;
+            inpDesc.placeholder = 'Ex.: Comprovante, Simba, Certidão (se vazio, usa o nome do PDF)';
+            inpDesc.style.cssText = 'padding:7px 10px;border:1px solid #cbd5e1;border-radius:6px;font-size:12.5px;color:#0f172a;';
+            lblDesc.append(inpDesc);
+
+            const lblSig = document.createElement('label');
+            lblSig.style.cssText = 'display:flex;flex-direction:column;gap:4px;font-size:11.5px;font-weight:600;color:#334155;';
+            lblSig.textContent = 'Sigilo / Visibilidade';
+            const selSig = document.createElement('select');
+            selSig.style.cssText = 'padding:7px 10px;border:1px solid #cbd5e1;border-radius:6px;font-size:12.5px;color:#0f172a;background:#fff;';
+            [
+                { value: 'não', label: 'Não sigiloso' },
+                { value: 'sim', label: 'Sigiloso (sem visibilidade extra)' },
+                { value: 'sim[Polo Ativo]', label: 'Sigiloso + Visibilidade Polo Ativo' },
+                { value: 'sim[Polo Passivo]', label: 'Sigiloso + Visibilidade Polo Passivo' },
+            ].forEach(op => {
+                const o = document.createElement('option');
+                o.value = op.value;
+                o.textContent = op.label;
+                selSig.append(o);
+            });
+            const sigNorm = _norm(sigilo);
+            if (sigNorm.includes('polo ativo')) selSig.value = 'sim[Polo Ativo]';
+            else if (sigNorm.includes('polo passivo')) selSig.value = 'sim[Polo Passivo]';
+            else if (sigNorm === 'sim' || sigNorm === 'true') selSig.value = 'sim';
+            else selSig.value = 'não';
+            lblSig.append(selSig);
+
+            const errBox = document.createElement('div');
+            errBox.style.cssText = 'display:none;color:#b91c1c;background:#fef2f2;border:1px solid #fecaca;border-radius:6px;padding:7px 10px;font-size:11.5px;';
+
+            const aplicarArquivo = (file) => {
+                if (!file) return;
+                const ehPdfFile = /\.pdf$/i.test(file.name || '') || file.type === 'application/pdf';
+                if (!ehPdfFile) {
+                    errBox.textContent = 'Selecione um arquivo no formato PDF (.pdf).';
+                    errBox.style.display = 'block';
+                    return;
+                }
+                errBox.style.display = 'none';
+                arquivoSelecionado = file;
+                const kb = (file.size / 1024).toFixed(1);
+                dzTxt.textContent = `✅ ${file.name}`;
+                dzSub.textContent = `${kb} KB — clique para trocar`;
+                dropZone.style.borderColor = '#16a34a';
+                dropZone.style.background = '#f0fdf4';
+                if (!inpDesc.value.trim()) {
+                    inpDesc.value = file.name.replace(/\.pdf$/i, '').trim();
+                }
+                btnOk.disabled = false;
+                btnOk.style.opacity = '1';
+            };
+
+            inpFile.addEventListener('change', () => {
+                if (inpFile.files && inpFile.files[0]) aplicarArquivo(inpFile.files[0]);
+            });
+            dropZone.addEventListener('dragover', (e) => {
+                e.preventDefault();
+                dropZone.style.borderColor = '#2563eb';
+                dropZone.style.background = '#eff6ff';
+            });
+            dropZone.addEventListener('dragleave', () => {
+                dropZone.style.borderColor = arquivoSelecionado ? '#16a34a' : '#94a3b8';
+                dropZone.style.background = arquivoSelecionado ? '#f0fdf4' : '#f8fafc';
+            });
+            dropZone.addEventListener('drop', (e) => {
+                e.preventDefault();
+                const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+                if (f) aplicarArquivo(f);
+            });
+
+            const ftr = document.createElement('div');
+            ftr.style.cssText = 'padding:10px 16px;background:#f8fafc;border-top:1px solid #e2e8f0;display:flex;justify-content:flex-end;gap:8px;';
+            const btnCancel = document.createElement('button');
+            btnCancel.type = 'button';
+            btnCancel.textContent = 'Cancelar';
+            btnCancel.style.cssText = 'padding:7px 14px;border:1px solid #cbd5e1;border-radius:6px;background:#fff;color:#334155;font-size:12px;font-weight:600;cursor:pointer;';
+            btnCancel.onclick = () => concluir({ cancelado: true });
+
+            const btnOk = document.createElement('button');
+            btnOk.type = 'button';
+            btnOk.textContent = '📎 Anexar PDF via API';
+            btnOk.disabled = true;
+            btnOk.style.cssText = 'padding:7px 14px;border:none;border-radius:6px;background:#ea580c;color:#fff;font-size:12px;font-weight:700;cursor:pointer;opacity:.5;';
+            btnOk.onclick = () => {
+                if (!arquivoSelecionado) return;
+                btnOk.disabled = true;
+                btnOk.textContent = '⏳ Lendo PDF...';
+                const reader = new FileReader();
+                reader.onload = () => {
+                    const res = String(reader.result || '');
+                    const idx = res.indexOf(',');
+                    concluir({
+                        cancelado: false,
+                        conteudoBase64: idx >= 0 ? res.slice(idx + 1) : res,
+                        nomeArquivo: arquivoSelecionado.name || 'documento.pdf',
+                        tamanho: Number(arquivoSelecionado.size || 0),
+                        descricao: inpDesc.value.trim(),
+                        sigilo: selSig.value,
+                    });
+                };
+                reader.onerror = () => {
+                    errBox.textContent = 'Erro ao ler o arquivo PDF selecionado.';
+                    errBox.style.display = 'block';
+                    btnOk.disabled = false;
+                    btnOk.textContent = '📎 Anexar PDF via API';
+                };
+                reader.readAsDataURL(arquivoSelecionado);
+            };
+            ftr.append(btnCancel, btnOk);
+
+            body.append(dropZone, lblDesc, lblSig, errBox);
+            box.append(hdr, body, ftr);
+            overlay.append(box);
+            document.body.appendChild(overlay);
+        });
+    }
+
+    window.PjeActionsUI = { montarDock, mostrarToast, criarCardProgresso, abrirModalEscolherDestinatarios, abrirModalEscolherModoModelo, abrirModalAnexarPdf };
 })();
 ;
 

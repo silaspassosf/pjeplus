@@ -529,21 +529,38 @@
         return tarefa;
     }
 
-    // ── 1. ANEXAR (API) ───────────────────────────────────────────
+    // ── 1. ANEXAR (API: Modelo HTML ou PDF direto do PC) ──────────
+    function _lerArquivoComoBase64(file) {
+        return new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => {
+                const res = String(reader.result || '');
+                const idx = res.indexOf(',');
+                resolve(idx >= 0 ? res.slice(idx + 1) : res);
+            };
+            reader.onerror = () => reject(new Error('Falha ao ler arquivo PDF local'));
+            reader.readAsDataURL(file);
+        });
+    }
+
     async function executarAnexar(cfg, idProc) {
-        if (_norm(cfg.modelo) === 'pdf') {
-            window.open(`/pjekz/processo/${idProc}/detalhe`, '_blank');
-            return { ok: true, aviso: 'Modelo PDF: abra Anexar para selecionar o arquivo PDF local.' };
-        }
+        const ehPdf = _norm(cfg.modo) === 'pdf'
+            || _norm(cfg.tipoArquivo) === 'pdf'
+            || _norm(cfg.modelo) === 'pdf';
+
         const params = (await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/documentos/minuta/A/parametros`)).data;
         const estruturas = params.estruturasDocumento || [];
         const estrutura = estruturas.find(e => e.padraoFuncionalidade) || estruturas[0];
         const tiposRec = params.tiposDocumentoProcessoRecurso || [];
+        const tiposCompativeis = ehPdf
+            ? tiposRec.filter(x => x && x.documentoPrincipalPdf !== false)
+            : tiposRec;
+        const poolTipos = tiposCompativeis.length ? tiposCompativeis : tiposRec;
         const tipoAlvo = _norm(cfg.tipo || 'Certidão');
         const tipoEntry =
-            tiposRec.find(x => _norm(x.tipo && x.tipo.nomeTipoProcessoDocumento) === tipoAlvo) ||
-            tiposRec.find(x => _norm(x.tipo && x.tipo.nomeTipoProcessoDocumento).includes(tipoAlvo)) ||
-            tiposRec[0];
+            poolTipos.find(x => _norm(x.tipo && x.tipo.nomeTipoProcessoDocumento) === tipoAlvo) ||
+            poolTipos.find(x => _norm(x.tipo && x.tipo.nomeTipoProcessoDocumento).includes(tipoAlvo)) ||
+            poolTipos[0];
         const tipoObj = tipoEntry.tipo;
 
         let existing = null;
@@ -551,6 +568,102 @@
             const rEx = await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/documentos/minuta/A/metadados`);
             if (rEx.data && rEx.data.id) existing = rEx.data;
         } catch (_) {}
+
+        if (ehPdf) {
+            let conteudoBase64 = cfg.conteudoBase64 || '';
+            let nomeArquivo = cfg.nomeArquivo || '';
+            let tamanho = Number(cfg.tamanho || 0);
+            let descricaoEfetiva = (cfg.descricao || '').trim();
+            let sigiloEfetivo = cfg.sigilo;
+
+            if (!conteudoBase64 && cfg.arquivoPdf) {
+                conteudoBase64 = await _lerArquivoComoBase64(cfg.arquivoPdf);
+                nomeArquivo = nomeArquivo || cfg.arquivoPdf.name || 'documento.pdf';
+                tamanho = tamanho || Number(cfg.arquivoPdf.size || 0);
+            }
+
+            if (!conteudoBase64) {
+                const uiModal = window.PjeActionsUI && window.PjeActionsUI.abrirModalAnexarPdf;
+                if (typeof uiModal !== 'function') {
+                    throw new Error('Modal de upload PDF indisponível (PjeActionsUI.abrirModalAnexarPdf)');
+                }
+                const escolha = await uiModal({
+                    tituloAcao: cfg.nm_botao || 'Anexar PDF',
+                    tipo: tipoObj.nomeTipoProcessoDocumento,
+                    descricao: descricaoEfetiva,
+                    sigilo: sigiloEfetivo,
+                });
+                if (!escolha || escolha.cancelado) {
+                    return { ok: false, cancelado: true, aviso: 'Anexar PDF cancelado pelo usuário.' };
+                }
+                conteudoBase64 = escolha.conteudoBase64;
+                nomeArquivo = escolha.nomeArquivo;
+                tamanho = escolha.tamanho;
+                if (escolha.descricao !== undefined && escolha.descricao !== null) {
+                    descricaoEfetiva = String(escolha.descricao).trim();
+                }
+                if (escolha.sigilo !== undefined) {
+                    sigiloEfetivo = escolha.sigilo;
+                }
+            }
+
+            if (conteudoBase64.startsWith('data:')) {
+                const idxComma = conteudoBase64.indexOf(',');
+                if (idxComma >= 0) conteudoBase64 = conteudoBase64.slice(idxComma + 1);
+            }
+            nomeArquivo = nomeArquivo || 'documento.pdf';
+            if (!tamanho && conteudoBase64) {
+                tamanho = Math.floor((conteudoBase64.length * 3) / 4);
+            }
+            const tituloPadrao = nomeArquivo.replace(/\.pdf$/i, '').trim() || tipoObj.nomeTipoProcessoDocumento || 'Certidão';
+            const tituloFinal = (!descricaoEfetiva || descricaoEfetiva === '-') ? tituloPadrao : descricaoEfetiva;
+            const sigiloOn = _sim(sigiloEfetivo);
+
+            const metaPayload = {
+                responder: true,
+                estruturaDocumento: estrutura,
+                numComentariosNaoLidos: 0,
+                tipoArquivo: 'PDF',
+                tipo: tipoObj.nomeTipoProcessoDocumento,
+                anexos: [],
+                titulo: tituloFinal,
+                sigiloso: sigiloOn,
+                conteudoBase64,
+                nomeArquivo,
+                persistirPDF: true,
+                idTipo: Number(tipoObj.id),
+                tamanho: Number(tamanho),
+                mimeType: 'application/pdf',
+            };
+            if (existing && _norm(existing.tipoArquivo) === 'pdf') {
+                for (const k of ['id', 'version', 'idProcesso']) {
+                    if (existing[k] !== undefined && existing[k] !== null) metaPayload[k] = existing[k];
+                }
+            }
+
+            const metaRes = (await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/documentos/minuta/A/metadados`, {
+                method: 'POST',
+                body: metaPayload,
+            })).data;
+
+            if (sigiloOn && _norm(sigiloEfetivo).includes('polo ativo')) {
+                await aplicarSigilo(idProc, [metaRes.id]);
+                await atribuirVisibilidadePolo(idProc, [metaRes.id], 'ATIVO');
+            } else if (sigiloOn && _norm(sigiloEfetivo).includes('polo passivo')) {
+                await aplicarSigilo(idProc, [metaRes.id]);
+                await atribuirVisibilidadePolo(idProc, [metaRes.id], 'PASSIVO');
+            }
+
+            return {
+                ok: true,
+                idDoc: metaRes.id,
+                tipoArquivo: 'PDF',
+                nomeArquivo,
+                titulo: tituloFinal,
+                sigiloso: sigiloOn,
+                assinarPendente: _sim(cfg.assinar),
+            };
+        }
 
         const modelo = await buscarModelo(cfg.modelo);
         if (!modelo) throw new Error(`Modelo "${cfg.modelo}" não encontrado`);
@@ -605,9 +718,12 @@
         if (sigiloOn && _norm(cfg.sigilo).includes('polo ativo')) {
             await aplicarSigilo(idProc, [metaRes.id]);
             await atribuirVisibilidadePolo(idProc, [metaRes.id], 'ATIVO');
+        } else if (sigiloOn && _norm(cfg.sigilo).includes('polo passivo')) {
+            await aplicarSigilo(idProc, [metaRes.id]);
+            await atribuirVisibilidadePolo(idProc, [metaRes.id], 'PASSIVO');
         }
 
-        return { ok: true, idDoc: metaRes.id, modelo: modelo.titulo, assinarPendente: _sim(cfg.assinar) };
+        return { ok: true, idDoc: metaRes.id, tipoArquivo: 'HTML', modelo: modelo.titulo, assinarPendente: _sim(cfg.assinar) };
     }
 
     function _cortarAposVistos(html) {

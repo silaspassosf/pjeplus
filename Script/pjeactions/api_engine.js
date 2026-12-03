@@ -662,6 +662,7 @@
                 titulo: tituloFinal,
                 sigiloso: sigiloOn,
                 assinarPendente: _sim(cfg.assinar),
+                urlConferencia: cfg.abrirAba === false ? null : `${location.origin}/pjekz/processo/${idProc}/documento/anexar`,
             };
         }
 
@@ -723,7 +724,14 @@
             await atribuirVisibilidadePolo(idProc, [metaRes.id], 'PASSIVO');
         }
 
-        return { ok: true, idDoc: metaRes.id, tipoArquivo: 'HTML', modelo: modelo.titulo, assinarPendente: _sim(cfg.assinar) };
+        return {
+            ok: true,
+            idDoc: metaRes.id,
+            tipoArquivo: 'HTML',
+            modelo: modelo.titulo,
+            assinarPendente: _sim(cfg.assinar),
+            urlConferencia: cfg.abrirAba === false ? null : `${location.origin}/pjekz/processo/${idProc}/documento/anexar`,
+        };
     }
 
     function _cortarAposVistos(html) {

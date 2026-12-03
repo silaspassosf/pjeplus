@@ -931,25 +931,139 @@
             console.warn('[PjeActions][Despacho] Falha ao gravar intimações:', e.message);
         }
 
-        // Movimentos (ex.: "272", "(196),(595)", "(219),(7637),POLO ATIVO")
+        // Movimentos (ex.: "272", "(196),(595)", "(219),(7637),POLO ATIVO", "219 / incidente de desco / polo ativo", "frustrada")
         let movsLancados = [];
+        let movBodyEnviado = null;
         if (cmd.movimento && _norm(cmd.movimento) !== 'nenhum') {
-            const cods = (cmd.movimento.match(/\d+/g) || []).map(Number).filter(Boolean);
-            if (cods.length) {
-                const defs = (await pjeFetch('/pje-comum-api/api/definicaomovimentos', {
-                    method: 'POST',
-                    params: { agrupamento: 'false' },
-                    body: cods,
-                })).data || [];
-                const movs = cods.map(c => {
-                    const found = defs.find(d => String(d.codigo) === String(c) || Number(d.id) === c);
-                    return { id: found ? Number(found.id) : c };
-                });
+            const _MOV_TEXTO = { frustrada: 276, 'execucao frustrada': 276, 'sobrestamento frustrada': 276 };
+            const rawMov = String(cmd.movimento).trim();
+            const ehMultiEstagio = rawMov.includes('/') || (/\(\d+\)\s*,\s*\(\d+\)\s*,\s*[a-zA-Z]/.test(rawMov)) || (/\(\d+\)\s*,\s*[a-zA-Z]/.test(rawMov));
+            const tokens = rawMov.split(/[/,]/).map(s => s.trim()).filter(Boolean);
+
+            const resolverComplementos = async (idMov, termos) => {
+                if (!termos || !termos.length) return [];
+                let defsComp = [];
+                try {
+                    const rc = await pjeFetch(`/pje-comum-api/api/lancadormovimentos/${idProc}/${idMov}/complementos`, {
+                        params: { filtrarLancamentoManual: 'true' },
+                    });
+                    if (Array.isArray(rc && rc.data)) defsComp = rc.data;
+                } catch (_) {}
+                const out = [];
+                const usados = new Set();
+                const excluidos = new Set();
+                for (const termo of termos) {
+                    const limpo = String(termo || '').replace(/[()]+/g, '').trim();
+                    if (!limpo) continue;
+                    const tNorm = _norm(limpo);
+                    const tDig = limpo.replace(/\D+/g, '');
+                    let match = null;
+                    for (const cdef of defsComp) {
+                        if (!cdef || usados.has(cdef.id)) continue;
+                        const cdesc = _norm(cdef.descricao || cdef.nomeParametrizado || '');
+                        if (cdesc && excluidos.has(cdesc)) continue;
+                        const ops = Array.isArray(cdef.opcoes) ? cdef.opcoes : [];
+                        for (const op of ops) {
+                            if (!op) continue;
+                            const opCod = String(op.codigo || '').trim();
+                            const opId = String(op.id || '').trim();
+                            const opVal = _norm(op.valor || '');
+                            if ((tDig && (opCod === tDig || opId === tDig)) || (tNorm && opVal.includes(tNorm))) {
+                                match = { cdef, op };
+                                break;
+                            }
+                        }
+                        if (match) break;
+                    }
+                    if (match) {
+                        usados.add(match.cdef.id);
+                        const pe = _norm(match.cdef.parExcludente || '');
+                        if (pe) excluidos.add(pe);
+                        out.push({ id: match.cdef.id, idOpcao: match.op.id, tipoComplemento: match.cdef.tipoComplemento });
+                    } else {
+                        const livre = defsComp.find(c => c && !usados.has(c.id) && String(c.tipoComplemento || '').toUpperCase() === 'LIVRE');
+                        if (livre) {
+                            usados.add(livre.id);
+                            out.push({ id: livre.id, valor: limpo, tipoComplemento: livre.tipoComplemento });
+                        }
+                    }
+                }
+                return out;
+            };
+
+            let movs = [];
+            if (ehMultiEstagio && tokens.length >= 2) {
+                const m0 = tokens[0].match(/\d+/);
+                const cod0 = m0 ? Number(m0[0]) : _MOV_TEXTO[_norm(tokens[0])] || null;
+                if (cod0) {
+                    const defs = (await pjeFetch('/pje-comum-api/api/definicaomovimentos', {
+                        method: 'POST',
+                        params: { agrupamento: 'false' },
+                        body: [cod0],
+                    })).data || [];
+                    const found = defs.find(d => String(d.codigo) === String(cod0) || Number(d.id) === cod0);
+                    const idMov = found ? Number(found.id) : cod0;
+                    const comps = await resolverComplementos(idMov, tokens.slice(1));
+                    const itemMov = { id: idMov };
+                    if (comps.length) itemMov.complementos = comps;
+                    movs.push(itemMov);
+                }
+            } else {
+                let cods = (rawMov.match(/\d+/g) || []).map(Number).filter(Boolean);
+                if (!cods.length) {
+                    const mNorm = _norm(rawMov);
+                    for (const [kTxt, vCod] of Object.entries(_MOV_TEXTO)) {
+                        if (mNorm.includes(kTxt)) { cods.push(vCod); break; }
+                    }
+                }
+                if (cods.length) {
+                    const defs = (await pjeFetch('/pje-comum-api/api/definicaomovimentos', {
+                        method: 'POST',
+                        params: { agrupamento: 'false' },
+                        body: cods,
+                    })).data || [];
+                    movs = cods.map(c => {
+                        const found = defs.find(d => String(d.codigo) === String(c) || Number(d.id) === c);
+                        return { id: found ? Number(found.id) : c };
+                    });
+                }
+            }
+
+            if (movs.length) {
+                movBodyEnviado = { idProcessoDocumento: Number(metaRes.id), assinar: true, movimentos: movs };
                 const rMov = await pjeFetch(`/pje-comum-api/api/lancadormovimentos/${idProc}`, {
                     method: 'POST',
-                    body: { idProcessoDocumento: Number(metaRes.id), assinar: true, movimentos: movs },
+                    body: movBodyEnviado,
                 });
-                movsLancados = Array.isArray(rMov.data) ? rMov.data.map(m => m.codEvento) : cods;
+                movsLancados = Array.isArray(rMov.data) ? rMov.data.map(m => m.codEvento) : movs.map(m => m.id);
+            }
+        }
+
+        // Sentença (tarefa 505 / conclusão Sentença): após gravar movimento, recarregar metadados (F5),
+        // re-gravar o movimento e re-salvar a minuta para garantir persistência no PJe.
+        const ehSentenca = Number(tarefa && tarefa.idTarefa) === 505
+            || _norm(cfg && cfg.tipo).includes('sentenc')
+            || _norm(tarefa && tarefa.nomeTarefa).includes('sentenc');
+        if (ehSentenca && movBodyEnviado) {
+            try {
+                const rMetaRe = await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/documentos/minuta/M/metadados`);
+                const metaRe = (rMetaRe && rMetaRe.data) || {};
+                const rMov2 = await pjeFetch(`/pje-comum-api/api/lancadormovimentos/${idProc}`, {
+                    method: 'POST',
+                    body: movBodyEnviado,
+                });
+                if (Array.isArray(rMov2 && rMov2.data)) {
+                    movsLancados = rMov2.data.map(m => m.codEvento);
+                }
+                const putRe = { topicos };
+                if (metaRe.version !== undefined) putRe.version = metaRe.version;
+                if (metaRe.md5) putRe.md5 = metaRe.md5;
+                await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/documentos/minuta/${metaRes.id}`, {
+                    method: 'PUT',
+                    body: putRe,
+                });
+            } catch (eSent) {
+                console.warn('[PjeActions][Sentença] Aviso no ciclo reload+movimento+salvar:', eSent && eSent.message || eSent);
             }
         }
 

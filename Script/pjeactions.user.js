@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PJe Actions API
 // @namespace    http://tampermonkey.net/
-// @version      1.3.33
+// @version      1.3.34
 // @description  Ações automatizadas do PJe via API REST + integração sob demanda de PJeTools, HCalc e PJe Probe
 // @author       Silas
 // @updateURL    https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/pjeactions.user.js
@@ -39,7 +39,7 @@
 // @require      https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.16.105/pdf.min.js
 // @require      https://unpkg.com/pdf-lib@1.17.1/dist/pdf-lib.min.js
 // @require      https://unpkg.com/tesseract.js@5.1.1/dist/tesseract.min.js
-// @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/ea50338a1247/Script/pjeactions/modulos_bundle.js?v=1.3.33
+// @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/728e568805cc/Script/pjeactions/modulos_bundle.js?v=1.3.34
 // @run-at       document-idle
 // ==/UserScript==
 
@@ -81,18 +81,37 @@
     const isReceita = url.includes('cav.receita.fazenda.gov.br');
     const isPjeDomain = url.includes('pje.trt2.jus.br') || url.includes('pje1g.trt2.jus.br');
     const isBcb = url.includes('bcb.gov.br/saj');
-    const isAlvaraEletronico = url.includes('alvaraeletronico.trt2.jus.br');
+    const isAlvaraEletronico = url.includes('alvaraeletronico.trt2.jus.br') || url.includes('siscondj.trt');
+    const isSif = url.includes('.jus.br/sif') || window.location.pathname.toLowerCase().startsWith('/sif');
 
-    // ── Alvará Eletrônico ──
+    // ── Alvará Eletrônico (SISCONDJ) ──
     if (isAlvaraEletronico) {
         const tentarAlv = function (restantes) {
             if (window.PjeAlvaraSaldo && typeof window.PjeAlvaraSaldo.injetarBotao === 'function') {
                 window.PjeAlvaraSaldo.injetarBotao('loader');
-            } else if (restantes > 0) {
+            }
+            if (window.Alv?.dockSiscondj?.iniciarPainelSiscondj) {
+                window.Alv.dockSiscondj.iniciarPainelSiscondj();
+            }
+            if (restantes > 0) {
                 setTimeout(() => tentarAlv(restantes - 1), 1000);
             }
         };
         tentarAlv(5);
+        return;
+    }
+
+    // ── Alvará Eletrônico (SIF / CEF) ──
+    if (isSif) {
+        const tentarSif = function (restantes) {
+            if (window.Alv?.dockSiscondj?.iniciarPainelSiscondj) {
+                window.Alv.dockSiscondj.iniciarPainelSiscondj();
+            }
+            if (restantes > 0 && !document.getElementById('pje-alvara-siscondj-dock')) {
+                setTimeout(() => tentarSif(restantes - 1), 800);
+            }
+        };
+        tentarSif(10);
         return;
     }
 

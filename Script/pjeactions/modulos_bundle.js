@@ -1,6 +1,6 @@
 // ARQUIVO GERADO AUTOMATICAMENTE por tools/build_pjeactions_bundle.py
 // Nao edite este arquivo diretamente; edite os modulos fonte e rode o build.
-// Total de modulos: 68
+// Total de modulos: 69
 
 // ═══ [Script/pjeactions/config_default.js] ═══
 'use strict';
@@ -5103,6 +5103,11 @@
                     secao: 'pjetools', id: 'mod_sisb_series', label: '💸 Sisb: Séries', bg: '#1565c0',
                     titulo: 'Consultar séries da Teimosinha via API e copiar relatório',
                     fn: () => { prepBase(); (window.SisbSeries && typeof window.SisbSeries.consultar === 'function') ? window.SisbSeries.consultar() : toast('Módulo Séries não carregado', '#dc3545'); },
+                },
+                {
+                    secao: 'pjetools', id: 'mod_sisb_dados', label: '📋 Sisb: DADOS', bg: '#0284c7',
+                    titulo: 'Requisição de Informações SISBAJUD (Endereços, Saldo, Agências/Contas) via API até protocolo',
+                    fn: () => { prepBase(); (window.SisbRequisicaoDados && typeof window.SisbRequisicaoDados.abrirModal === 'function') ? window.SisbRequisicaoDados.abrirModal() : toast('Módulo SISBAJUD DADOS não carregado', '#dc3545'); },
                 },
                 {
                     secao: 'pjetools', id: 'mod_debito', label: '💰 Débito', bg: '#17a2b8',
@@ -26618,6 +26623,594 @@ window.SisbRelatorios = {
 
     window.SisbSeries = {
         consultar: consultarSeries,
+    };
+})();
+;
+
+// ═══ [Script/modules/sisbajud/requisicao_dados.js] ═══
+// Script/modules/sisbajud/requisicao_dados.js — Requisição de Informações SISBAJUD (tipoOrdem=2) 100% API
+(function () {
+    'use strict';
+
+    var TAG = '[sisb-dados]';
+    var BASE_V1 = 'https://sisbajud.pdpj.jus.br/v1';
+    var BASE_V2 = 'https://sisbajud.pdpj.jus.br/v2';
+    var CHAVE_TOKEN = 'pjetools_sisbajud_token';
+    var CHAVE_JUIZ = 'pjetools_sisbajud_juiz_cpf';
+    var CHAVE_PROT = 'pjetools_sisbajud_chave_prot';
+    var P_STYLE = 'class="corpo" style="font-size:12pt;line-height:1.5;margin-left:0 !important;text-align:justify !important;text-indent:4.5cm;"';
+
+    function log() {
+        try { console.log.apply(console, [TAG].concat([].slice.call(arguments))); } catch (_) {}
+    }
+
+    function digitos(v) { return String(v || '').replace(/\D/g, ''); }
+
+    function fmtDoc(doc) {
+        var d = digitos(doc);
+        if (d.length === 11) return d.replace(/(\d{3})(\d{3})(\d{3})(\d{2})/, '$1.$2.$3-$4');
+        if (d.length === 14) return d.replace(/(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})/, '$1.$2.$3/$4-$5');
+        return String(doc || '').trim();
+    }
+
+    function esc(s) {
+        return String(s == null ? '' : s)
+            .replace(/&/g, '&amp;').replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    }
+
+    function _gmGet(k, def) {
+        try { return typeof GM_getValue === 'function' ? GM_getValue(k, def) : def; } catch (_) { return def; }
+    }
+
+    function _gmSet(k, v) {
+        try { if (typeof GM_setValue === 'function') GM_setValue(k, v); } catch (_) {}
+    }
+
+    function _toast(msg, cor, ms) {
+        if (window.PjeActionsUI && typeof window.PjeActionsUI.mostrarToast === 'function') {
+            window.PjeActionsUI.mostrarToast(msg, cor || '#0f172a', ms || 4200);
+        } else {
+            log(msg);
+        }
+    }
+
+    function _decodeJwtPayload(token) {
+        try {
+            var partes = String(token || '').split('.');
+            if (partes.length < 2) return null;
+            var b64 = partes[1].replace(/-/g, '+').replace(/_/g, '/');
+            while (b64.length % 4) b64 += '=';
+            return JSON.parse(atob(b64));
+        } catch (_) {
+            return null;
+        }
+    }
+
+    function _lerTokenSisb() {
+        var tok = _gmGet(CHAVE_TOKEN, '');
+        if (tok) return String(tok).replace(/^Bearer\s+/i, '').trim();
+        try {
+            for (var i = 0; i < sessionStorage.length; i++) {
+                var k = sessionStorage.key(i);
+                var v = sessionStorage.getItem(k);
+                if (v && v.length > 80 && v.split('.').length === 3 && v.startsWith('eyJ')) return v;
+            }
+        } catch (_) {}
+        return '';
+    }
+
+    function _reqSisb(method, url, token, body, extraHeaders) {
+        return new Promise(function (resolve, reject) {
+            var ehHost = /sisbajud\.(pdpj|cnj)\.jus\.br/i.test(location.hostname || '');
+            var headers = Object.assign({
+                Accept: 'application/json',
+            }, extraHeaders || {});
+            if (body !== undefined && body !== null) {
+                headers['Content-Type'] = 'application/json';
+            }
+            if (token) headers.Authorization = 'Bearer ' + token;
+
+            if (ehHost) {
+                var path = url.replace(/^https?:\/\/[^/]+/, '');
+                fetch(location.origin + path, {
+                    method: method,
+                    headers: headers,
+                    credentials: 'include',
+                    body: body !== undefined && body !== null ? JSON.stringify(body) : undefined,
+                }).then(function (r) {
+                    return r.text().then(function (t) {
+                        var data = null;
+                        try { data = t ? JSON.parse(t) : null; } catch (_) { data = t; }
+                        resolve({ ok: r.ok, status: r.status, data: data, text: t });
+                    });
+                }).catch(reject);
+                return;
+            }
+
+            if (typeof GM_xmlhttpRequest !== 'function') {
+                reject(new Error('GM_xmlhttpRequest indisponível para acessar API SISBAJUD.'));
+                return;
+            }
+            headers.Origin = 'https://sisbajud.pdpj.jus.br';
+            headers.Referer = 'https://sisbajud.pdpj.jus.br/';
+            GM_xmlhttpRequest({
+                method: method,
+                url: url,
+                headers: headers,
+                data: body !== undefined && body !== null ? JSON.stringify(body) : undefined,
+                anonymous: !!token,
+                timeout: 25000,
+                onload: function (r) {
+                    var t = r.responseText || '';
+                    var data = null;
+                    try { data = t ? JSON.parse(t) : null; } catch (_) { data = t; }
+                    resolve({ ok: r.status >= 200 && r.status < 300, status: r.status, data: data, text: t });
+                },
+                onerror: function () { reject(new Error('Falha de rede na API SISBAJUD (' + method + ' ' + url + ')')); },
+                ontimeout: function () { reject(new Error('Timeout na API SISBAJUD (' + method + ' ' + url + ')')); },
+            });
+        });
+    }
+
+    async function _carregarDadosProcessoPje() {
+        var api = window.PjeActionsApi;
+        if (!api || typeof api.getIdProcesso !== 'function') {
+            throw new Error('PjeActionsApi indisponível nesta página.');
+        }
+        var idProc = api.getIdProcesso();
+        if (!idProc) throw new Error('Abra um processo no PJe para usar SISBAJUD DADOS.');
+
+        var [rProc, rPartes] = await Promise.all([
+            api.pjeFetch('/pje-comum-api/api/processos/id/' + idProc),
+            api.pjeFetch('/pje-comum-api/api/processos/id/' + idProc + '/partes'),
+        ]);
+        var proc = (rProc && rProc.data) || {};
+        var partes = (rPartes && rPartes.data) || {};
+        var ativos = Array.isArray(partes.ATIVO) ? partes.ATIVO : (Array.isArray(partes.ativo) ? partes.ativo : []);
+        var passivos = Array.isArray(partes.PASSIVO) ? partes.PASSIVO : (Array.isArray(partes.passivo) ? partes.passivo : []);
+
+        var autor0 = ativos[0] || {};
+        var docAutor = digitos(autor0.documento || autor0.cpf || autor0.cnpj || '');
+        var passivosNorm = passivos.map(function (p) {
+            var doc = digitos(p.documento || p.cpf || p.cnpj || '');
+            return {
+                nome: String(p.nome || '').trim(),
+                cpfcnpj: doc,
+                docFormatado: fmtDoc(doc),
+            };
+        }).filter(function (p) { return p.nome && p.cpfcnpj; });
+
+        return {
+            idProc: String(idProc),
+            numero: String(proc.numero || proc.numeroProcesso || '').trim(),
+            autor: { nome: String(autor0.nome || '').trim(), cpfcnpj: docAutor },
+            passivos: passivosNorm,
+        };
+    }
+
+    async function _obterJuizesEOrgao(token) {
+        var [rJuiz, rVara] = await Promise.all([
+            _reqSisb('GET', BASE_V1 + '/juiz', token).catch(function () { return { ok: false, data: [] }; }),
+            _reqSisb('GET', BASE_V1 + '/vara-juizo', token).catch(function () { return { ok: false, data: [] }; }),
+        ]);
+        var juizes = Array.isArray(rJuiz.data) ? rJuiz.data : (rJuiz.data && Array.isArray(rJuiz.data.content) ? rJuiz.data.content : []);
+        var varas = Array.isArray(rVara.data) ? rVara.data : (rVara.data && Array.isArray(rVara.data.content) ? rVara.data.content : []);
+        var codigoOrgao = '';
+        if (varas.length) {
+            var v703 = varas.find(function (v) { return JSON.stringify(v).includes('703') || /zona sul/i.test(JSON.stringify(v)); }) || varas[0];
+            codigoOrgao = String(v703.codigoOrgaoCnj || v703.codigo || v703.id || '').trim();
+        }
+        return { juizes: juizes, codigoOrgao: codigoOrgao };
+    }
+
+    async function _copiarHtmlTexto(html, textoPlano) {
+        try {
+            if (navigator.clipboard && window.ClipboardItem) {
+                var item = new ClipboardItem({
+                    'text/html': new Blob([html], { type: 'text/html' }),
+                    'text/plain': new Blob([textoPlano], { type: 'text/plain' }),
+                });
+                await navigator.clipboard.write([item]);
+                return true;
+            }
+        } catch (_) {}
+        try {
+            if (typeof GM_setClipboard === 'function') {
+                GM_setClipboard(html, 'html');
+                return true;
+            }
+        } catch (_) {}
+        try {
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+                await navigator.clipboard.writeText(textoPlano);
+                return true;
+            }
+        } catch (_) {}
+        return false;
+    }
+
+    function _montarRelatorioHtml({ numero, protocolo, itensReq, pesquisadas, semRelacionamento }) {
+        var titulo = protocolo
+            ? 'Dados da Requisição de Informações protocolada (SISBAJUD):'
+            : 'Dados da Requisição de Informações salva (SISBAJUD — sem protocolo):';
+        var linhas = [
+            `<p ${P_STYLE}><strong>${esc(titulo)}</strong></p>`,
+            `<p ${P_STYLE}>Número do processo: <strong>${esc(numero)}</strong></p>`,
+            `<p ${P_STYLE}>Protocolo: <strong>${esc(protocolo || '')}</strong></p>`,
+            `<p ${P_STYLE}>Informações requisitadas: <strong>${esc(itensReq.join(', '))}</strong></p>`,
+            `<p ${P_STYLE}><strong>Partes pesquisadas:</strong></p>`,
+        ];
+        pesquisadas.forEach(function (pp) {
+            var df = fmtDoc(pp.cpfCnpjPessoaPesquisada);
+            linhas.push(`<p ${P_STYLE}><strong>${esc(pp.nomePessoaPesquisada)}${df ? ' - ' + esc(df) : ''}</strong></p>`);
+        });
+        linhas.push(`<p ${P_STYLE}>Notas:</p>`);
+        linhas.push(`<p ${P_STYLE}>-Por padrão é consultado CNPJ raiz.</p>`);
+        if (semRelacionamento && semRelacionamento.length) {
+            linhas.push(`<p ${P_STYLE}>-Excluída(s) da ordem por não ter relacionamento bancário: ${esc(semRelacionamento.join(', '))}</p>`);
+        }
+        var html = linhas.join('');
+        var tmp = document.createElement('div');
+        tmp.innerHTML = html;
+        var textoPlano = Array.from(tmp.querySelectorAll('p')).map(function (p) { return p.textContent.trim(); }).join('\n');
+        return { html: html, textoPlano: textoPlano };
+    }
+
+    async function executar({
+        dadosProc,
+        partesSelecionadas,
+        solicitaEndereco = true,
+        solicitaSaldo = false,
+        solicitaSaldoConsolidado = true,
+        solicitaRelacao = false,
+        solicitaContaEncerrada = false,
+        juizCpf,
+        juizNome,
+        codigoOrgao,
+        chaveProtocolo = '',
+        onStatus,
+    }) {
+        var st = function (m) { if (typeof onStatus === 'function') onStatus(m); log(m); };
+        var token = _lerTokenSisb();
+        if (!token) throw new Error('Token SISBAJUD ausente. Abra o SISBAJUD logado em outra aba e tente novamente.');
+
+        var jwt = _decodeJwtPayload(token) || {};
+        if (jwt.exp && jwt.exp * 1000 < Date.now()) {
+            throw new Error('Token SISBAJUD expirado. Atualize/reabra a aba do SISBAJUD para renovar o login.');
+        }
+        var cpfOperador = digitos(jwt.preferred_username || jwt.cpf || jwt.sub || '');
+        var nomeOperador = String(jwt.name || jwt.nome || 'Operador').trim();
+        if (!cpfOperador) throw new Error('CPF do operador não identificado no token SISBAJUD.');
+
+        if (!partesSelecionadas || !partesSelecionadas.length) {
+            throw new Error('Selecione ao menos uma parte do polo passivo.');
+        }
+        if (!solicitaEndereco && !solicitaSaldo && !solicitaRelacao) {
+            throw new Error('Selecione ao menos um tipo de informação (Endereços, Saldo ou Agências/Contas).');
+        }
+
+        st('Consultando relacionamentos bancários (' + partesSelecionadas.length + ' parte(s))...');
+        var pessoasPesquisadas = [];
+        var semRelacionamento = [];
+        for (var i = 0; i < partesSelecionadas.length; i++) {
+            var p = partesSelecionadas[i];
+            var doc = digitos(p.cpfcnpj);
+            var chaveRel = doc.length === 14 ? doc.slice(0, 8) : doc;
+            var rRel = await _reqSisb('GET', BASE_V1 + '/relacionamento/ativo/' + chaveRel + '?cpfUsuarioSolicitante=' + cpfOperador, token);
+            var dadosRel = rRel.ok && rRel.data && typeof rRel.data === 'object' ? rRel.data : null;
+            var contasRaw = (dadosRel && Array.isArray(dadosRel.contas)) ? dadosRel.contas : [];
+            if (!contasRaw.length) {
+                semRelacionamento.push(p.nome);
+                continue;
+            }
+            var contas = contasRaw.map(function (c) {
+                return {
+                    agencia: c.agencia,
+                    numeroConta: c.numeroConta,
+                    cnpjInstituicaoFinanceira: c.cnpjInstituicaoFinanceira,
+                    nomeInstituicaoFinanceira: c.nomeInstituicaoFinanceira,
+                    relacionamentoCCS: c.relacionamentoCCS,
+                    ativo: c.ativo !== false,
+                };
+            });
+            pessoasPesquisadas.push({
+                cpfCnpjPessoaPesquisada: doc,
+                nomePessoaPesquisada: p.nome,
+                tipoPessoaPesquisada: doc.length === 11 ? 1 : 2,
+                contas: contas,
+            });
+        }
+
+        if (!pessoasPesquisadas.length) {
+            throw new Error('Nenhuma parte selecionada possui relacionamento bancário ativo.');
+        }
+
+        st('Salvando minuta de Requisição de Informações via API...');
+        var payload = {
+            ordemSigilosa: false,
+            cpfUsuarioOperador: cpfOperador,
+            nomeUsuarioOperador: nomeOperador,
+            tipoOrdem: 2,
+            nomeTribunal: 'Tribunal Regional do Trabalho da 2ª Região',
+            codProcesso: dadosProc.numero,
+            tipoAcao: 1,
+            cpfCnpjAutor: dadosProc.autor.cpfcnpj,
+            nomeAutor: dadosProc.autor.nome,
+            codJuiz: digitos(juizCpf),
+            nomeJuiz: String(juizNome || '').trim(),
+            codAssessor: cpfOperador,
+            nomeAssessor: nomeOperador,
+            codigoOrgaoCnj: String(codigoOrgao || '').trim(),
+            solicitaEndereco: Boolean(solicitaEndereco),
+            solicitaSaldo: Boolean(solicitaSaldo),
+            solicitaSaldoConsolidado: Boolean(solicitaSaldo && solicitaSaldoConsolidado),
+            valorLimiteSaldo: null,
+            solicitaRelacao: Boolean(solicitaRelacao),
+            solicitaContaEncerrada: Boolean(solicitaContaEncerrada),
+            pessoasPesquisadas: pessoasPesquisadas,
+        };
+
+        var rSave = await _reqSisb('POST', BASE_V1 + '/ordem/minuta', token, payload);
+        if (!rSave.ok || !rSave.data || !rSave.data.codigoMinuta) {
+            throw new Error('Falha ao salvar minuta (HTTP ' + rSave.status + '): ' + String(rSave.text || '').slice(0, 220));
+        }
+        var codigoMinuta = rSave.data.codigoMinuta;
+        var hashEntidade = rSave.data.hashControleEntidade;
+
+        var protocolo = '';
+        if (chaveProtocolo) {
+            st('Protocolando minuta ' + codigoMinuta + ' via API...');
+            var rProt = await _reqSisb(
+                'PATCH',
+                BASE_V2 + '/ordem/protocolo-resposta',
+                token,
+                [{ idMinuta: codigoMinuta, hashControleEntidade: hashEntidade }],
+                { cpf: cpfOperador, chave: chaveProtocolo }
+            );
+            if (!rProt.ok) {
+                throw new Error('Minuta salva (' + codigoMinuta + '), mas falha ao protocolar (HTTP ' + rProt.status + '): ' + String(rProt.text || '').slice(0, 220));
+            }
+            st('Consultando protocolo gerado...');
+            var rDet = await _reqSisb('GET', BASE_V1 + '/ordem/minuta/' + codigoMinuta, token);
+            if (rDet.ok && rDet.data && typeof rDet.data === 'object') {
+                protocolo = String(rDet.data.protocolo || rDet.data.numeroProtocolo || rDet.data.numero_protocolo || '').trim();
+            }
+        }
+
+        var itensReq = [];
+        if (solicitaEndereco) itensReq.push('Endereços');
+        if (solicitaSaldo) itensReq.push('Saldo' + (solicitaSaldoConsolidado ? ' (consolidado)' : ''));
+        if (solicitaRelacao) itensReq.push('Relação de agências e contas' + (solicitaContaEncerrada ? ' (com encerradas)' : ''));
+
+        var rel = _montarRelatorioHtml({
+            numero: dadosProc.numero,
+            protocolo: protocolo,
+            itensReq: itensReq,
+            pesquisadas: pessoasPesquisadas,
+            semRelacionamento: semRelacionamento,
+        });
+        await _copiarHtmlTexto(rel.html, rel.textoPlano);
+
+        return {
+            ok: true,
+            codigoMinuta: codigoMinuta,
+            protocolo: protocolo,
+            html: rel.html,
+            textoPlano: rel.textoPlano,
+            pesquisadas: pessoasPesquisadas,
+            semRelacionamento: semRelacionamento,
+        };
+    }
+
+    async function abrirModal() {
+        var ID_MOD = 'pjeactions-sisb-dados-modal';
+        var prev = document.getElementById(ID_MOD);
+        if (prev) prev.remove();
+
+        var token = _lerTokenSisb();
+        if (!token) {
+            _toast('⚠️ Token SISBAJUD não encontrado. Abra/logue no SISBAJUD em uma aba primeiro.', '#b45309', 5500);
+            return;
+        }
+
+        var dadosProc;
+        try {
+            dadosProc = await _carregarDadosProcessoPje();
+        } catch (e) {
+            _toast('❌ ' + (e && e.message || e), '#dc2626', 5000);
+            return;
+        }
+
+        var metaSisb = await _obterJuizesEOrgao(token);
+        var juizes = metaSisb.juizes || [];
+        var juizSalvo = String(_gmGet(CHAVE_JUIZ, '') || '');
+        var chaveSalva = String(_gmGet(CHAVE_PROT, '') || '');
+
+        var overlay = document.createElement('div');
+        overlay.id = ID_MOD;
+        overlay.style.cssText = 'position:fixed;inset:0;z-index:2147483645;background:rgba(15,23,42,.64);backdrop-filter:blur(2px);display:flex;align-items:center;justify-content:center;padding:16px;font-family:system-ui,-apple-system,sans-serif;';
+        overlay.addEventListener('click', function (e) { if (e.target === overlay) overlay.remove(); });
+
+        var box = document.createElement('div');
+        box.style.cssText = 'width:540px;max-width:96vw;max-height:90vh;background:#fff;border-radius:12px;box-shadow:0 24px 60px rgba(0,0,0,.4);display:flex;flex-direction:column;overflow:hidden;border:1px solid #cbd5e1;color:#0f172a;';
+
+        var hdr = document.createElement('div');
+        hdr.style.cssText = 'background:#0f172a;color:#fff;padding:12px 16px;display:flex;align-items:center;justify-content:space-between;';
+        hdr.innerHTML = '<div style="font-weight:700;font-size:13.5px;">📋 SISBAJUD — DADOS (Requisição de Informações)</div>';
+        var btnX = document.createElement('button');
+        btnX.type = 'button';
+        btnX.textContent = '✕';
+        btnX.style.cssText = 'background:transparent;border:none;color:#94a3b8;font-size:16px;cursor:pointer;';
+        btnX.onclick = function () { overlay.remove(); };
+        hdr.appendChild(btnX);
+
+        var body = document.createElement('div');
+        body.style.cssText = 'padding:14px 16px;overflow-y:auto;display:flex;flex-direction:column;gap:12px;font-size:12.5px;';
+
+        var infoProc = document.createElement('div');
+        infoProc.style.cssText = 'background:#f1f5f9;border:1px solid #e2e8f0;border-radius:8px;padding:8px 10px;font-size:12px;';
+        infoProc.innerHTML = '<strong>Processo:</strong> ' + esc(dadosProc.numero) + ' &nbsp;|&nbsp; <strong>Autor:</strong> ' + esc(dadosProc.autor.nome || '—');
+        body.appendChild(infoProc);
+
+        // 1) Quais dados requisitar
+        var secDados = document.createElement('div');
+        secDados.style.cssText = 'border:1px solid #e2e8f0;border-radius:8px;padding:10px;display:flex;flex-direction:column;gap:6px;';
+        secDados.innerHTML = '<div style="font-weight:700;color:#1e293b;margin-bottom:2px;">1. Informações a requisitar</div>';
+        function mkChk(id, label, checked) {
+            var l = document.createElement('label');
+            l.style.cssText = 'display:flex;align-items:center;gap:7px;cursor:pointer;font-size:12.5px;';
+            var cb = document.createElement('input');
+            cb.type = 'checkbox';
+            cb.id = id;
+            cb.checked = !!checked;
+            l.append(cb, document.createTextNode(label));
+            return { wrap: l, cb: cb };
+        }
+        var chkEnd = mkChk('sisb-req-end', 'Endereços', true);
+        var chkSaldo = mkChk('sisb-req-saldo', 'Saldo (consolidado)', false);
+        var chkRel = mkChk('sisb-req-rel', 'Relação de agências e contas', false);
+        var chkEnc = mkChk('sisb-req-enc', 'Incluir contas encerradas', false);
+        secDados.append(chkEnd.wrap, chkSaldo.wrap, chkRel.wrap, chkEnc.wrap);
+        body.appendChild(secDados);
+
+        // 2) Quais partes pesquisar
+        var secPartes = document.createElement('div');
+        secPartes.style.cssText = 'border:1px solid #e2e8f0;border-radius:8px;padding:10px;display:flex;flex-direction:column;gap:6px;';
+        var hdrPartes = document.createElement('div');
+        hdrPartes.style.cssText = 'display:flex;align-items:center;justify-content:space-between;';
+        hdrPartes.innerHTML = '<span style="font-weight:700;color:#1e293b;">2. Partes do polo passivo (' + dadosProc.passivos.length + ')</span>';
+        var grpToggle = document.createElement('div');
+        grpToggle.style.cssText = 'display:flex;gap:6px;';
+        var bAll = document.createElement('button');
+        bAll.type = 'button'; bAll.textContent = 'Todas';
+        bAll.style.cssText = 'font-size:11px;padding:2px 7px;border:1px solid #cbd5e1;border-radius:4px;background:#fff;cursor:pointer;';
+        var bNone = document.createElement('button');
+        bNone.type = 'button'; bNone.textContent = 'Nenhuma';
+        bNone.style.cssText = 'font-size:11px;padding:2px 7px;border:1px solid #cbd5e1;border-radius:4px;background:#fff;cursor:pointer;';
+        grpToggle.append(bAll, bNone);
+        hdrPartes.appendChild(grpToggle);
+        secPartes.appendChild(hdrPartes);
+
+        var listPartes = document.createElement('div');
+        listPartes.style.cssText = 'max-height:150px;overflow-y:auto;display:flex;flex-direction:column;gap:5px;padding-top:4px;';
+        var cbsPartes = dadosProc.passivos.map(function (p, idx) {
+            var item = mkChk('sisb-parte-' + idx, p.nome + ' — ' + p.docFormatado, true);
+            item.parte = p;
+            listPartes.appendChild(item.wrap);
+            return item;
+        });
+        bAll.onclick = function () { cbsPartes.forEach(function (x) { x.cb.checked = true; }); };
+        bNone.onclick = function () { cbsPartes.forEach(function (x) { x.cb.checked = false; }); };
+        secPartes.appendChild(listPartes);
+        body.appendChild(secPartes);
+
+        // 3) Juiz + Chave de protocolo
+        var secAuth = document.createElement('div');
+        secAuth.style.cssText = 'border:1px solid #e2e8f0;border-radius:8px;padding:10px;display:grid;grid-template-columns:1fr 1fr;gap:8px;';
+        var wJuiz = document.createElement('label');
+        wJuiz.style.cssText = 'display:flex;flex-direction:column;gap:4px;font-size:11.5px;font-weight:600;color:#334155;';
+        wJuiz.textContent = 'Juiz Solicitante';
+        var selJuiz = document.createElement('select');
+        selJuiz.style.cssText = 'padding:6px 8px;border:1px solid #cbd5e1;border-radius:6px;font-size:12px;background:#fff;';
+        juizes.forEach(function (j) {
+            var o = document.createElement('option');
+            o.value = digitos(j.cpf || '');
+            o.textContent = j.nome || j.cpf || 'Juiz';
+            if (juizSalvo && digitos(j.cpf || '') === digitos(juizSalvo)) o.selected = true;
+            selJuiz.appendChild(o);
+        });
+        wJuiz.appendChild(selJuiz);
+
+        var wChave = document.createElement('label');
+        wChave.style.cssText = 'display:flex;flex-direction:column;gap:4px;font-size:11.5px;font-weight:600;color:#334155;';
+        wChave.textContent = 'Senha SISBAJUD (protocolar)';
+        var inpChave = document.createElement('input');
+        inpChave.type = 'password';
+        inpChave.value = chaveSalva;
+        inpChave.placeholder = 'Vazio = apenas salvar minuta';
+        inpChave.style.cssText = 'padding:6px 8px;border:1px solid #cbd5e1;border-radius:6px;font-size:12px;';
+        wChave.appendChild(inpChave);
+        secAuth.append(wJuiz, wChave);
+        body.appendChild(secAuth);
+
+        var statusBox = document.createElement('div');
+        statusBox.style.cssText = 'display:none;padding:8px 10px;border-radius:8px;font-size:12px;white-space:pre-wrap;line-height:1.45;';
+        body.appendChild(statusBox);
+
+        var ftr = document.createElement('div');
+        ftr.style.cssText = 'padding:10px 16px;background:#f8fafc;border-top:1px solid #e2e8f0;display:flex;justify-content:flex-end;gap:8px;';
+        var btnFechar = document.createElement('button');
+        btnFechar.type = 'button';
+        btnFechar.textContent = 'Fechar';
+        btnFechar.style.cssText = 'padding:7px 14px;border:1px solid #cbd5e1;border-radius:6px;background:#fff;color:#334155;font-size:12px;font-weight:600;cursor:pointer;';
+        btnFechar.onclick = function () { overlay.remove(); };
+
+        var btnExec = document.createElement('button');
+        btnExec.type = 'button';
+        btnExec.textContent = '🚀 Criar e Protocolar via API';
+        btnExec.style.cssText = 'padding:7px 14px;border:none;border-radius:6px;background:#0284c7;color:#fff;font-size:12px;font-weight:700;cursor:pointer;';
+
+        btnExec.onclick = async function () {
+            var selecionadas = cbsPartes.filter(function (x) { return x.cb.checked; }).map(function (x) { return x.parte; });
+            var optJuiz = selJuiz.options[selJuiz.selectedIndex];
+            var jCpf = optJuiz ? optJuiz.value : '';
+            var jNome = optJuiz ? optJuiz.textContent : '';
+            var chave = inpChave.value.trim();
+            if (jCpf) _gmSet(CHAVE_JUIZ, jCpf);
+            if (chave) _gmSet(CHAVE_PROT, chave);
+
+            btnExec.disabled = true;
+            btnExec.style.opacity = '0.6';
+            statusBox.style.display = 'block';
+            statusBox.style.background = '#eff6ff';
+            statusBox.style.border = '1px solid #bfdbfe';
+            statusBox.style.color = '#1e3a8a';
+            statusBox.textContent = '⏳ Iniciando requisição via API SISBAJUD...';
+
+            try {
+                var res = await executar({
+                    dadosProc: dadosProc,
+                    partesSelecionadas: selecionadas,
+                    solicitaEndereco: chkEnd.cb.checked,
+                    solicitaSaldo: chkSaldo.cb.checked,
+                    solicitaSaldoConsolidado: true,
+                    solicitaRelacao: chkRel.cb.checked,
+                    solicitaContaEncerrada: chkEnc.cb.checked,
+                    juizCpf: jCpf,
+                    juizNome: jNome,
+                    codigoOrgao: metaSisb.codigoOrgao,
+                    chaveProtocolo: chave,
+                    onStatus: function (m) { statusBox.textContent = '⏳ ' + m; },
+                });
+                statusBox.style.background = '#f0fdf4';
+                statusBox.style.border = '1px solid #bbf7d0';
+                statusBox.style.color = '#14532d';
+                statusBox.textContent = (res.protocolo
+                    ? '✅ Protocolada com sucesso! Protocolo: ' + res.protocolo + ' (relatório copiado para a área de transferência)\n\n'
+                    : '✅ Minuta salva (código ' + res.codigoMinuta + '; relatório copiado para a área de transferência)\n\n')
+                    + res.textoPlano;
+                _toast(res.protocolo ? '✅ SISBAJUD DADOS protocolado: ' + res.protocolo : '✅ SISBAJUD DADOS salvo: ' + res.codigoMinuta, '#16a34a', 5500);
+            } catch (err) {
+                statusBox.style.background = '#fef2f2';
+                statusBox.style.border = '1px solid #fecaca';
+                statusBox.style.color = '#991b1b';
+                statusBox.textContent = '❌ ' + (err && err.message || err);
+            } finally {
+                btnExec.disabled = false;
+                btnExec.style.opacity = '1';
+            }
+        };
+
+        ftr.append(btnFechar, btnExec);
+        box.append(hdr, body, ftr);
+        overlay.appendChild(box);
+        document.body.appendChild(overlay);
+    }
+
+    window.SisbRequisicaoDados = {
+        abrirModal: abrirModal,
+        executar: executar,
     };
 })();
 ;

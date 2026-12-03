@@ -1637,6 +1637,11 @@
                     fn: () => { prepBase(); (window.SisbSeries && typeof window.SisbSeries.consultar === 'function') ? window.SisbSeries.consultar() : toast('Módulo Séries não carregado', '#dc3545'); },
                 },
                 {
+                    secao: 'pjetools', id: 'mod_sisb_dados', label: '📋 Sisb: DADOS', bg: '#0284c7',
+                    titulo: 'Requisição de Informações SISBAJUD (Endereços, Saldo, Agências/Contas) via API até protocolo',
+                    fn: () => { prepBase(); (window.SisbRequisicaoDados && typeof window.SisbRequisicaoDados.abrirModal === 'function') ? window.SisbRequisicaoDados.abrirModal() : toast('Módulo SISBAJUD DADOS não carregado', '#dc3545'); },
+                },
+                {
                     secao: 'pjetools', id: 'mod_debito', label: '💰 Débito', bg: '#17a2b8',
                     titulo: 'Registrar débito (PJeTools)',
                     fn: () => { prepBase(); (window.PjeRegistrarDebito && typeof window.PjeRegistrarDebito.executar === 'function') ? window.PjeRegistrarDebito.executar() : toast('Módulo Débito não carregado', '#dc3545'); },

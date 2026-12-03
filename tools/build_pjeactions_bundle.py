@@ -50,6 +50,7 @@ SOURCES: list[str] = [
     "Script/modules/sisbajud/extrair.js",
     "Script/modules/sisbajud/desbloquear.js",
     "Script/modules/sisbajud/series.js",
+    "Script/modules/sisbajud/requisicao_dados.js",
     "Script/modules/gigs/atividades.js",
     "Script/alvara/utils.js",
     "Script/alvara/extracao.js",

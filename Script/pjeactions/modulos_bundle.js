@@ -6932,7 +6932,7 @@
         const hdr = document.createElement('div');
         hdr.style.cssText = 'padding:11px 15px;background:#0f172a;color:#fff;display:flex;align-items:center;justify-content:space-between;';
         const tit = document.createElement('div');
-        tit.innerHTML = '🔎 Pesquisa Rápida de Processos <span style="font-weight:500;font-size:11px;color:#94a3b8;margin-left:6px;">[F1]</span>';
+        tit.innerHTML = '🔎 Pesquisa Rápida de Processos <span style="font-weight:500;font-size:11px;color:#94a3b8;margin-left:6px;">[F2]</span>';
         tit.style.cssText = 'font:700 13.5px system-ui;';
         const btnX = document.createElement('button');
         btnX.type = 'button';
@@ -7136,7 +7136,7 @@
         if (_listenerInstalado) return;
         _listenerInstalado = true;
         document.addEventListener('keydown', (event) => {
-            if (event.key !== 'F1' && event.code !== 'F1') return;
+            if (event.key !== 'F2' && event.code !== 'F2') return;
             if (event.ctrlKey || event.altKey || event.metaKey) return;
             if (_estaEmEditorTexto(event.target)) return;
             event.preventDefault();
@@ -7152,6 +7152,7 @@
         pesquisarProcessos,
         abrirProcessoPorId,
     };
+    window.PjePesquisaF2 = window.PjePesquisaF1;
 
     if (typeof location !== 'undefined' && /\.jus\.br$/i.test(location.hostname || '')) {
         init();

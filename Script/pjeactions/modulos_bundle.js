@@ -17788,13 +17788,14 @@ console.log('[WORKER_SCRIPT] atalhos.worker.js obsoleto. Lógica importada em at
 
     // Saída em formato de minuta para o painel AUD:
     // NOME, CPF nº XXX.XXX.XXX-XX, residente no endereço: AV X 72 BAIRRO, CEP XXXXXXXX - CIDADE/UF.
-    function textoMinutaAud(d) {
-        if (d.empresaNome) return montarRelatorio(d);
-        const endereco = [d.rua, d.numero, d.complemento].filter(Boolean).join(' ').trim();
+    function textoMinutaAud(d, forcarPf = false) {
+        if ((d.empresaNome || d.cnpj) && !forcarPf) return montarRelatorio(d);
+        const num = (d.numero && d.numero !== 'S/N') ? d.numero : '';
+        const endereco = [d.rua, num, d.complemento].filter(Boolean).join(' ').trim();
         const local = [d.municipio, d.uf].filter(Boolean).join('/');
-        const partes = [d.nome, 'CPF nº ' + formatarDocumento(d.cpf), 'residente no endereço: ' + endereco];
+        const partes = [d.nome, d.cpf ? ('CPF nº ' + formatarDocumento(d.cpf)) : '', endereco ? ('residente no endereço: ' + endereco) : ''];
         let texto = partes.filter(Boolean).join(', ');
-        if (d.cep) texto += ', CEP ' + d.cep;
+        if (d.cep) texto += ', CEP ' + apenasNumeros(d.cep);
         if (local) texto += ' - ' + local;
         return texto + '.';
     }
@@ -17982,31 +17983,246 @@ console.log('[WORKER_SCRIPT] atalhos.worker.js obsoleto. Lógica importada em at
         return doc || '';
     }
 
-    function montarRelatorio(d) {
-        const linhas = [];
-        if (d.empresaNome) {
-            linhas.push(`Empresa: ${d.empresaNome}`);
-            if (d.cnpj) linhas.push(`CNPJ: ${formatarDocumento(d.cnpj)}`);
-            if (d.empresaEnderecoRaw || d.empresaCep) {
-                const empresaEnd = d.empresaEndereco || parseEndereco(d.empresaEnderecoRaw || '');
-                empresaEnd.cep = d.empresaCep || empresaEnd.cep || '';
-                const textoEmpresa = formatarEnderecoRelatorio(empresaEnd);
-                if (textoEmpresa) linhas.push(`Endereço: ${textoEmpresa}`);
-            }
-            if (d.nome) {
-                linhas.push(`Sócio desta empresa: ${d.nome}${d.cpf ? ` (${formatarDocumento(d.cpf)})` : ''}`);
-                const socioEnd = { rua: d.rua, numero: d.numero, complemento: d.complemento, bairro: d.bairro, municipio: d.municipio, uf: d.uf, cep: d.cep };
-                const textoSocio = formatarEnderecoRelatorio(socioEnd);
-                if (textoSocio) linhas.push(`Endereço: ${textoSocio}`);
-            }
+    const _CACHE_CEP_INFOJUD = new Map();
+    const _ALIASES_SEMANTICO = {
+        JARDIM: 'JD', PARQUE: 'PQ', VILA: 'VL', AVENIDA: 'AV', RUA: 'R',
+        DOUTOR: 'DR', PROFESSOR: 'PROF', ENGENHEIRO: 'ENG', SANTA: 'STA',
+        SANTO: 'STO', SAO: 'S', PRESIDENTE: 'PRES', GENERAL: 'GEN',
+        CORONEL: 'CEL', CONSELHEIRO: 'CONS', BRIGADEIRO: 'BRIG'
+    };
+    const _STOPWORDS_SEMANTICO = new Set(['DE', 'DA', 'DO', 'DAS', 'DOS', 'E', 'A', 'O']);
+
+    function formatarEnderecoPadraoAud(d, ehEmpresa = false) {
+        let rua = '', num = '', comp = '', bairro = '', cep = '', municipio = '', uf = '', raw = '';
+        if (ehEmpresa) {
+            const ee = d.empresaEndereco || parseEndereco(d.empresaEnderecoRaw || '');
+            rua = ee.rua || d.logradouro || '';
+            num = ee.numero || '';
+            comp = ee.complemento || d.complemento || '';
+            bairro = d.bairro || '';
+            cep = apenasNumeros(d.empresaCep || ee.cep || '');
+            municipio = d.municipio || '';
+            uf = d.uf || '';
+            raw = d.empresaEnderecoRaw || '';
         } else {
-            if (d.nome) linhas.push(`Nome: ${d.nome}`);
-            if (d.cpf) linhas.push(`CPF: ${formatarDocumento(d.cpf)}`);
-            const endereco = { rua: d.rua, numero: d.numero, complemento: d.complemento, bairro: d.bairro, municipio: d.municipio, uf: d.uf, cep: d.cep };
-            const texto = formatarEnderecoRelatorio(endereco);
-            if (texto) linhas.push(`Endereço: ${texto}`);
+            rua = d.rua || '';
+            num = d.numero || '';
+            comp = d.complemento || '';
+            bairro = d.bairro || '';
+            cep = apenasNumeros(d.cep || '');
+            municipio = d.municipio || '';
+            uf = d.uf || '';
+            raw = d.endRaw || '';
         }
-        return linhas.join('\n');
+        const partes = [rua, (num && num !== 'S/N') ? num : '', comp].filter(Boolean);
+        if (bairro && !partes.join(' ').toUpperCase().includes(bairro.toUpperCase())) partes.push(bairro);
+        let txt = partes.join(' ').trim() || String(raw || '').trim();
+        const local = [municipio, uf].filter(Boolean).join('/');
+        if (cep) txt += (txt ? ', ' : '') + 'CEP ' + cep;
+        if (local) txt += (txt ? ' - ' : '') + local;
+        return txt || 'Endereço não informado';
+    }
+
+    async function buscarEnderecoPorCEPInfojud(cep) {
+        let cepNum = apenasNumeros(cep);
+        if (cepNum.length === 7) cepNum = '0' + cepNum;
+        if (cepNum.length !== 8) return null;
+        if (_CACHE_CEP_INFOJUD.has(cepNum)) return _CACHE_CEP_INFOJUD.get(cepNum);
+
+        const fontes = [
+            { nome: 'ViaCEP', url: 'https://viacep.com.br/ws/' + cepNum + '/json/' },
+            { nome: 'BrasilAPI', url: 'https://brasilapi.com.br/api/cep/v2/' + cepNum },
+            { nome: 'BrasilCEP', url: 'https://brasilcep.dev/v1/' + cepNum + '.json' }
+        ];
+        for (const fonte of fontes) {
+            try {
+                const resp = await fetch(fonte.url, { headers: { Accept: 'application/json' } });
+                if (!resp.ok) continue;
+                const d = await resp.json();
+                if (!d || d.erro) continue;
+                const res = {
+                    logradouro: String(d.logradouro || d.street || d.address || '').trim(),
+                    bairro: String(d.bairro || d.neighborhood || d.district || '').trim(),
+                    municipio: String(d.localidade || d.city || '').trim(),
+                    uf: String(d.uf || d.state || '').trim(),
+                    cep: apenasNumeros(d.cep || cepNum) || cepNum
+                };
+                if (res.logradouro || res.municipio) {
+                    _CACHE_CEP_INFOJUD.set(cepNum, res);
+                    return res;
+                }
+            } catch (_) {}
+        }
+        _CACHE_CEP_INFOJUD.set(cepNum, null);
+        return null;
+    }
+
+    function _tokensLogradouroSemantico(txt) {
+        const limpo = normalizar(txt)
+            .replace(/^(RUA|R\.?|AVENIDA|AV\.?|ALAMEDA|AL\.?|PRACA|PCA\.?|TRAVESSA|TV\.?|ESTRADA|EST\.?|RODOVIA|ROD\.?)\s+/, '')
+            .replace(/[^A-Z0-9\s]/g, ' ')
+            .trim();
+        return limpo.split(/\s+/).filter(t => t && !_STOPWORDS_SEMANTICO.has(t)).map(t => _ALIASES_SEMANTICO[t] || t);
+    }
+
+    function _logradourosSemanticamenteIguais(rua1, rua2) {
+        if (!rua1 || !rua2) return false;
+        const t1 = _tokensLogradouroSemantico(rua1);
+        const t2 = _tokensLogradouroSemantico(rua2);
+        if (!t1.length || !t2.length) return false;
+        const s1 = t1.join(' '), s2 = t2.join(' ');
+        if (s1 === s2 || s1.includes(s2) || s2.includes(s1)) return true;
+        if (similaridade(s1, s2) >= 0.75) return true;
+        const set2 = new Set(t2);
+        const inter = t1.filter(x => set2.has(x)).length;
+        if (inter / Math.min(t1.length, t2.length) >= 0.70) return true;
+        const hits = t1.filter(a => t2.some(b => similaridade(a, b) >= 0.82)).length;
+        return (hits / t1.length) >= 0.75;
+    }
+
+    function _extrairCamposEndAutuacao(endObj) {
+        if (typeof endObj === 'string') {
+            const p = parseEndereco(endObj);
+            const mCep = endObj.match(/\b(\d{5}-?\d{3})\b/);
+            return {
+                rua: p.rua || '',
+                numero: p.numero === 'S/N' ? '' : (p.numero || ''),
+                cep: mCep ? apenasNumeros(mCep[1]) : ''
+            };
+        }
+        if (!endObj || typeof endObj !== 'object') return { rua: '', numero: '', cep: '' };
+        const cepRaw = (endObj.cep && typeof endObj.cep === 'object')
+            ? (endObj.cep.numero || endObj.cep.cep || '')
+            : (endObj.cep || endObj.numeroCep || '');
+        const rua = endObj.nomeLogradouro || endObj.logradouro || (endObj.cep && endObj.cep.nomeLogradouro) || endObj.rua || '';
+        const num = String(endObj.numero || endObj.numeroEndereco || '').trim();
+        return {
+            rua: String(rua).trim(),
+            numero: /^(|S\/N|SN|0)$/i.test(num) ? '' : num,
+            cep: apenasNumeros(cepRaw)
+        };
+    }
+
+    async function compararEnderecoSemanticoAsync(endAutObj, endInf) {
+        const aut = _extrairCamposEndAutuacao(endAutObj);
+        const numInf = String(endInf.numero || '').replace(/\D/g, '').replace(/^0+/, '');
+        const numAut = String(aut.numero || '').replace(/\D/g, '').replace(/^0+/, '');
+        if (numInf && numAut && numInf !== numAut) return false;
+        if (_logradourosSemanticamenteIguais(aut.rua, endInf.rua)) return true;
+        const cepInf = apenasNumeros(endInf.cep || '');
+        const cepAut = apenasNumeros(aut.cep || '');
+        if (cepInf && cepAut && cepInf === cepAut) return true;
+        if (cepInf || cepAut) {
+            const infoInf = cepInf ? await buscarEnderecoPorCEPInfojud(cepInf) : null;
+            const infoAut = cepAut ? await buscarEnderecoPorCEPInfojud(cepAut) : null;
+            const ruaCepInf = (infoInf && infoInf.logradouro) || endInf.rua;
+            const ruaCepAut = (infoAut && infoAut.logradouro) || aut.rua;
+            if (_logradourosSemanticamenteIguais(ruaCepAut, ruaCepInf)) return true;
+            if (infoAut && _logradourosSemanticamenteIguais(infoAut.logradouro, endInf.rua)) return true;
+            if (infoInf && _logradourosSemanticamenteIguais(aut.rua, infoInf.logradouro)) return true;
+        }
+        return false;
+    }
+
+    async function carregarMapaPartesAutuacao(idProc) {
+        const mapa = new Map();
+        if (!idProc) return mapa;
+        try {
+            const raw = await _fetchPartesProcesso(idProc);
+            const lista = Array.isArray(raw) ? raw : Object.values(raw || {}).flat().filter(Boolean);
+            for (const p of lista) {
+                if (!p || typeof p !== 'object') continue;
+                const doc = apenasNumeros(p.documento || p.numeroDocumentoPrincipal || p.cpf || p.cnpj || '');
+                if (doc.length !== 11 && doc.length !== 14) continue;
+                const enderecos = [];
+                if (p.endereco) enderecos.push(p.endereco);
+                if (Array.isArray(p.enderecos)) enderecos.push(...p.enderecos);
+                const idPessoa = p.idPessoa || (p.pessoa && p.pessoa.id) || null;
+                if (!enderecos.length && idPessoa) {
+                    try {
+                        const rEnd = await fetch(`/pje-comum-api/api/pessoas/id/${idPessoa}/enderecos?tamanhoPagina=20`, {
+                            credentials: 'include', headers: _headers()
+                        });
+                        if (rEnd.ok) {
+                            const data = await rEnd.json();
+                            const arr = Array.isArray(data) ? data : (Array.isArray(data?.resultado) ? data.resultado : []);
+                            enderecos.push(...arr);
+                        }
+                    } catch (_) {}
+                }
+                if (mapa.has(doc)) {
+                    mapa.get(doc).enderecos.push(...enderecos);
+                } else {
+                    mapa.set(doc, { nome: p.nome || '', documento: doc, idPessoa, enderecos });
+                }
+            }
+        } catch (e) {
+            console.warn('[Infojud] Falha ao carregar partes para comparação de autuação:', e);
+        }
+        return mapa;
+    }
+
+    async function classificarEnderecoAutuacaoAsync(doc, endInf, mapaPartes) {
+        if (!mapaPartes) return '';
+        const dLimpo = apenasNumeros(doc);
+        const parte = mapaPartes.get(dLimpo);
+        if (!parte) return '[ainda não é parte do processo]';
+        for (const endAut of (parte.enderecos || [])) {
+            if (await compararEnderecoSemanticoAsync(endAut, endInf)) {
+                return '[IGUAL DA AUTUAÇÃO]';
+            }
+        }
+        return '[DIVERSO DA AUTUAÇÃO]';
+    }
+
+    function montarRelatorio(d, opts = {}) {
+        const tagEmp = opts.tagEmpresa ? (' ' + opts.tagEmpresa) : '';
+        const tagResp = opts.tagResponsavel ? (' ' + opts.tagResponsavel) : '';
+        const tagPf = opts.tagPf ? (' ' + opts.tagPf) : '';
+        const idxEmp = opts.idxEmpresa || 1;
+        const idxEmp2d = String(idxEmp).padStart(2, '0');
+
+        if (d.empresaNome || d.cnpj) {
+            const linhas = [];
+            const nomeEmp = (d.empresaNome || 'Empresa').trim();
+            const cnpjFmt = formatarDocumento(d.cnpj || '');
+            const endEmp = formatarEnderecoPadraoAud(d, true);
+            linhas.push(`Empresa pesquisada ${idxEmp}: ${nomeEmp} (${cnpjFmt})`);
+            linhas.push(`Endereço Infojud: ${endEmp}${tagEmp}`);
+
+            const cpfResp = d.cpf || d.cpfResponsavel || '';
+            if (cpfResp) {
+                linhas.push(`Responsável no infojud: (${formatarDocumento(cpfResp)})`);
+                if (d.nome || d.rua || d.endRaw) {
+                    const audResp = textoMinutaAud(d, true);
+                    linhas.push(`Dados do responsável da empresa ${idxEmp2d} no infojud: ${audResp}${tagResp}`);
+                }
+            }
+            return linhas.join('\n');
+        }
+
+        const nomePf = (d.nome || 'Parte').trim();
+        const cpfFmt = formatarDocumento(d.cpf || '');
+        const endPf = formatarEnderecoPadraoAud(d, false);
+        return `${nomePf} - ${cpfFmt}\nEndereço completo infojud: ${endPf}${tagPf}`;
+    }
+
+    async function montarRelatorioComAutuacao(d, mapaPartes, idxEmpresa = 1) {
+        if (d.empresaNome || d.cnpj) {
+            const ee = d.empresaEndereco || parseEndereco(d.empresaEnderecoRaw || '');
+            const endEmp = { rua: ee.rua || d.logradouro || '', numero: ee.numero || '', cep: d.empresaCep || ee.cep || '' };
+            const tagEmpresa = await classificarEnderecoAutuacaoAsync(d.cnpj, endEmp, mapaPartes);
+            let tagResponsavel = '';
+            const cpfResp = d.cpf || d.cpfResponsavel || '';
+            if (cpfResp && (d.nome || d.rua || d.endRaw)) {
+                const endResp = { rua: d.rua || '', numero: d.numero || '', cep: d.cep || '' };
+                tagResponsavel = await classificarEnderecoAutuacaoAsync(cpfResp, endResp, mapaPartes);
+            }
+            return montarRelatorio(d, { idxEmpresa, tagEmpresa, tagResponsavel });
+        }
+        const endPf = { rua: d.rua || '', numero: d.numero || '', cep: d.cep || '' };
+        const tagPf = await classificarEnderecoAutuacaoAsync(d.cpf, endPf, mapaPartes);
+        return montarRelatorio(d, { tagPf });
     }
 
     function extrairDadosCNPJPage(rootDoc) {
@@ -19242,6 +19458,8 @@ console.log('[WORKER_SCRIPT] atalhos.worker.js obsoleto. Lógica importada em at
     // =================================================================================
     function renderizarPainelRelatorio(dadosRelatorio, opts = {}) {
         document.getElementById('god-relatorio-panel')?.remove();
+        window.__infojudMapaPartesTemp = null;
+        window.__infojudIdxEmpresaTemp = 0;
 
         const painel = document.createElement('div');
         painel.id = 'god-relatorio-panel';
@@ -19917,6 +20135,8 @@ console.log('[WORKER_SCRIPT] atalhos.worker.js obsoleto. Lógica importada em at
         }
 
         document.getElementById('god-relatorio-panel')?.remove();
+        window.__infojudMapaPartesTemp = null;
+        window.__infojudIdxEmpresaTemp = 0;
 
         const dadosRelatorio = [];
         const itensCertidao = [];
@@ -19944,6 +20164,10 @@ console.log('[WORKER_SCRIPT] atalhos.worker.js obsoleto. Lógica importada em at
                 const d = res.dados;
                 if (!dadosRelatorioKeys.has(docKey)) {
                     dadosRelatorioKeys.add(docKey);
+                    if (!window.__infojudMapaPartesTemp) {
+                        window.__infojudMapaPartesTemp = await carregarMapaPartesAutuacao(_obterIdProcesso());
+                    }
+                    const mapaPartes = window.__infojudMapaPartesTemp;
                     if (doc.length === 11) {
                         const pf = {
                             nome: d.nome || nome || '',
@@ -19956,7 +20180,7 @@ console.log('[WORKER_SCRIPT] atalhos.worker.js obsoleto. Lógica importada em at
                             uf: d.uf || '',
                             cep: d.cep || ''
                         };
-                        dadosRelatorio.push(montarRelatorio(pf));
+                        dadosRelatorio.push(await montarRelatorioComAutuacao(pf, mapaPartes));
                         itensCertidao.push({
                             tipo: 'PF',
                             tipoDoc: 'CPF',
@@ -19967,6 +20191,7 @@ console.log('[WORKER_SCRIPT] atalhos.worker.js obsoleto. Lógica importada em at
                             socio: null
                         });
                     } else {
+                        window.__infojudIdxEmpresaTemp = (window.__infojudIdxEmpresaTemp || 0) + 1;
                         const empresaEntry = {
                             empresaNome: d.empresaNome || nome || '',
                             cnpj: d.cnpj || doc,
@@ -19983,7 +20208,7 @@ console.log('[WORKER_SCRIPT] atalhos.worker.js obsoleto. Lógica importada em at
                             uf: d.uf || '',
                             cep: d.cep || ''
                         };
-                        dadosRelatorio.push(montarRelatorio(empresaEntry));
+                        dadosRelatorio.push(await montarRelatorioComAutuacao(empresaEntry, mapaPartes, window.__infojudIdxEmpresaTemp));
 
                         let socioObj = null;
                         if (d.nome && d.cpf) {

@@ -9,6 +9,7 @@ HTML/texto no mesmo formato do PJeTools/PJeActions.
 from __future__ import annotations
 
 import html as _html_mod
+import json
 import logging
 import re
 import ssl
@@ -34,7 +35,25 @@ _ALIASES_LOGR = {
     "VILA": "VL",
     "AVENIDA": "AV",
     "RUA": "R",
+    "DOUTOR": "DR",
+    "PROFESSOR": "PROF",
+    "ENGENHEIRO": "ENG",
+    "SANTA": "STA",
+    "SANTO": "STO",
+    "SAO": "S",
+    "PRESIDENTE": "PRES",
+    "GENERAL": "GEN",
+    "CORONEL": "CEL",
+    "CONSELHEIRO": "CONS",
+    "BRIGADEIRO": "BRIG",
 }
+
+_STOPWORDS_LOGR = {"DE", "DA", "DO", "DAS", "DOS", "E", "A", "O"}
+_CACHE_CEP: dict[str, dict[str, str] | None] = {}
+
+TAG_IGUAL_AUTUACAO = "[IGUAL DA AUTUAÇÃO]"
+TAG_DIVERSO_AUTUACAO = "[DIVERSO DA AUTUAÇÃO]"
+TAG_NAO_PARTE = "[ainda não é parte do processo]"
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -105,57 +124,389 @@ def formatar_endereco_relatorio(end: dict[str, Any] | None) -> str:
     return txt or str(end.get("raw") or "")
 
 
-def montar_relatorio(d: dict[str, Any]) -> str:
-    linhas: list[str] = []
-    if d.get("empresaNome"):
-        linhas.append(f"Empresa: {d['empresaNome']}")
-        if d.get("cnpj"):
-            linhas.append(f"CNPJ: {formatar_documento(d['cnpj'])}")
-        if d.get("empresaEnderecoRaw") or d.get("empresaCep"):
-            emp_end = dict(d.get("empresaEndereco") or parse_endereco(d.get("empresaEnderecoRaw") or ""))
-            emp_end["cep"] = d.get("empresaCep") or emp_end.get("cep") or ""
-            texto_emp = formatar_endereco_relatorio(emp_end)
-            if texto_emp:
-                linhas.append(f"Endereço: {texto_emp}")
-        if d.get("nome"):
-            cpf_txt = f" ({formatar_documento(d['cpf'])})" if d.get("cpf") else ""
-            linhas.append(f"Sócio desta empresa: {d['nome']}{cpf_txt}")
-            socio_end = {
-                "rua": d.get("rua"),
-                "numero": d.get("numero"),
-                "complemento": d.get("complemento"),
-                "bairro": d.get("bairro"),
-                "municipio": d.get("municipio"),
-                "uf": d.get("uf"),
-                "cep": d.get("cep"),
-            }
-            texto_socio = formatar_endereco_relatorio(socio_end)
-            if texto_socio:
-                linhas.append(f"Endereço: {texto_socio}")
+def formatar_endereco_padrao_aud(d: dict[str, Any], eh_empresa: bool = False) -> str:
+    """Formata endereço no padrão AUD:
+    AV MONTEIRO LOBATO 72 ITAGUA, CEP 11688628 - UBATUBA/SP
+    """
+    if eh_empresa:
+        ee = d.get("empresaEndereco") or parse_endereco(d.get("empresaEnderecoRaw") or "")
+        rua = ee.get("rua") or d.get("logradouro") or ""
+        num = ee.get("numero") or ""
+        comp = ee.get("complemento") or d.get("complemento") or ""
+        bairro = d.get("bairro") or ""
+        cep = apenas_numeros(d.get("empresaCep") or ee.get("cep") or "")
+        municipio = d.get("municipio") or ""
+        uf = d.get("uf") or ""
     else:
-        if d.get("nome"):
-            linhas.append(f"Nome: {d['nome']}")
-        if d.get("cpf"):
-            linhas.append(f"CPF: {formatar_documento(d['cpf'])}")
-        endereco = {
-            "rua": d.get("rua"),
-            "numero": d.get("numero"),
-            "complemento": d.get("complemento"),
-            "bairro": d.get("bairro"),
-            "municipio": d.get("municipio"),
-            "uf": d.get("uf"),
-            "cep": d.get("cep"),
+        rua = d.get("rua") or ""
+        num = d.get("numero") or ""
+        comp = d.get("complemento") or ""
+        bairro = d.get("bairro") or ""
+        cep = apenas_numeros(d.get("cep") or "")
+        municipio = d.get("municipio") or ""
+        uf = d.get("uf") or ""
+
+    partes_end = [p for p in (rua, "" if num == "S/N" else num, comp) if p]
+    if bairro and bairro.upper() not in " ".join(partes_end).upper():
+        partes_end.append(bairro)
+    endereco = " ".join(partes_end).strip() or str(d.get("empresaEnderecoRaw" if eh_empresa else "endRaw") or "").strip()
+    local = "/".join(p for p in (municipio, uf) if p)
+
+    txt = endereco
+    if cep:
+        txt += (", " if txt else "") + f"CEP {cep}"
+    if local:
+        txt += (" - " if txt else "") + local
+    return txt or "Endereço não informado"
+
+
+def buscar_endereco_por_cep(cep: Any, timeout_s: float = 6.0) -> dict[str, str] | None:
+    """Consulta endereço oficial pelo CEP nas mesmas 3 fontes de Aud.core.js:
+    ViaCEP -> BrasilAPI -> BrasilCEP, com cache em memória."""
+    cep_num = apenas_numeros(cep)
+    if len(cep_num) == 7:
+        cep_num = "0" + cep_num
+    if len(cep_num) != 8:
+        return None
+    if cep_num in _CACHE_CEP:
+        return _CACHE_CEP[cep_num]
+
+    fontes = (
+        ("ViaCEP", f"https://viacep.com.br/ws/{cep_num}/json/"),
+        ("BrasilAPI", f"https://brasilapi.com.br/api/cep/v2/{cep_num}"),
+        ("BrasilCEP", f"https://brasilcep.dev/v1/{cep_num}.json"),
+    )
+    for nome, url in fontes:
+        try:
+            req = Request(url, headers={"Accept": "application/json", "User-Agent": "PJePlus/1.0"})
+            with urlopen(req, timeout=timeout_s) as resp:
+                if getattr(resp, "status", 200) != 200:
+                    continue
+                data = json.loads(resp.read().decode("utf-8", errors="replace"))
+                if not isinstance(data, dict) or data.get("erro"):
+                    continue
+                res = {
+                    "logradouro": str(data.get("logradouro") or data.get("street") or data.get("address") or "").strip(),
+                    "bairro": str(data.get("bairro") or data.get("neighborhood") or data.get("district") or "").strip(),
+                    "municipio": str(data.get("localidade") or data.get("city") or "").strip(),
+                    "uf": str(data.get("uf") or data.get("state") or "").strip(),
+                    "cep": apenas_numeros(data.get("cep") or cep_num) or cep_num,
+                    "fonte": nome,
+                }
+                if res["logradouro"] or res["municipio"]:
+                    _CACHE_CEP[cep_num] = res
+                    return res
+        except Exception:
+            continue
+
+    _CACHE_CEP[cep_num] = None
+    return None
+
+
+def _tokens_logradouro_semantico(txt: str) -> list[str]:
+    limpo = _limpar_logradouro_comparacao(txt)
+    tokens: list[str] = []
+    for tok in limpo.split():
+        if not tok or tok in _STOPWORDS_LOGR:
+            continue
+        tokens.append(_ALIASES_LOGR.get(tok, tok))
+    return tokens
+
+
+def _logradouros_semanticamente_iguais(rua1: str, rua2: str) -> bool:
+    if not rua1 or not rua2:
+        return False
+    t1 = _tokens_logradouro_semantico(rua1)
+    t2 = _tokens_logradouro_semantico(rua2)
+    if not t1 or not t2:
+        return False
+    s1, s2 = " ".join(t1), " ".join(t2)
+    if s1 == s2 or s1 in s2 or s2 in s1:
+        return True
+    if SequenceMatcher(None, s1, s2).ratio() >= 0.75:
+        return True
+    set1, set2 = set(t1), set(t2)
+    inter = set1 & set2
+    menor = min(len(set1), len(set2))
+    if menor > 0 and (len(inter) / menor) >= 0.70:
+        return True
+    # Match fuzzy token a token (ex: abreviações/pequenos erros de digitação)
+    hits = sum(1 for a in t1 if any(_similaridade(a, b) >= 0.82 for b in t2))
+    return (hits / max(len(t1), 1)) >= 0.75
+
+
+def _extrair_campos_endereco_obj(end_obj: Any) -> dict[str, str]:
+    if isinstance(end_obj, str):
+        parsed = parse_endereco(end_obj)
+        m_cep = re.search(r"\b(\d{5}-?\d{3})\b", end_obj)
+        return {
+            "rua": parsed.get("rua") or "",
+            "numero": "" if parsed.get("numero") == "S/N" else (parsed.get("numero") or ""),
+            "cep": apenas_numeros(m_cep.group(1)) if m_cep else "",
+            "texto": end_obj,
         }
-        texto = formatar_endereco_relatorio(endereco)
-        if texto:
-            linhas.append(f"Endereço: {texto}")
-    return "\n".join(linhas)
+    if not isinstance(end_obj, dict):
+        return {"rua": "", "numero": "", "cep": "", "texto": ""}
+    cep_obj = end_obj.get("cep")
+    if isinstance(cep_obj, dict):
+        cep_raw = cep_obj.get("numero") or cep_obj.get("cep") or ""
+        rua = end_obj.get("nomeLogradouro") or end_obj.get("logradouro") or cep_obj.get("nomeLogradouro") or ""
+    else:
+        cep_raw = cep_obj or end_obj.get("numeroCep") or ""
+        rua = end_obj.get("nomeLogradouro") or end_obj.get("logradouro") or end_obj.get("rua") or ""
+    num = str(end_obj.get("numero") or end_obj.get("numeroEndereco") or "").strip()
+    texto = " ".join(str(p) for p in (rua, num, end_obj.get("complemento") or "", end_obj.get("bairro") or "", cep_raw) if p)
+    return {
+        "rua": str(rua).strip(),
+        "numero": "" if normalizar(num) in ("", "S/N", "SN", "0") else num,
+        "cep": apenas_numeros(cep_raw),
+        "texto": texto,
+    }
 
 
-def texto_minuta_aud(d: dict[str, Any]) -> str:
-    if d.get("empresaNome"):
+def comparar_endereco_semantico(
+    end_autuacao: Any,
+    end_infojud: dict[str, str],
+    *,
+    confirmar_cep: bool = True,
+) -> bool:
+    """Compara endereço da autuação com o do Infojud priorizando proximidade semântica
+    de logradouro e número; quando o CEP difere, confirma o logradouro via APIs de CEP (Aud.js)."""
+    aut = _extrair_campos_endereco_obj(end_autuacao)
+    rua_inf = str(end_infojud.get("rua") or "").strip()
+    num_inf = _normalizar_numero_comparacao(end_infojud.get("numero") or "")
+    cep_inf = apenas_numeros(end_infojud.get("cep") or "")
+
+    rua_aut = aut["rua"]
+    num_aut = _normalizar_numero_comparacao(aut["numero"])
+    cep_aut = aut["cep"]
+
+    # Se ambos têm número explícito e são diferentes, os endereços divergem
+    if num_inf and num_aut and num_inf != num_aut:
+        return False
+
+    # 1. Comparação direta por proximidade semântica do nome da rua (+ número compatível)
+    if _logradouros_semanticamente_iguais(rua_aut, rua_inf):
+        return True
+
+    # 2. Mesmo CEP + número compatível
+    if cep_inf and cep_aut and cep_inf == cep_aut:
+        return True
+
+    # 3. CEP diferente ou rua abreviada: confirma o logradouro real dos CEPs via Aud.js (ViaCEP/BrasilAPI/BrasilCEP)
+    if confirmar_cep and (cep_inf or cep_aut):
+        info_cep_inf = buscar_endereco_por_cep(cep_inf) if cep_inf else None
+        info_cep_aut = buscar_endereco_por_cep(cep_aut) if cep_aut else None
+        rua_cep_inf = (info_cep_inf or {}).get("logradouro") or rua_inf
+        rua_cep_aut = (info_cep_aut or {}).get("logradouro") or rua_aut
+        if _logradouros_semanticamente_iguais(rua_cep_aut, rua_cep_inf):
+            return True
+        if info_cep_aut and _logradouros_semanticamente_iguais(info_cep_aut.get("logradouro", ""), rua_inf):
+            return True
+        if info_cep_inf and _logradouros_semanticamente_iguais(rua_aut, info_cep_inf.get("logradouro", "")):
+            return True
+
+    return False
+
+
+def carregar_mapa_partes_processo(driver: Any, id_processo: str | int) -> dict[str, dict[str, Any]]:
+    """Consulta API de partes do processo (como em bianca/triagem) e indexa por CPF/CNPJ
+    com os endereços cadastrados na autuação."""
+    from Fix.variaveis import cliente_para
+
+    client = cliente_para(driver)
+    partes_raw = client.partes(str(id_processo))
+    lista_partes: list[dict[str, Any]] = []
+    if isinstance(partes_raw, dict):
+        for valor in partes_raw.values():
+            if isinstance(valor, list):
+                lista_partes.extend(valor)
+    elif isinstance(partes_raw, list):
+        lista_partes = partes_raw
+
+    mapa: dict[str, dict[str, Any]] = {}
+    for parte in lista_partes:
+        if not isinstance(parte, dict):
+            continue
+        doc = apenas_numeros(
+            parte.get("documento")
+            or parte.get("numeroDocumentoPrincipal")
+            or parte.get("cpf")
+            or parte.get("cnpj")
+            or ""
+        )
+        if len(doc) not in (11, 14):
+            continue
+
+        enderecos: list[Any] = []
+        if parte.get("endereco"):
+            enderecos.append(parte["endereco"])
+        if isinstance(parte.get("enderecos"), list):
+            enderecos.extend(parte["enderecos"])
+
+        # Se não veio endereço inline, tenta buscar via /pje-comum-api/api/pessoas/id/{idPessoa}/enderecos
+        id_pessoa = parte.get("idPessoa") or (parte.get("pessoa") or {}).get("id")
+        if not enderecos and id_pessoa:
+            try:
+                r_end = client.sess.get(
+                    client._url(f"/pje-comum-api/api/pessoas/id/{id_pessoa}/enderecos"),
+                    params={"tamanhoPagina": 20},
+                    timeout=10,
+                )
+                if r_end.ok:
+                    payload = r_end.json()
+                    if isinstance(payload, dict) and isinstance(payload.get("resultado"), list):
+                        enderecos.extend(payload["resultado"])
+                    elif isinstance(payload, list):
+                        enderecos.extend(payload)
+            except Exception:
+                pass
+
+        atual = mapa.get(doc)
+        if atual:
+            atual["enderecos"].extend(enderecos)
+        else:
+            mapa[doc] = {
+                "nome": parte.get("nome") or "",
+                "documento": doc,
+                "idPessoa": id_pessoa,
+                "enderecos": enderecos,
+            }
+    return mapa
+
+
+def classificar_endereco_autuacao(
+    documento: Any,
+    end_infojud: dict[str, str],
+    mapa_partes: dict[str, dict[str, Any]] | None,
+    *,
+    confirmar_cep: bool = True,
+) -> str:
+    """Retorna a tag de status em relação à autuação:
+    - [ainda não é parte do processo] se o CPF/CNPJ não constar em mapa_partes
+    - [IGUAL DA AUTUAÇÃO] se algum endereço cadastrado bater semanticamente (+ confirmação de CEP)
+    - [DIVERSO DA AUTUAÇÃO] caso contrário
+    """
+    if mapa_partes is None:
+        return ""
+    doc = apenas_numeros(documento)
+    parte = mapa_partes.get(doc)
+    if not parte:
+        return TAG_NAO_PARTE
+    for end_aut in parte.get("enderecos") or []:
+        if comparar_endereco_semantico(end_aut, end_infojud, confirmar_cep=confirmar_cep):
+            return TAG_IGUAL_AUTUACAO
+    return TAG_DIVERSO_AUTUACAO
+
+
+def _extrair_end_infojud(d: dict[str, Any], eh_empresa: bool = False) -> dict[str, str]:
+    if eh_empresa:
+        ee = d.get("empresaEndereco") or parse_endereco(d.get("empresaEnderecoRaw") or "")
+        return {
+            "rua": str(ee.get("rua") or d.get("logradouro") or ""),
+            "numero": str(ee.get("numero") or ""),
+            "cep": apenas_numeros(d.get("empresaCep") or ee.get("cep") or ""),
+        }
+    return {
+        "rua": str(d.get("rua") or ""),
+        "numero": str(d.get("numero") or ""),
+        "cep": apenas_numeros(d.get("cep") or ""),
+    }
+
+
+def formatar_saida_infojud(
+    resultados: list[dict[str, Any]],
+    mapa_partes: dict[str, dict[str, Any]] | None = None,
+    *,
+    confirmar_cep: bool = True,
+) -> str:
+    """Gera o texto de saída padronizado para todas as consultas Infojud:
+
+    1) CNPJ + CPF responsável:
+       Empresa pesquisada 1: Nome (CNPJ)
+       Endereço Infojud: AV MONTEIRO LOBATO 72 ITAGUA, CEP 11688628 - UBATUBA/SP [IGUAL DA AUTUAÇÃO/DIVERSO DA AUTUAÇÃO]
+       Responsável no infojud: (CPF)
+       Dados do responsável da empresa 01 no infojud: NOME, CPF nº XXX.XXX.XXX-XX, residente no endereço: ... . [IGUAL DA AUTUAÇÃO/DIVERSO DA AUTUAÇÃO]
+
+    2) Apenas CPF:
+       Nome - CPF
+       Endereço completo infojud: AV MONTEIRO LOBATO 72 ITAGUA, CEP 11688628 - UBATUBA/SP [IGUAL DA AUTUAÇÃO/DIVERSO DA AUTUAÇÃO]
+    """
+    blocos: list[str] = []
+    idx_empresa = 0
+
+    for item in resultados or []:
+        d = item.get("dados") if isinstance(item, dict) and "dados" in item else item
+        if not isinstance(d, dict):
+            continue
+
+        if d.get("empresaNome") or d.get("cnpj"):
+            idx_empresa += 1
+            num_emp_2d = f"{idx_empresa:02d}"
+            cnpj_fmt = formatar_documento(d.get("cnpj") or "")
+            nome_emp = str(d.get("empresaNome") or "Empresa").strip()
+            end_emp_txt = formatar_endereco_padrao_aud(d, eh_empresa=True)
+            tag_emp = classificar_endereco_autuacao(
+                d.get("cnpj"),
+                _extrair_end_infojud(d, eh_empresa=True),
+                mapa_partes,
+                confirmar_cep=confirmar_cep,
+            )
+            sufixo_emp = f" {tag_emp}" if tag_emp else ""
+
+            linhas = [
+                f"Empresa pesquisada {idx_empresa}: {nome_emp} ({cnpj_fmt})",
+                f"Endereço Infojud: {end_emp_txt}{sufixo_emp}",
+            ]
+
+            cpf_resp = d.get("cpf") or d.get("cpfResponsavel") or ""
+            if cpf_resp:
+                cpf_fmt = formatar_documento(cpf_resp)
+                linhas.append(f"Responsável no infojud: ({cpf_fmt})")
+                if d.get("nome") or d.get("rua") or d.get("endRaw"):
+                    aud_resp = texto_minuta_aud(d, forcar_pf=True)
+                    tag_resp = classificar_endereco_autuacao(
+                        cpf_resp,
+                        _extrair_end_infojud(d, eh_empresa=False),
+                        mapa_partes,
+                        confirmar_cep=confirmar_cep,
+                    )
+                    sufixo_resp = f" {tag_resp}" if tag_resp else ""
+                    linhas.append(f"Dados do responsável da empresa {num_emp_2d} no infojud: {aud_resp}{sufixo_resp}")
+
+            blocos.append("\n".join(linhas))
+        else:
+            nome_pf = str(d.get("nome") or "Parte").strip()
+            cpf_fmt = formatar_documento(d.get("cpf") or "")
+            end_pf_txt = formatar_endereco_padrao_aud(d, eh_empresa=False)
+            tag_pf = classificar_endereco_autuacao(
+                d.get("cpf"),
+                _extrair_end_infojud(d, eh_empresa=False),
+                mapa_partes,
+                confirmar_cep=confirmar_cep,
+            )
+            sufixo_pf = f" {tag_pf}" if tag_pf else ""
+            blocos.append(
+                f"{nome_pf} - {cpf_fmt}\n"
+                f"Endereço completo infojud: {end_pf_txt}{sufixo_pf}"
+            )
+
+    return "\n\n".join(blocos)
+
+
+def montar_relatorio(
+    d: dict[str, Any],
+    *,
+    mapa_partes: dict[str, dict[str, Any]] | None = None,
+    confirmar_cep: bool = True,
+) -> str:
+    return formatar_saida_infojud([d], mapa_partes=mapa_partes, confirmar_cep=confirmar_cep)
+
+
+def texto_minuta_aud(d: dict[str, Any], *, forcar_pf: bool = False) -> str:
+    if d.get("empresaNome") and not forcar_pf:
         return montar_relatorio(d)
-    endereco = " ".join(p for p in (d.get("rua"), d.get("numero"), d.get("complemento")) if p).strip()
+    endereco = " ".join(p for p in (d.get("rua"), "" if d.get("numero") == "S/N" else d.get("numero"), d.get("complemento")) if p).strip()
     local = "/".join(p for p in (d.get("municipio"), d.get("uf")) if p)
     partes = [
         d.get("nome") or "",
@@ -164,7 +515,7 @@ def texto_minuta_aud(d: dict[str, Any]) -> str:
     ]
     texto = ", ".join(p for p in partes if p)
     if d.get("cep"):
-        texto += f", CEP {d['cep']}"
+        texto += f", CEP {apenas_numeros(d['cep'])}"
     if local:
         texto += f" - {local}"
     return texto + "."
@@ -751,10 +1102,19 @@ def consultar_partes_processo_infojud(
     polos: Iterable[str] = ("PASSIVO",),
     documentos: Iterable[str] | None = None,
     perfil_firefox: str | None = None,
+    confirmar_cep: bool = True,
 ) -> dict[str, Any]:
-    """Consulta uma lista de documentos (ou partes de um processo via PjeApiClient)
-    e retorna os dados individuais + certidão pronta (HTML e texto)."""
+    """Consulta uma lista de documentos (ou partes de um processo via PjeApiClient),
+    compara com os endereços da autuação (API de partes + confirmação de CEP)
+    e retorna os dados individuais, o texto padronizado e a certidão (HTML/texto)."""
     garantir_sessao_ecac(driver, perfil=perfil_firefox, aquecer_decjuiz=True)
+
+    mapa_partes: dict[str, dict[str, Any]] | None = None
+    if id_processo is not None:
+        try:
+            mapa_partes = carregar_mapa_partes_processo(driver, id_processo)
+        except Exception as exc:
+            logger.warning("[Infojud] Falha ao carregar mapa de partes do processo %s: %s", id_processo, exc)
 
     alvos: list[str] = []
     if documentos is not None:
@@ -791,18 +1151,40 @@ def consultar_partes_processo_infojud(
     for doc in alvos:
         r = consultar_infojud_http(driver, doc, auto_injetar_sessao=False)
         if r.get("ok"):
+            if mapa_partes is not None:
+                d = r["dados"]
+                if d.get("empresaNome") or d.get("cnpj"):
+                    r["status_autuacao_empresa"] = classificar_endereco_autuacao(
+                        d.get("cnpj"), _extrair_end_infojud(d, eh_empresa=True), mapa_partes, confirmar_cep=confirmar_cep
+                    )
+                    if d.get("cpf") or d.get("cpfResponsavel"):
+                        r["status_autuacao_responsavel"] = classificar_endereco_autuacao(
+                            d.get("cpf") or d.get("cpfResponsavel"),
+                            _extrair_end_infojud(d, eh_empresa=False),
+                            mapa_partes,
+                            confirmar_cep=confirmar_cep,
+                        )
+                else:
+                    r["status_autuacao"] = classificar_endereco_autuacao(
+                        d.get("cpf"), _extrair_end_infojud(d, eh_empresa=False), mapa_partes, confirmar_cep=confirmar_cep
+                    )
+                r["relatorio"] = formatar_saida_infojud([r], mapa_partes=mapa_partes, confirmar_cep=confirmar_cep)
             resultados.append(r)
             if r.get("item_certidao"):
                 itens_certidao.append(r["item_certidao"])
         else:
             falhas.append({"documento": doc, **r})
 
+    texto_saida = formatar_saida_infojud(resultados, mapa_partes=mapa_partes, confirmar_cep=confirmar_cep)
+
     return {
         "ok": bool(resultados) or not alvos,
         "total_consultados": len(alvos),
         "resultados": resultados,
         "falhas": falhas,
+        "mapa_partes": mapa_partes,
+        "texto_saida": texto_saida,
         "itens_certidao": itens_certidao,
         "html_certidao": construir_html_certidao(itens_certidao) if itens_certidao else "",
-        "texto_certidao": construir_texto_certidao(itens_certidao) if itens_certidao else "",
+        "texto_certidao": texto_saida or (construir_texto_certidao(itens_certidao) if itens_certidao else ""),
     }

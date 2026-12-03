@@ -2,9 +2,16 @@
 """Pacote Infojud (e-CAC / Decjuiz) para automação Playwright nativa (pw.py)."""
 
 from Infojud.core import (
+    TAG_DIVERSO_AUTUACAO,
+    TAG_IGUAL_AUTUACAO,
+    TAG_NAO_PARTE,
     URL_BASE_CNPJ,
     URL_BASE_CPF,
     URL_DECJUIZ_APP,
+    buscar_endereco_por_cep,
+    carregar_mapa_partes_processo,
+    classificar_endereco_autuacao,
+    comparar_endereco_semantico,
     consultar_infojud_http,
     consultar_partes_processo_infojud,
     construir_html_certidao,
@@ -15,7 +22,9 @@ from Infojud.core import (
     formatar_documento,
     formatar_endereco_certidao,
     formatar_endereco_certidao_empresa,
+    formatar_endereco_padrao_aud,
     formatar_endereco_relatorio,
+    formatar_saida_infojud,
     garantir_sessao_ecac,
     montar_item_certidao,
     montar_relatorio,
@@ -24,9 +33,16 @@ from Infojud.core import (
 )
 
 __all__ = [
+    "TAG_IGUAL_AUTUACAO",
+    "TAG_DIVERSO_AUTUACAO",
+    "TAG_NAO_PARTE",
     "URL_BASE_CNPJ",
     "URL_BASE_CPF",
     "URL_DECJUIZ_APP",
+    "buscar_endereco_por_cep",
+    "carregar_mapa_partes_processo",
+    "classificar_endereco_autuacao",
+    "comparar_endereco_semantico",
     "garantir_sessao_ecac",
     "consultar_infojud_http",
     "consultar_partes_processo_infojud",
@@ -34,7 +50,9 @@ __all__ = [
     "extrair_dados_cnpj_html",
     "parse_endereco",
     "formatar_documento",
+    "formatar_endereco_padrao_aud",
     "formatar_endereco_relatorio",
+    "formatar_saida_infojud",
     "montar_relatorio",
     "texto_minuta_aud",
     "enderecos_iguais_pje_infojud",

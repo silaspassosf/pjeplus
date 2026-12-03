@@ -106,9 +106,79 @@
         return { iniciado: true, url };
     }
 
+    function obterUrlSif(numeroProcesso, contaJudicial) {
+        let tribunal = '2';
+        const trtMatch = String(numeroProcesso || '').match(/\.5\.(\d{2})\./);
+        if (trtMatch) {
+            tribunal = parseInt(trtMatch[1], 10).toString();
+        }
+        const origin = (window.location.hostname || '').includes('pje.')
+            ? window.location.origin
+            : `https://pje.trt${tribunal}.jus.br`;
+        const num20 = String(numeroProcesso || '').replace(/\D/g, '');
+        const conta = String(contaJudicial || '').replace(/\D/g, '');
+
+        if (num20.length === 20 && conta) {
+            return `${origin}/sif/alvara/incluir/${num20}/104/${conta}`;
+        }
+        if (num20.length === 20) {
+            return `${origin}/sif/consultar-contas/${num20}`;
+        }
+        return `${origin}/sif/`;
+    }
+
+    async function iniciarFluxoSif(estado) {
+        const erro = validarEstado(estado);
+        if (erro) {
+            console.warn('[PjeAlvara][minuta] fluxo SIF não iniciado:', erro);
+            return { iniciado: false, motivo: erro };
+        }
+
+        const numeroProcesso = extrairNumeroProcesso(estado);
+
+        try {
+            if (typeof GM_setValue === 'function') {
+                GM_setValue('pje_alvara_estado', JSON.stringify(estado));
+                if (numeroProcesso) {
+                    GM_setValue('pje_alvara_processo', numeroProcesso);
+                }
+            }
+        } catch (e) {
+            console.warn('[PjeAlvara][minuta] falha ao gravar GM_setValue (SIF):', e);
+        }
+
+        let contaAlvo = '';
+        try {
+            const num20 = String(numeroProcesso || '').replace(/\D/g, '');
+            if (num20.length === 20 && (window.location.hostname || '').includes('pje.')) {
+                const resp = await fetch(`${window.location.origin}/sif-financeiro-api/api/listas/contas/${num20}`, {
+                    credentials: 'include'
+                });
+                if (resp.ok) {
+                    const data = await resp.json();
+                    const lista = Array.isArray(data) ? data : (Array.isArray(data?.resultado) ? data.resultado : []);
+                    const comSaldo = lista.find(c => Number(c?.vlSaldo ?? c?.saldo ?? c?.saldoAtualizado ?? 0) > 0) || lista[0];
+                    if (comSaldo) {
+                        contaAlvo = String(comSaldo.nrContaJudicial || comSaldo.numeroContaJudicial || comSaldo.contaJudicial || comSaldo.conta || '').replace(/\D/g, '');
+                    }
+                }
+            }
+        } catch (e) {
+            console.warn('[PjeAlvara][minuta] consulta prévia SIF indisponível, abrindo tela de contas:', e);
+        }
+
+        const url = obterUrlSif(numeroProcesso, contaAlvo);
+        window.open(url, '_blank');
+
+        console.log('[PjeAlvara][minuta] SIF aberto via:', url);
+        return { iniciado: true, url };
+    }
+
     Alv.minuta = {
         iniciarFluxoMinuta: iniciarFluxoMinuta,
+        iniciarFluxoSif: iniciarFluxoSif,
         extrairNumeroProcesso: extrairNumeroProcesso,
-        obterUrlSiscondj: obterUrlSiscondj
+        obterUrlSiscondj: obterUrlSiscondj,
+        obterUrlSif: obterUrlSif
     };
 })();

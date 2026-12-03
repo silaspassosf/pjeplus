@@ -1,6 +1,6 @@
 // ARQUIVO GERADO AUTOMATICAMENTE por tools/build_pjeactions_bundle.py
 // Nao edite este arquivo diretamente; edite os modulos fonte e rode o build.
-// Total de modulos: 57
+// Total de modulos: 68
 
 // ═══ [Script/pjeactions/config_default.js] ═══
 'use strict';
@@ -26667,665 +26667,3040 @@ window.SisbRelatorios = {
 })();
 ;
 
-// ═══ [Script/alvara/extracao_siscondj.js] ═══
-// Script/alvara/extracao_siscondj.js — extração de dados dentro do SISCONDJ (fase 2).
-//
-// Responsabilidade: ler a tela/API do SISCONDJ e devolver dados estruturados
-// para a minuta e preenchimento. Roda SOMENTE quando a aba ativa é do SISCONDJ.
-
+// ═══ [Script/alvara/utils.js] ═══
+// Script/alvara/utils.js - utilidades, log e constantes compartilhadas.
+// Parte do pacote Alvara (alv.user.js). Registra window.Alv.
 (function () {
     'use strict';
 
     const Alv = (window.Alv = window.Alv || {});
+    const STORAGE_KEY = 'pje_elaboracao_alvara_v1';
+    const BUTTON_ID = 'pje-btn-alvara';
+    const BUTTON_HOST_ID = 'pje-alvara-button-host';
+    const OVERLAY_ID = 'pje-alvara-overlay';
 
-    // ─────────────────────────────────────────────────────────────────
-    // CONFIG — seletores e endpoints do SISCONDJ
-    // ─────────────────────────────────────────────────────────────────
-    const CONFIG = {
-        dominios: [
-            'siscondj',
-            'alvaraeletronico',
-            'portaltrtsp'
-        ],
-        seletores: {
-            numeroProcesso: '#numeroProcesso',
-            btnBuscar: '#bt_buscar',
-            tabelaContas: '#table_contas',
-            btnEmitirMandato: '#bt_emitir_mandato'
+    function isPaginaDetalhe() {
+        return /^\/pjekz\/processo\/\d+\/detalhe(?:\/.*)?$/i
+            .test(location.pathname);
+    }
+
+    // Desativado temporariamente: por enquanto so os logs de extracao ficam ativos.
+    function logDiagnostico() { }
+
+    function logAviso(...args) {
+        console.warn('[PjeAlvara]', ...args);
+    }
+
+    const utils = {
+        sleep(ms) {
+            return new Promise(resolve => setTimeout(resolve, ms));
         },
-        endpoints: {}
+
+        parseMoney(value) {
+            if (value === null || value === undefined) return 0;
+
+            let text = String(value)
+                .replace(/R\$\s*/gi, '')
+                .replace(/\s/g, '')
+                .trim();
+
+            if (!text) return 0;
+
+            text = text.replace(/\./g, '').replace(',', '.');
+
+            const number = parseFloat(text);
+            return Number.isFinite(number) ? number : 0;
+        },
+
+        formatMoney(value) {
+            const number = typeof value === 'number'
+                ? value
+                : utils.parseMoney(value);
+
+            return number.toLocaleString('pt-BR', {
+                minimumFractionDigits: 2,
+                maximumFractionDigits: 2
+            });
+        },
+
+        moneyWithSymbol(value) {
+            return `R$ ${utils.formatMoney(value)}`;
+        },
+
+        normalizeText(text) {
+            return String(text || '')
+                .replace(/\u00a0/g, ' ')
+                .replace(/\s{2,}/g, ' ')
+                .trim();
+        },
+
+        escapeHtml(value) {
+            return String(value ?? '')
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#039;');
+        }
     };
 
-    function ehSiscondj() {
-        const host = (window.location.hostname || '').toLowerCase();
-        const href = (window.location.href || '').toLowerCase();
-        return CONFIG.dominios.some(d => host.includes(d) || href.includes(d));
-    }
+    Alv.utils = utils;
+    Alv.log = { diag: logDiagnostico, aviso: logAviso };
+    Alv.const = {
+        STORAGE_KEY: STORAGE_KEY,
+        BUTTON_ID: BUTTON_ID,
+        BUTTON_HOST_ID: BUTTON_HOST_ID,
+        OVERLAY_ID: OVERLAY_ID
+    };
+})();
+;
 
-    function logSiscondj(...args) {
-        console.log('[PjeAlvara][siscondj]', ...args);
-    }
+// ═══ [Script/alvara/extracao.js] ═══
+// Script/alvara/extracao.js - REGEX da decisao, extrairValores e extrator de documento.
+// Extrator primario continua sendo Script/core/extrair.js (window.pjeExtrair via @require);
+// este modulo tambÃ©m traz o fallback local (HTML/iframe/embed/selecao).
+(function () {
+    'use strict';
 
-    function parseMoeda(str) {
-        if (!str) return 0;
-        const limpo = String(str).replace(/[^\d,\.-]/g, '').replace(/\./g, '').replace(',', '.');
-        const num = parseFloat(limpo);
-        return isNaN(num) ? 0 : num;
-    }
+    const Alv = (window.Alv = window.Alv || {});
+    const utils = Alv.utils;
+    const logDiagnostico = Alv.log.diag;
+    const logAviso = Alv.log.aviso;
+    const REGEX = {
+        depositoCreditoSemValor: [
+            // aceita ao/à/para o/para a/em favor do/da e masculino+feminino
+            // ("libere-se à autora", "libere-se ao exequente", "em favor da exequenta")
+            /(?:ante\s+o\s+)?dep[oó]sito\s+efetuado[\s\S]{0,500}?(?:libere-se|liber[eê]-se)\s+(?:ao|à|para\s+(?:o|a)|em\s+favor\s+(?:do|da))\s+(?:exequente|exequenta|reclamante|autora?|demandante)/i,
+            /(?:libere-se|liber[eê]-se)\s+(?:ao|à|para\s+(?:o|a)|em\s+favor\s+(?:do|da))\s+(?:exequente|exequenta|reclamante|autora?|demandante)[\s\S]{0,180}?cr[eé]dito/i,
+            /(?:libere-se|liber[eê]-se)\s+(?:o\s+valor\s+)?(?:ao|à|para\s+(?:o|a)|em\s+favor\s+(?:do|da))\s+(?:exequente|exequenta|reclamante|autora?|demandante)/i,
+            /(?:libere-se|liber[eê]-se)\s+(?:o\s+)?cr[eé]dito\s+(?:ao|à|para\s+(?:o|a)|em\s+favor\s+(?:do|da))\s+(?:exequente|exequenta|reclamante|autora?|demandante)/i,
+            /(?:libere-se|liber[eê]-se)\s+o\s+valor\s+ao\s+autor/i
+        ],
 
-    // ─────────────────────────────────────────────────────────────────
-    // LEITURA POR DOM
-    // ─────────────────────────────────────────────────────────────────
-    function valorDoCampo(seletor) {
-        const el = document.querySelector(seletor);
-        return el ? String(el.value || el.innerText || '').trim() : '';
-    }
+        credito: [
+            /(?:libere-se|liber[eê]-se)\s+(?:ao|à|para\s+(?:o|a)|em\s+favor\s+(?:do|da))\s+(?:exequente|exequenta|reclamante|autora?|demandante)[\s\S]{0,100}?(?:cr[eé]dito|valor)[\s\S]{0,80}?R\$\s*([\d.,]+)/i,
+            /(?:libere-se|liber[eê]-se)\s+(?:o\s+valor\s+de\s+)?R\$\s*([\d.,]+)[\s\S]{0,100}?(?:ao|à|para\s+(?:o|a)|em\s+favor\s+(?:do|da))\s+(?:exequente|exequenta|reclamante|autora?|demandante)/i,
+            /cr[eé]dito\s+(?:do|da)\s+(?:autor|autora|reclamante|exequente|demandante)[\s\S]{0,100}?R\$\s*([\d.,]+)/i,
+            /cr[eé]dito[\s\S]{0,100}?R\$\s*([\d.,]+)/i
+        ],
 
-    function lerTela() {
-        const dados = {};
-        for (const [chave, seletor] of Object.entries(CONFIG.seletores)) {
-            const valor = valorDoCampo(seletor);
-            if (valor) dados[chave] = valor;
-        }
-        return dados;
-    }
+        devolucaoReclamada: [
+            /(?:devolu[cç][aã]o|devolva-se|restitui[cç][aã]o|libera[cç][aã]o)[\s\S]{0,180}?(?:à|a|para a)\s+reclamada/i,
+            /dep[oó]sito\s+recursal[\s\S]{0,220}?(?:devolu[cç][aã]o|devolva-se|restitui[cç][aã]o)[\s\S]{0,180}?reclamada/i,
+            /(?:devolu[cç][aã]o|devolva-se|restitui[cç][aã]o)[\s\S]{0,180}?dep[oó]sito\s+recursal/i
+        ],
 
-    function lerContasJudiciais() {
-        const tabela = document.getElementById('table_contas') || document.querySelector('table.relatorio');
-        if (!tabela) return [];
+        transferenciaOutroProcesso: [
+            /transfer[eê]ncia[\s\S]{0,180}?(?:outro\s+processo|processo\s+de\s+destino)/i,
+            /transfira-se[\s\S]{0,180}?(?:outro\s+processo|processo\s+de\s+destino)/i,
+            /(?:novo\s+dep[oó]sito|dep[oó]sito)[\s\S]{0,180}?(?:em|para)\s+outro\s+processo/i,
+            /transfira-se[\s\S]{0,180}?para\s+os\s+autos/i
+        ],
 
-        const linhas = Array.from(tabela.querySelectorAll('tr[id^="linhaConta_"]'));
-        return linhas.map(tr => {
-            const idMatch = tr.id.match(/linhaConta_(\d+)/);
-            const contaId = idMatch ? idMatch[1] : '';
-            const tdSaldo = tr.querySelector('[id^="td_saldo_corrigido_conta_"]');
-            const saldoTexto = (tdSaldo?.innerText || '').trim();
-            const carregando = !!tr.querySelector('img.rotate');
+        inssNegativo: /(?:recolhimentos?\s+previdenci[aá]rios?|contribui[cç][õo]es?\s+previdenci[aá]rias?|inss)[\s\S]{0,120}?recolhid[oa]s?\s+(?:diretamente\s+)?em\s+guia\s+pr[oó]pria|recolhid[oa]s?\s+(?:diretamente\s+)?em\s+guia\s+pr[oó]pria/i,
 
-            return {
-                id: contaId,
-                linhaEl: tr,
-                saldoTexto,
-                saldoValor: parseMoeda(saldoTexto),
-                carregando
-            };
-        });
-    }
+        inssTotalDireto: [
+            /(?:contribui[cç][õo]es\s+previdenci[aá]rias|inss|previd[eê]ncia)[\s\S]{0,300}?\(\s*total\s+de\s+R\$\s*([\d.,]+)\s*\)/i,
+            /(?:contribui[cç][õo]es\s+previdenci[aá]rias|inss|previd[eê]ncia)[\s\S]{0,300}?total\s+(?:de\s+)?R\$\s*([\d.,]+)/i,
+            /transfer[eê]ncia\s+de\s+valores\s+ao\s+[oó]rg[aã]o\s+competente[\s\S]{0,300}?total\s+(?:de\s+)?R\$\s*([\d.,]+)/i
+        ],
 
-    function lerParcelasConta(contaId) {
-        const subTabela = contaId ? document.getElementById('contaId_' + contaId) : document.querySelector('tr.subtabela');
-        if (!subTabela) return [];
+        inssReclamante: [
+            /\(cota\s+do\s+reclamante\)[\s\S]{0,120}?R\$\s*([\d.,]+)/i,
+            /inss[\s\S]{0,120}?reclamante[\s\S]{0,120}?R\$\s*([\d.,]+)/i
+        ],
 
-        const linhasParcelas = Array.from(subTabela.querySelectorAll('tr[id^="linhaParcela_"]'));
-        return linhasParcelas.map(tr => {
-            const tdSaldo = tr.querySelector('[id^="td_saldo_parcela_saldo_"]');
-            const saldoTexto = (tdSaldo?.innerText || '').trim();
-            const chk = tr.querySelector('input[name="parcelasSelecionadas"], input[id^="parcelasSelecionadas_"], input[type="checkbox"]');
+        inssReclamada: [
+            /cota[\s-]*parte\s+no\s+INSS[\s\S]{0,120}?R\$\s*([\d.,]+)/i,
+            /inss[\s\S]{0,120}?reclamada[\s\S]{0,120}?R\$\s*([\d.,]+)/i
+        ],
 
-            return {
-                linhaEl: tr,
-                saldoTexto,
-                saldoValor: parseMoeda(saldoTexto),
-                checkboxEl: chk,
-                marcado: chk ? chk.checked : false
-            };
-        });
-    }
+        fgtsNegativo: /(?:fgts|fundo\s+de\s+garantia)[\s\S]{0,120}?recolhido\s+em\s+conta\s+vinculada|recolhido\s+em\s+conta\s+vinculada[\s\S]{0,120}?(?:fgts|fundo\s+de\s+garantia)/i,
 
-    // ─────────────────────────────────────────────────────────────────
-    // CAMADA DE API — consulta do saldo sem sair da página do PJe (/detalhe)
-    //
-    // O Alvará roda em alvaraeletronico.trt2.jus.br e o PJe em pje.trt2.jus.br.
-    // O fetch cross-origin é barrado por CORS (o servidor não manda
-    // Access-Control-Allow-Origin) e a sessão do Alvará é httpOnly, então não
-    // há header para montar à mão. GM_xmlhttpRequest ignora CORS e envia os
-    // cookies do domínio de destino — por isso exige @grant no header do
-    // pjetools.user.js junto com @connect.
-    //
-    // Fluxo confirmado em teste real:
-    //   POST /pages/movimentacao/conta/buscar   (só o numeroProcesso importa)
-    //     -> HTML com tr[id^=linhaConta_] e a tabela de parcelas
-    //   GET  /pages/relatorios/extrato/conta/obterSaldo/{idConta}/parcelas/{n}/3
-    //     -> Valor Disponível de cada parcela; termina em {emptyList:true}
-    //
-    // ATENÇÃO ao que é o quê (conferido contra a tela):
-    //   td_saldo_conta_*          = VALOR DEPOSITADO acumulado  (NÃO é o saldo)
-    //   td_saldo_corrigido_conta_ = VALOR DISPONÍVEL da conta    (é o saldo)
-    //   td[5] parcela             = Valor Depositado da parcela
-    //   td[8] parcela             = Valor Disponível da parcela  (é o saldo)
-    // ─────────────────────────────────────────────────────────────────
-    const HOST_ALVARA = 'https://alvaraeletronico.trt2.jus.br';
-    const URL_BUSCAR = HOST_ALVARA + '/portaltrtsp/pages/movimentacao/conta/buscar';
-    const URL_PARCELAS = HOST_ALVARA + '/portaltrtsp/pages/relatorios/extrato/conta/obterSaldo';
-    // Saldo da conta inteira (sem /parcelas/). Mesma rota que o site usa.
-    const URL_SALDO_CONTA = URL_PARCELAS;
-    const MAX_PAGINAS_PARCELAS = 60;
-    
-    function temGMXHR() {
-        return typeof GM_xmlhttpRequest === 'function';
-    }
+        fgts: [
+            /(?:transfer[eê]ncia\s+do\s+valor\s+de\s+)?R\$\s*([\d.,]+)[\s\S]{0,100}?referente\s+ao\s+fgts/i,
+            /referente\s+ao\s+fgts[\s\S]{0,100}?R\$\s*([\d.,]+)/i,
+            /(?:fgts|fundo\s+de\s+garantia)[\s\S]{0,120}?(?:no\s+valor\s+de|no\s+importe\s+de|de)?\s*R\$\s*([\d.,]+)/i
+        ],
 
-    // Wrapper de GM_xmlhttpRequest em Promise.
-    function requisitar(opcoes) {
-        return new Promise((resolve, reject) => {
-            GM_xmlhttpRequest(Object.assign({}, opcoes, {
-                onload: r => resolve(r),
-                onerror: e => reject(new Error('falha de rede: ' + (e && e.error ? e.error : 'desconhecida'))),
-                ontimeout: () => reject(new Error('timeout'))
-            }));
-        });
-    }
+        fgtsBanco: /(?:of[ií]cio\s+ao|solicitando\s+a\s+transfer[eê]ncia[\s\S]{0,100}?ao|junto\s+ao|perante\s+o|no|ao|banco)\s+(Banco\s+do\s+Brasil|BB|Caixa\s+Econ[oô]mica\s+Federal|CEF|Caixa)/i,
 
-    // Busca as contas de um processo. Devolve o HTML cru + o documento parseado.
-    async function buscarContas(numeroProcesso) {
-        if (!temGMXHR()) {
-            throw new Error('GM_xmlhttpRequest indisponível — falta @grant no pje_tools.user.js');
-        }
-        if (!numeroProcesso) throw new Error('número do processo vazio');
+        custas: [
+            /custas\s+de\s*(?:\|\s*)?R\$\s*([\d.,]+)/i,
+            /custas[\s\S]{0,100}?R\$\s*([\d.,]+)/i
+        ],
 
-        // Os campos de id vão vazios de propósito: o servidor resolve pelo
-        // número. Mandar valores de outro processo é o que produz resultado
-        // errado (foi observado em teste).
-        const corpo = 'contaSelecionada=&exibirTJSP=false'
-            + '&numeroProcesso=' + encodeURIComponent(String(numeroProcesso).trim())
-            + '&idProcesso=&numeroConta=';
+        honorariosAdvogadoAutor: [
+            /(?:libere-se|liber[eê]-se)\s+(?:ao|à|para\s+(?:o|a))\s+patrono\s+(?:da\s+parte\s+)?(?:autora?|reclamante|exequente)\s+seus\s+honor[aá]rios[\s\S]{0,80}?R\$\s*([\d.,]+)/i,
+            /honor[aá]rios[\s\S]{0,100}?(?:ao|do)\s+patrono\s+(?:da\s+parte\s+)?(?:autora?|reclamante|exequente)[\s\S]{0,80}?R\$\s*([\d.,]+)/i,
+            /honor[aá]rios\s+advocat[ií]cios[\s\S]{0,100}?(?:ao|à|para\s+(?:o|a))\s+(?:autor|autora|reclamante|exequente)[\s\S]{0,80}?R\$\s*([\d.,]+)/i
+        ],
 
-        const tReq = performance.now();
-        const r = await requisitar({
-            method: 'POST',
-            url: URL_BUSCAR,
-            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-            data: corpo,
-            timeout: 45000
-        });
-        const msReq = Math.round(performance.now() - tReq);
+        honorariosAdvogadoReclamada: [
+            /(?:libere-se|liber[eê]-se)\s+(?:ao|à|para\s+(?:o|a))\s+patrono\s+(?:da\s+parte\s+)?(?:reclamada|executada|r[eé]u?)\s+seus\s+honor[aá]rios[\s\S]{0,80}?R\$\s*([\d.,]+)/i,
+            /honor[aá]rios[\s\S]{0,100}?(?:ao|do)\s+patrono\s+(?:da\s+parte\s+)?(?:reclamada|executada|r[eé]u?)[\s\S]{0,80}?R\$\s*([\d.,]+)/i,
+            /honor[aá]rios\s+advocat[ií]cios[\s\S]{0,100}?(?:ao|à|para\s+(?:o|a))\s+(?:reclamada|executada|r[eé]u)[\s\S]{0,80}?R\$\s*([\d.,]+)/i
+        ],
 
-        if (r.status !== 200) throw new Error('POST /buscar devolveu HTTP ' + r.status);
+        honorariosAdvogadoGenerico: [
+            /honor[aá]rios\s+advocat[ií]cios[\s\S]{0,150}?R\$\s*([\d.,]+)/i,
+            /honor[aá]rios\s+sucumbenciais[\s\S]{0,150}?R\$\s*([\d.,]+)/i
+        ],
 
-        const doc = new DOMParser().parseFromString(r.responseText, 'text/html');
+        honorariosPericiais: [
+            /(?:libere-se|liber[eê]-se)\s+(?:ao|à|para\s+(?:o|a))\s+perit[oa][\s\S]{0,100}?seus\s+honor[aá]rios[\s\S]{0,80}?R\$\s*([\d.,]+)/gi,
+            /honor[aá]rios\s+periciais[\s\S]{0,180}?R\$\s*([\d.,]+)/gi,
+            /honor[aá]rios\s+(?:periciais\s+)?t[eé]cnicos[\s\S]{0,120}?R\$\s*([\d.,]+)/gi,
+            /honor[aá]rios\s+m[eé]dicos[\s\S]{0,120}?R\$\s*([\d.,]+)/gi,
+            /honor[aá]rios\s+(?:periciais\s+)?cont[aá]beis[\s\S]{0,120}?R\$\s*([\d.,]+)/gi
+        ],
 
-        // Login expirado devolve a tela sem a tabela de contas.
-        if (!doc.getElementById('form_movimentacao_conta') && !doc.getElementById('table_contas')) {
-            throw new Error('resposta sem o formulário de contas — sessão do Alvará expirada?');
-        }
+        peritoNome: [
+            /(?:libere-se|liber[eê]-se)\s+(?:ao|à|para\s+(?:o|a))\s+perit[oa](?:\s+(?:cont[aá]bil|m[eé]dic[oa]|t[eé]cnic[oa]|grafot[eé]cnic[oa]|do\s+ju[ií]zo))?\s+([A-ZÀ-ÿ][a-zà-ÿ]+(?:\s+(?:de|da|do|das|dos|[A-ZÀ-ÿ][a-zà-ÿ]+))*?)(?=\s+seus\s+honor[aá]rios|\s*,|\s*$)/i,
+            /honor[aá]rios\s+periciais[\s\S]{0,240}?(?:em favor de|para o perito|para a perita|para)\s+([A-ZÀ-ÿ][a-zà-ÿ]+(?:\s+(?:de|da|do|das|dos|[A-ZÀ-ÿ][a-zà-ÿ]+)){1,5})/i,
+            /(?:perito|perita|perícia)[\s\S]{0,160}?nome\s*:?\s*([A-ZÀ-ÿ][a-zà-ÿ]+(?:\s+[A-ZÀ-ÿ][a-zà-ÿ]+){1,5})/i
+        ]
+    };
 
-        return { html: r.responseText, doc, msReq };
-    }
-
-    // Busca o saldo de UMA conta — endpoint da conta, não das parcelas.
-    //
-    // É o mesmo que o site chama em carregarContasAjax (av.md:3076):
-    //     GET /pages/relatorios/extrato/conta/obterSaldo/{idConta}
-    // e devolve valorSaldoCorrigido / valorSaldoCorrigidoFormatado, que é o
-    // "Valor Disponível" da conta. Uma requisição, sem olhar parcela alguma.
-    //
-    // Devolve null se não der para ler (código de erro, resposta ruim).
-    async function saldoContaApi(idConta) {
-        const r = await requisitar({
-            method: 'GET',
-            url: URL_SALDO_CONTA + '/' + idConta + '?_=' + Date.now(),
-            headers: { 'X-Requested-With': 'XMLHttpRequest' },
-            timeout: 30000
-        });
-        if (r.status !== 200) return null;
-
-        let json;
-        try { json = JSON.parse(r.responseText); } catch (e) { return null; }
-        if (!json || String(json.codigoRetorno) !== '0') return null;
-
-        const texto = json.valorSaldoCorrigidoFormatado;
-        const valor = typeof json.valorSaldoCorrigido === 'number'
-            ? json.valorSaldoCorrigido
-            : parseMoeda(texto);
-
-        return {
-            texto: texto || formatarBRL(valor),
-            valor: valor,
-            agendadoTexto: json.valorCapitalAgendadoFormatado || '',
-            bloqueadoTexto: json.valorCapitalBloqueadoFormatado || '',
-            depositadoTexto: json.valorDepositoOriginalFormatado || ''
-        };
-    }
-
-    // Busca uma página de parcelas. Devolve { dados, fim }.
-    async function umaPaginaParcelas(idConta, pagina) {
-        const r = await requisitar({
-            method: 'GET',
-            url: URL_PARCELAS + '/' + idConta + '/parcelas/' + pagina + '/3?_=' + Date.now(),
-            headers: { 'X-Requested-With': 'XMLHttpRequest' },
-            timeout: 30000
-        });
-        if (r.status !== 200) return { dados: [], fim: true };
-
-        let json;
-        try { json = JSON.parse(r.responseText); } catch (e) { return { dados: [], fim: true }; }
-        if (!json) return { dados: [], fim: true };
-        if (json.emptyList !== undefined) return { dados: [], fim: true };
-
-        const arr = Array.isArray(json) ? json : [json];
-        return { dados: arr, fim: arr.length === 0 };
-    }
-
-    // Parcelas de uma conta, paginando até vir {emptyList:true}.
-    // Chamada apenas para contas que têm saldo — nas demais não há o que
-    // expandir, e o HTML já basta.
-    async function parcelasContaApi(idConta) {
-        const todas = [];
-        for (let pagina = 0; pagina < MAX_PAGINAS_PARCELAS; pagina++) {
-            const res = await umaPaginaParcelas(idConta, pagina);
-            if (res.fim) break;
-            todas.push(...res.dados);
-        }
-        return todas;
-    }
-
-    // Extrai, do HTML do POST, a lista de contas com seus depósitos.
-    // Data e depositante só existem aqui — a API devolve apenas valores.
-    function extrairContasDoHtml(doc) {
-        const contas = [];
-
-        doc.querySelectorAll('tr[id^="linhaConta_"]').forEach(tr => {
-            const m = tr.id.match(/linhaConta_(\d+)/);
-            if (!m) return;
-            const idConta = m[1];
-
-            // Número da conta: segunda coluna (a primeira é o ícone).
-            const numeroConta = (tr.querySelector('td:nth-child(2)')?.textContent || '').trim();
-            const status = (tr.querySelector('td[id^="td_status"]')?.textContent || '').trim();
-
-            // ATENÇÃO: td_saldo_conta_ é o DEPOSITADO total, não o saldo.
-            const depositadoTxt = (tr.querySelector('td[id^="td_saldo_conta_"]')?.textContent || '').trim();
-
-            // td_saldo_corrigido_conta_ é o VALOR DISPONÍVEL. Ele vem de dois
-            // jeitos (av.md:3056):
-            //   - com o valor já dentro          -> não precisa consultar nada
-            //   - com um <img> ("Atualizar")     -> o servidor pede consulta
-            const tdDisp = tr.querySelector('td[id^="td_saldo_corrigido_conta_"]');
-            const temImg = !!(tdDisp && tdDisp.querySelector('img'));
-            const disponivelTxt = tdDisp ? (tdDisp.textContent || '').trim() : '';
-
-            // Parcelas: cada <tr id="linhaParcela_{idConta}_{idParcela}">
-            //
-            // As células de valor são localizadas pelo ID, não pelo índice: o
-            // parse do HTML desalinha as colunas (a linha perde o <td> do
-            // ícone e o restante escorrega), então tds[5] pode não ser o
-            // depositado. O id é estável; o índice não é.
-            //
-            // Data e depositante não têm id no HTML, mas vêm nas posições 2 e
-            // 3 — antes das colunas de valor, que são as que escorregam.
-            const parcelas = [];
-            doc.querySelectorAll('tr[id^="linhaParcela_' + idConta + '_"]').forEach(lp => {
-                const mp = lp.id.match(/linhaParcela_\d+_(\d+)/);
-                if (!mp) return;
-                const tds = lp.querySelectorAll('td');
-                if (tds.length < 6) return;
-
-                const txt = sel => (lp.querySelector(sel)?.textContent || '').trim();
-
-                parcelas.push({
-                    idParcela: mp[1],
-                    numero: (tds[1].textContent || '').trim(),
-                    data: (tds[2].textContent || '').trim(),
-                    depositante: (tds[3].textContent || '').trim(),
-                    cpfCnpj: (tds[4].textContent || '').trim(),
-                    depositadoTexto: txt('td[id^="td_saldo_parcela_depositado_"]'),
-                    // Vazio no HTML: o site preenche via AJAX depois. A API é
-                    // a única fonte desse valor.
-                    disponivelTexto: txt('td[id^="td_saldo_parcela_saldo_"]')
-                });
-            });
-
-            contas.push({
-                idConta,
-                numeroConta,
-                status,
-                depositadoTexto: depositadoTxt,
-                disponivelTexto: disponivelTxt,
-                // true só quando a célula veio preenchida com valor — se veio
-                // com <img>, o saldo tem de ser consultado.
-                temValorNoHtml: !temImg && parseMoeda(disponivelTxt) > 0,
-                parcelas
-            });
-        });
-
-        return contas;
-    }
-
-    // Junta HTML + API.
-    //
-    // O VALOR DISPONÍVEL DA CONTA, em três situações (av.md:3056):
-    //
-    //   1. A célula td_saldo_corrigido_conta_* já vem com o valor no HTML.
-    //      Nesse caso o site não faz requisição nenhuma — e nós também não.
-    //
-    //   2. A célula vem com <img> (ícone "Atualizar"). É o servidor dizendo
-    //      "consulte na hora". Aí o site chama
-    //          GET .../extrato/conta/obterSaldo/{idConta}
-    //      que devolve o saldo da CONTA em uma única requisição, sem
-    //      parcela alguma. É esse caminho que usamos.
-    //
-    //   3. Se esse endpoint falhar, aí sim caímos nas parcelas.
-    //
-    // As parcelas servem só para a discriminação dos depósitos na saída —
-    // nunca para descobrir se há saldo.
-    async function saldosCompletos(numeroProcesso) {
-        const { doc, msReq } = await buscarContas(numeroProcesso);
-        const contas = extrairContasDoHtml(doc);
-
-        contas.forEach(c => {
-            c.depositadoValor = parseMoeda(c.depositadoTexto);
-        });
-
-        logSiscondj(contas.length, 'conta(s) | rede', msReq + 'ms');
-
-        for (const conta of contas) {
-            await completarConta(conta);
-        }
-
-        return contas;
-    }
-
-    // tol = meio centavo: os valores têm 2 casas, diferença real é ≥ 1 centavo.
-    const TOLERANCIA = 0.005;
-
-    // Completar UMA conta.
-    //
-    // Ordem (o mais barato primeiro, e o caro só para enriquecer):
-    //   1. SALDO — O valor disponível, numa requisição:
-    //        a. se a célula do HTML já tem o valor, usa (zero requisição)
-    //        b. senão GET obterSaldo/{idConta} (uma requisição)
-    //   2. PARCELAS — só para saber QUAIS depósitos formam aquele saldo
-    //      (data e depositante, que não existem no endpoint da conta).
-    //      Percorre da ÚLTIMA página para a primeira e para assim que a soma
-    //      iguala o valor já confirmado no passo 1 — não há o que procurar
-    //      depois disso.
-    //
-    // O passo 2 pode falhar sem prejuízo: o saldo já está certo, só a
-    // discriminação fica pendente.
-    async function completarConta(conta) {
-        const n = conta.parcelas.length;
-        const totalPaginas = Math.ceil(n / 3);
-
-        // ── 1. SALDO ──
-        let origemSaldo = 'html';
-        let valorSaldo = 0;
-
-        const doHtml = parseMoeda(conta.disponivelTexto);
-        if (conta.temValorNoHtml && doHtml > 0) {
-            valorSaldo = doHtml;
-        } else {
-            const api = await saldoContaApi(conta.idConta);
-            if (api) {
-                valorSaldo = api.valor;
-                origemSaldo = 'api-conta';
-            } else {
-                logSiscondj('conta', conta.numeroConta,
-                    '— obterSaldo falhou; saldo ficará incompleto');
-                origemSaldo = 'indisponivel';
+    function firstMatch(text, patterns) {
+        for (const pattern of patterns) {
+            const match = text.match(pattern);
+            if (match && match[1]) {
+                return match[1].trim();
             }
         }
-
-        conta.totalDisponivelValor = valorSaldo;
-        conta.totalDisponivelTexto = formatarBRL(valorSaldo);
-        conta.origemSaldo = origemSaldo;
-        conta.totalPaginas = totalPaginas;
-        conta.expandida = true;
-
-        // ── 2. PARCELAS (datas e depositantes) ──
-        // Só faz sentido se há saldo e se há parcela com depósito.
-        if (valorSaldo > 0) {
-            await casarParcelas(conta, totalPaginas, valorSaldo);
-        }
-    }
-
-    // Percorre as parcelas da ÚLTIMA página para a primeira, somando o saldo
-    // de cada uma, e para assim que bate o valor já confirmado.
-    //
-    // Como o alvo é conhecido, não é preciso varrer: no caso típico a última
-    // parcela já fecha (depósitos recentes são os que têm saldo) e paramos na
-    // primeira página.
-    async function casarParcelas(conta, totalPaginas, alvo) {
-        let acumulado = 0;
-        let paginasLidas = 0;
-
-        for (let k = totalPaginas - 1; k >= 0; k--) {
-            if (acumulado >= alvo - TOLERANCIA) break;
-
-            const res = await umaPaginaParcelas(conta.idConta, k);
-            if (res.fim) continue;
-            paginasLidas++;
-
-            for (const reg of res.dados) {
-                if (!reg) continue;
-                const idx = conta.parcelas.findIndex(p => String(p.idParcela) === String(reg.idParcela));
-                if (idx < 0) continue;
-                const p = conta.parcelas[idx];
-                const texto = reg.valorSaldoCorrigidoFormatado;
-                if (!texto) continue;
-                p.disponivelTexto = texto;
-                p.disponivelValor = parseMoeda(texto);
-                p.fonte = 'api';
-                acumulado += p.disponivelValor;
-            }
-        }
-
-        conta.parcelasSemSaldo = conta.parcelas.filter(p => !p.disponivelValor);
-        conta.paginasLidas = paginasLidas;
-        conta.parcelasFecharam = Math.abs(acumulado - alvo) < TOLERANCIA;
-
-        // Só avisa quando NÃO fecha: aí a discriminação pode estar incompleta.
-        if (!conta.parcelasFecharam) {
-            logSiscondj('conta', conta.numeroConta,
-                '— parcelas somam', formatarBRL(acumulado),
-                'mas o saldo é', formatarBRL(alvo), '(discriminação incompleta)');
-        }
-    }
-
-    function formatarBRL(n) {
-        try {
-            return Number(n).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
-        } catch (e) {
-            return 'R$ ' + (Number(n) || 0).toFixed(2).replace('.', ',');
-        }
-    }
-
-    // Monta o HTML de saída — mesmo formato do botão "Extrair saldo"
-    // (Script/alvara/saldo_extracao.js), que é a referência do projeto.
-    function montarSaidaHtml(contas) {
-        const hoje = new Date();
-        const dataConferencia = String(hoje.getDate()).padStart(2, '0') + '/'
-            + String(hoje.getMonth() + 1).padStart(2, '0') + '/' + hoje.getFullYear();
-
-        const pStyle = 'class="corpo" style="font-size:12pt;line-height:1.5;margin-left:0 !important;text-align:justify !important;text-indent:4.5cm;"';
-
-        // Só contas com valor disponível > 0 entram na saída.
-        const comSaldo = contas.filter(c => (c.totalDisponivelValor || 0) > 0);
-        if (!comSaldo.length) return null;
-
-        let html = '<p ' + pStyle + '>Data da conferência: ' + dataConferencia + '</p>';
-
-        comSaldo.forEach((conta, index) => {
-            html += '<p ' + pStyle + '>Conta judicial: ' + conta.numeroConta + '</p>';
-            html += '<p ' + pStyle + '>Total disponível: ' + formatarBRL(conta.totalDisponivelValor) + '</p>';
-
-            const depositos = conta.parcelas.filter(p => p.disponivelValor > 0 && p.data && p.depositante);
-            if (depositos.length) {
-                html += '<p ' + pStyle + '>Discriminação de depósitos disponíveis:</p>';
-                depositos.forEach(d => {
-                    html += '<p class="corpo" style="font-size:12pt;line-height:1.5;margin-left:1cm;text-align:justify !important;text-indent:4.5cm;">'
-                        + '• ' + d.data + ' - ' + d.depositante + ' - ' + formatarBRL(d.disponivelValor) + '</p>';
-                });
-            } else {
-                html += '<p ' + pStyle + '>(Consultar parcelas individuais - expandir detalhes na tela)</p>';
-            }
-
-            if (index < comSaldo.length - 1) {
-                html += '<p ' + pStyle + '><br data-cke-filler="true"></p>';
-            }
-        });
-
-        return html;
-    }
-
-    // ─────────────────────────────────────────────────────────────────
-    // NÚMERO DO PROCESSO
-    //
-    // A tela /detalhe do PJe NÃO traz o número na URL (só /processo/{id}).
-    // Mesmas fontes usadas pelo Argos (Script/modules/argos/argos.js:85):
-    // título da aba, .texto-numero-processo e, por último, a URL.
-    // ─────────────────────────────────────────────────────────────────
-    const RE_CNJ = /\d{7}-\d{2}\.\d{4}\.\d\.\d{2}\.\d{4}/;
-
-    function numeroProcessoDaPagina(doc) {
-        const d = doc || document;
-
-        const doTitulo = String(d.title || '').match(RE_CNJ);
-        if (doTitulo) return doTitulo[0];
-
-        const el = d.querySelector('.texto-numero-processo');
-        if (el) {
-            const m = String(el.textContent || '').match(RE_CNJ);
-            if (m) return m[0];
-        }
-
-        // Fallbacks: campo de formulário e a própria URL.
-        const campo = d.querySelector('#numeroProcesso');
-        if (campo && campo.value && RE_CNJ.test(campo.value)) {
-            return String(campo.value).match(RE_CNJ)[0];
-        }
-
-        const doHref = String((window.location && window.location.href) || '').match(RE_CNJ);
-        if (doHref) return doHref[0];
 
         return null;
     }
 
-    // ─────────────────────────────────────────────────────────────────
-    // ORQUESTRADOR DE EXTRAÇÃO
-    // ─────────────────────────────────────────────────────────────────
-    async function extrairDadosSiscondj() {
-        if (!ehSiscondj()) {
+    function allMatches(text, patterns) {
+        const result = [];
+
+        for (const pattern of patterns) {
+            const regex = new RegExp(pattern.source, pattern.flags);
+
+            let match;
+            while ((match = regex.exec(text)) !== null) {
+                if (match[1]) {
+                    result.push(match[1].trim());
+                }
+
+                if (!regex.global) break;
+            }
+        }
+
+        return result;
+    }
+
+    function extrairReferenciaDeposito(texto) {
+        const match = texto.match(
+            /dep[oó]sito\s+efetuado[\s\S]{0,120}?#\s*id\s*:\s*\[?\s*(\w+)\s*\]?/i
+        );
+
+        if (!match) {
             return {
-                sucesso: false,
-                erro: 'aba atual nao e do SISCONDJ',
-                origem: 'siscondj'
+                detectado: false,
+                id: '',
+                banco: ''
             };
         }
 
-        const tela = lerTela();
-        const contas = lerContasJudiciais();
-        const sucesso = Object.keys(tela).length > 0 || contas.length > 0;
+        // O match original termina no próprio id, então o trecho para buscar o
+        // banco precisa se estender além dele (o " - BB" vem depois do id).
+        const trecho = texto.slice(
+            match.index,
+            match.index + match[0].length + 60
+        );
 
-        logSiscondj('extracao concluida — contas encontradas:', contas.length);
+        const bancoMatch = trecho.match(
+            /#\s*id\s*:\s*\w+\s*-\s*([A-Za-zÀ-ÿ0-9]+(?:[ ._-][A-Za-zÀ-ÿ0-9]+)*)/i
+        );
 
         return {
-            sucesso,
-            tela,
-            contas,
-            origem: 'siscondj'
+            detectado: true,
+            id: match[1] || '',
+            banco: bancoMatch
+                ? bancoMatch[1].trim()
+                : ''
         };
     }
 
-    // Consulta externa (pelo módulo AUD)
-    async function consultarDocumento(documento) {
-        if (!Alv.siscon || typeof Alv.siscon.consultarDocumento !== 'function') {
-            throw new Error('Módulo de consulta SISCON não disponível.');
-        }
-        return Alv.siscon.consultarDocumento(documento);
+    function detectarPrimeiroPadrao(texto, patterns) {
+        return patterns.some(pattern => {
+            pattern.lastIndex = 0;
+            return pattern.test(texto);
+        });
     }
 
-    // Copia HTML para o clipboard.
-    //
-    // execCommand('copy') exige gesto do usuário, e o fluxo aqui é assíncrono
-    // (await na rede) — o navegador perde o vínculo e nega a cópia, o que
-    // acontecia de fato. GM_setClipboard não tem essa exigência, então é o
-    // caminho principal; execCommand fica como reserva. Mesmo padrão do
-    // infojud.js:1011.
-    function copiarHtml(html) {
-        if (!html) return false;
+    function extrairValorGenerico(texto, limite = 220) {
+        const match = texto.match(
+            new RegExp(
+                'R\\$\\s*([\\d.,]+)[\\s\\S]{0,' +
+                limite +
+                '}',
+                'i'
+            )
+        );
 
-        if (typeof GM_setClipboard === 'function') {
-            try {
-                GM_setClipboard(html, 'html');
-                return true;
-            } catch (e) {
-                try {
-                    const puro = document.createElement('div');
-                    puro.innerHTML = html;
-                    GM_setClipboard(puro.innerText, 'text');
-                    return true;
-                } catch (e2) {
-                    logSiscondj('GM_setClipboard falhou:', e2);
+        return match && match[1]
+            ? match[1].trim()
+            : '';
+    }
+
+    function extrairIdDepositoRelacionado(texto) {
+        const deposito = extrairReferenciaDeposito(texto);
+
+        if (deposito && deposito.detectado) {
+            return deposito;
+        }
+
+        const match = texto.match(
+            /(?:dep[oó]sito|guia|parcela|extrato)[\s\S]{0,100}?#\s*id\s*:\s*\[?\s*(\w+)\s*\]?/i
+        );
+
+        if (!match) {
+            return {
+                detectado: false,
+                id: '',
+                banco: ''
+            };
+        }
+
+        const trecho = texto.slice(
+            match.index,
+            match.index + match[0].length + 60
+        );
+
+        const bancoMatch = trecho.match(
+            /#\s*id\s*:\s*\w+\s*-\s*([A-Za-zÀ-ÿ0-9]+(?:[ ._-][A-Za-zÀ-ÿ0-9]+)*)/i
+        );
+
+        return {
+            detectado: true,
+            id: match[1] || '',
+            banco: bancoMatch
+                ? bancoMatch[1].trim()
+                : ''
+        };
+    }
+
+    function extrairProcessoDestino(texto) {
+        const match = texto.match(
+            /(?:processo\s+de\s+destino|outro\s+processo|para\s+os\s+autos)[\s\S]{0,100}?(\d{7}-\d{2}\.\d{4}\.\d\.\d{2}\.\d{4})/i
+        );
+
+        return match && match[1]
+            ? match[1]
+            : '';
+    }
+    function extrairValores(textoBruto) {
+        const texto = utils.normalizeText(textoBruto);
+
+        const credito = firstMatch(texto, REGEX.credito);
+
+        const creditoPorDepositoSemValor =
+            REGEX.depositoCreditoSemValor.some(pattern => {
+                pattern.lastIndex = 0;
+                return pattern.test(texto);
+            });
+
+        // Extrator estendido: cobre "depósito efetuado", "extrato de", guias e parcelas.
+        const depositoCredito = extrairIdDepositoRelacionado(texto);
+
+        const devolucaoReclamada = detectarPrimeiroPadrao(
+            texto,
+            REGEX.devolucaoReclamada
+        );
+
+        const transferenciaOutroProcesso = detectarPrimeiroPadrao(
+            texto,
+            REGEX.transferenciaOutroProcesso
+        );
+
+        // INSS: se recolhido diretamente em guia própria, NÃO registrar.
+        // Se houver menção ao total explícito ("total de R$ X"), registra apenas o total.
+        let inssTotal = 0;
+        const inssNegativo = REGEX.inssNegativo.test(texto);
+        let inssReclamante = '';
+        let inssReclamada = '';
+
+        if (!inssNegativo) {
+            const inssTotalDireto = firstMatch(texto, REGEX.inssTotalDireto);
+            if (inssTotalDireto) {
+                inssTotal = utils.parseMoney(inssTotalDireto);
+            } else {
+                inssReclamante = firstMatch(texto, REGEX.inssReclamante);
+                inssReclamada = firstMatch(texto, REGEX.inssReclamada);
+                inssTotal = (
+                    utils.parseMoney(inssReclamante) +
+                    utils.parseMoney(inssReclamada)
+                );
+            }
+        }
+
+        // FGTS: se recolhido em conta vinculada, NÃO registrar.
+        let fgtsValor = '';
+        let fgtsBanco = '';
+        const fgtsNegativo = REGEX.fgtsNegativo.test(texto);
+
+        if (!fgtsNegativo) {
+            const fgtsMatch = firstMatch(texto, REGEX.fgts);
+            if (fgtsMatch) {
+                fgtsValor = utils.formatMoney(fgtsMatch);
+                const bancoMatch = texto.match(REGEX.fgtsBanco);
+                const bancoRaw = bancoMatch ? bancoMatch[1] : '';
+                if (/brasil|bb/i.test(bancoRaw)) {
+                    fgtsBanco = 'Banco do Brasil';
+                } else if (/caixa|cef/i.test(bancoRaw)) {
+                    fgtsBanco = 'CEF';
+                } else {
+                    fgtsBanco = 'Banco do Brasil';
                 }
             }
         }
 
-        // Reserva: seleção + execCommand (só funciona dentro do gesto).
-        const div = document.createElement('div');
-        div.innerHTML = html;
-        div.style.cssText = 'position:absolute;left:-9999px;';
-        document.body.appendChild(div);
+        const custas = firstMatch(texto, REGEX.custas);
 
-        const range = document.createRange();
-        range.selectNodeContents(div);
-        const sel = window.getSelection();
-        sel.removeAllRanges();
-        sel.addRange(range);
+        // Honorários Advocatícios: distingue autor vs reclamada
+        const honAdvAutor = firstMatch(texto, REGEX.honorariosAdvogadoAutor);
+        const honAdvReclamada = firstMatch(texto, REGEX.honorariosAdvogadoReclamada);
+        const honAdvGenerico = firstMatch(texto, REGEX.honorariosAdvogadoGenerico);
 
-        let ok = false;
-        try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
-        if (document.body.contains(div)) document.body.removeChild(div);
-        sel.removeAllRanges();
-        return ok;
-    }
+        let honorariosAdvocaticiosAutor = honAdvAutor || '';
+        let honorariosAdvocaticiosReclamada = honAdvReclamada || '';
 
-    // Ação do botão no painel (roda na tela /detalhe do PJe).
-    // Devolve { copiado: bool, semSaldo: bool, contas, ms, chamadas }.
-    async function copiarSaldoProcesso(numeroProcesso) {
-        const t0 = performance.now();
-        const contas = await saldosCompletos(numeroProcesso);
-        const ms = Math.round(performance.now() - t0);
-
-        const html = montarSaidaHtml(contas);
-
-        // 1 POST + 1 obterSaldo por conta + as páginas de parcela lidas.
-        const chamadas = 1 + contas.reduce((s, c) => s
-            + (c.origemSaldo === 'api-conta' ? 1 : 0)
-            + (c.paginasLidas || 0), 0);
-
-        if (!html) {
-            logSiscondj('sem saldo disponível |', ms + 'ms');
-            return { copiado: false, semSaldo: true, contas, ms, chamadas };
+        if (!honorariosAdvocaticiosAutor && !honorariosAdvocaticiosReclamada && honAdvGenerico) {
+            honorariosAdvocaticiosAutor = honAdvGenerico;
         }
 
-        const ok = copiarHtml(html);
-        logSiscondj('saldo copiado:', ok, '|', ms + 'ms |', chamadas, 'chamada(s)');
-        return { copiado: ok, semSaldo: false, contas, ms, chamadas };
+        const honorariosPericiaisValores = allMatches(
+            texto,
+            REGEX.honorariosPericiais
+        );
+
+        const honorariosPericiaisTotal =
+            honorariosPericiaisValores.reduce(
+                (total, valor) => total + utils.parseMoney(valor),
+                0
+            );
+
+        const depositoRelacionado = extrairIdDepositoRelacionado(texto);
+
+        const valorDevolucao = devolucaoReclamada
+            ? (
+                firstMatch(texto, REGEX.credito) ||
+                extrairValorGenerico(texto)
+            )
+            : '';
+
+        const valorTransferencia = transferenciaOutroProcesso
+            ? extrairValorGenerico(texto)
+            : '';
+
+        return {
+            credito: credito
+                ? utils.formatMoney(credito)
+                : '',
+
+            creditoPorDepositoSemValor,
+
+            creditoOrigem: creditoPorDepositoSemValor
+                ? 'Depósito identificado sem valor monetário'
+                : credito
+                    ? 'Valor monetário identificado na decisão'
+                    : '',
+
+            deposito: depositoCredito,
+
+            devolucaoReclamada,
+
+            devolucaoReclamadaValor: valorDevolucao
+                ? utils.formatMoney(valorDevolucao)
+                : '',
+
+            devolucaoReclamadaDeposito: devolucaoReclamada
+                ? depositoRelacionado
+                : {
+                    detectado: false,
+                    id: '',
+                    banco: ''
+                },
+
+            transferenciaOutroProcesso,
+
+            transferenciaOutroProcessoValor: valorTransferencia
+                ? utils.formatMoney(valorTransferencia)
+                : '',
+
+            transferenciaOutroProcessoDeposito:
+                transferenciaOutroProcesso
+                    ? depositoRelacionado
+                    : {
+                        detectado: false,
+                        id: '',
+                        banco: ''
+                    },
+
+            transferenciaProcessoDestino:
+                transferenciaOutroProcesso
+                    ? extrairProcessoDestino(texto)
+                    : '',
+
+            inss: inssTotal > 0
+                ? utils.formatMoney(inssTotal)
+                : '',
+
+            fgts: fgtsValor,
+            fgtsBanco: fgtsBanco,
+
+            custas: custas
+                ? utils.formatMoney(custas)
+                : '',
+
+            honorariosAdvocaticios: honorariosAdvocaticiosAutor
+                ? utils.formatMoney(honorariosAdvocaticiosAutor)
+                : '',
+
+            honorariosAdvocaticiosAutor: honorariosAdvocaticiosAutor
+                ? utils.formatMoney(honorariosAdvocaticiosAutor)
+                : '',
+
+            honorariosAdvocaticiosReclamada: honorariosAdvocaticiosReclamada
+                ? utils.formatMoney(honorariosAdvocaticiosReclamada)
+                : '',
+
+            honorariosPericiais: honorariosPericiaisTotal > 0
+                ? utils.formatMoney(honorariosPericiaisTotal)
+                : '',
+
+            peritoNome: (function () {
+                let nome = firstMatch(texto, REGEX.peritoNome) || '';
+
+                // Remove sufixos como "seus honorários" e preposições/conectivos
+                nome = nome.replace(/\s+seus\s+honor[aá]rios.*$/i, '').trim();
+                const limpo = nome
+                    .replace(/\s+(?:em|para|de|do|da|dos|das|a|o|e)$/i, '')
+                    .trim();
+
+                return limpo;
+            })(),
+
+            creditoParcialDeposito:
+                /parte\s+de\s+(?:seu|meu)\s+cr[eé]dito/i.test(texto),
+
+            detalhes: {
+                inssReclamante: inssReclamante || '',
+                inssReclamada: inssReclamada || '',
+                honorariosPericiais: honorariosPericiaisValores
+            }
+        };
+    }
+    function limparTextoExtraido(texto) {
+        return String(texto || '')
+            .replace(/\u00a0/g, ' ')
+            .replace(/\r/g, '\n')
+            .replace(/[ \t]+/g, ' ')
+            .replace(/\n{3,}/g, '\n\n')
+            .trim();
     }
 
-    Alv.siscondj = Alv.siscondj || {};
-    Object.assign(Alv.siscondj, {
-        CONFIG,
-        ehSiscondj,
-        logSiscondj,
-        parseMoeda,
-        formatarBRL,
-        valorDoCampo,
-        lerTela,
-        lerContasJudiciais,
-        lerParcelasConta,
-        extrairDadosSiscondj,
-        consultarDocumento,
-        numeroProcessoDaPagina,
-        // camada de API
-        temGMXHR,
-        buscarContas,
-        parcelasContaApi,
-        extrairContasDoHtml,
-        saldosCompletos,
-        montarSaidaHtml,
-        copiarSaldoProcesso
-    });
+    function textoVisivelDoElemento(elemento) {
+        if (!elemento) {
+            return '';
+        }
+
+        return limparTextoExtraido(
+            elemento.innerText ||
+            elemento.textContent ||
+            ''
+        );
+    }
+
+    function textoDeDocumentoHtml() {
+        const seletores = [
+            'mat-card.container-html',
+            '.visualizador-html',
+            '.conteudo-html',
+            '.documento-html',
+            '[class*="container-html"]',
+            '[class*="visualizador-html"]',
+            '[class*="documento-html"]'
+        ];
+
+        for (const seletor of seletores) {
+            const elemento =
+                document.querySelector(seletor);
+
+            const texto =
+                textoVisivelDoElemento(elemento);
+
+            if (texto.length > 40) {
+                return texto;
+            }
+        }
+
+        const candidatos = Array.from(
+            document.querySelectorAll(
+                'main, article, mat-card, section, div'
+            )
+        );
+
+        const textos = candidatos
+            .map(textoVisivelDoElemento)
+            .filter(texto => texto.length > 40)
+            .sort((a, b) => b.length - a.length);
+
+        return textos[0] || '';
+    }
+
+    function textoDeIframeHtml() {
+        const iframes = Array.from(
+            document.querySelectorAll('iframe')
+        );
+
+        for (const iframe of iframes) {
+            try {
+                const doc =
+                    iframe.contentDocument ||
+                    iframe.contentWindow?.document;
+
+                if (!doc) {
+                    continue;
+                }
+
+                const texto = limparTextoExtraido(
+                    doc.body?.innerText ||
+                    doc.body?.textContent ||
+                    ''
+                );
+
+                if (texto.length > 40) {
+                    return texto;
+                }
+            } catch (error) {
+                logDiagnostico(
+                    'iframe inacessível por política do navegador:',
+                    error.message
+                );
+            }
+        }
+
+        return '';
+    }
+
+    function textoDeObjectPdf() {
+        const objetos = Array.from(
+            document.querySelectorAll(
+                'object.conteudo-pdf, object[type="application/pdf"], object'
+            )
+        );
+
+        for (const objeto of objetos) {
+            const textoFallback =
+                textoVisivelDoElemento(objeto);
+
+            if (textoFallback.length > 40) {
+                return textoFallback;
+            }
+        }
+
+        return '';
+    }
+
+    function textoDeEmbedPdf() {
+        const embeds = Array.from(
+            document.querySelectorAll(
+                'embed[type="application/pdf"], embed'
+            )
+        );
+
+        for (const embed of embeds) {
+            const textoFallback =
+                textoVisivelDoElemento(embed);
+
+            if (textoFallback.length > 40) {
+                return textoFallback;
+            }
+        }
+
+        return '';
+    }
+
+    function textoDeSelecaoAtual() {
+        const selecao =
+            window.getSelection?.()?.toString() || '';
+
+        return limparTextoExtraido(selecao);
+    }
+
+    function obterTextoDocumentoAtual() {
+        const fontes = [
+            {
+                nome: 'HTML do visualizador',
+                obter: textoDeDocumentoHtml
+            },
+            {
+                nome: 'iframe do visualizador',
+                obter: textoDeIframeHtml
+            },
+            {
+                nome: 'fallback do object PDF',
+                obter: textoDeObjectPdf
+            },
+            {
+                nome: 'fallback do embed PDF',
+                obter: textoDeEmbedPdf
+            },
+            {
+                nome: 'seleção atual',
+                obter: textoDeSelecaoAtual
+            }
+        ];
+
+        for (const fonte of fontes) {
+            try {
+                const texto = limparTextoExtraido(
+                    fonte.obter()
+                );
+
+                if (texto.length > 40) {
+                    logDiagnostico(
+                        'texto extraído por:',
+                        fonte.nome,
+                        'caracteres:',
+                        texto.length
+                    );
+
+                    return texto;
+                }
+            } catch (error) {
+                logAviso(
+                    'falha na fonte de extração:',
+                    fonte.nome,
+                    error.message
+                );
+            }
+        }
+
+        return '';
+    }
+
+    async function aguardarTextoDocumentoAtual(
+        timeout = 10000
+    ) {
+        const inicio = Date.now();
+
+        while (Date.now() - inicio < timeout) {
+            const texto =
+                obterTextoDocumentoAtual();
+
+            if (texto.length > 40) {
+                return texto;
+            }
+
+            await new Promise(resolve => {
+                setTimeout(resolve, 300);
+            });
+        }
+
+        return '';
+    }
+
+    async function extrairDocumentoAtualLocal() {
+        try {
+            const texto =
+                await aguardarTextoDocumentoAtual(10000);
+
+            if (!texto) {
+                return {
+                    sucesso: false,
+                    erro:
+                        'Nenhum texto foi localizado no documento atual. ' +
+                        'Abra a decisão/minuta na timeline e aguarde o ' +
+                        'conteúdo aparecer antes de clicar em Alvará.'
+                };
+            }
+
+            return {
+                sucesso: true,
+                conteudo_bruto: texto,
+                conteudo: texto,
+                origem: 'extrator incorporado'
+            };
+        } catch (error) {
+            console.error(
+                '[PjeAlvara] erro no extrator incorporado:',
+                error
+            );
+
+            return {
+                sucesso: false,
+                erro: error.message ||
+                    'Erro desconhecido no extrator incorporado.'
+            };
+        }
+    }
+
+    async function obterTextoDecisao() {
+        // Preferência 1: extrator canônico do projeto (Script/core/extrair.js,
+        // carregado via @require OU pelo loader.js do pjetools) — suporta PDF
+        // via pdf.js e API (window.pjeExtrair / window.pjeExtrairApi).
+        const extractor =
+            window.pjeExtrair ||
+            window.PjeExtrair;
+
+        if (typeof extractor === 'function') {
+            logDiagnostico(
+                'usando extrator externo:',
+                extractor.name || 'função anônima'
+            );
+
+            let resultado;
+
+            try {
+                resultado = await extractor();
+            } catch (error) {
+                throw new Error(
+                    'Erro ao chamar o extrator externo: ' +
+                    error.message
+                );
+            }
+
+            if (!resultado || resultado.sucesso === false) {
+                throw new Error(
+                    resultado?.erro ||
+                    'O extrator externo não retornou conteúdo.'
+                );
+            }
+
+            return resultado.conteudo_bruto ||
+                resultado.conteudo ||
+                '';
+        }
+
+        logDiagnostico(
+            'window.pjeExtrair não disponível; usando extrator incorporado.'
+        );
+
+        const resultadoLocal =
+            await extrairDocumentoAtualLocal();
+
+        if (!resultadoLocal.sucesso) {
+            throw new Error(
+                resultadoLocal.erro ||
+                'Não foi possível extrair o texto da decisão.'
+            );
+        }
+
+        return resultadoLocal.conteudo_bruto ||
+            resultadoLocal.conteudo ||
+            '';
+    }
+
+    // ═══════════════════════════════════════════════════════════
+    // DADOS DO PROCESSO VIA API (mesma lógica do hcalc-prep.js)
+    // pje-comum-api: /partes → polos + advogados (representantes)
+    // ═══════════════════════════════════════════════════════════
+
+    Alv.extracao = {
+        REGEX: REGEX,
+        extrairValores: extrairValores,
+        obterTextoDecisao: obterTextoDecisao,
+        extrairDocumentoAtualLocal: extrairDocumentoAtualLocal,
+        obterTextoDocumentoAtual: obterTextoDocumentoAtual,
+        extrairReferenciaDeposito: extrairReferenciaDeposito,
+        extrairProcessoDestino: extrairProcessoDestino
+    };
+})();
+;
+
+// ═══ [Script/alvara/dados_processo.js] ═══
+// Script/alvara/dados_processo.js - dados do processo via pje-comum-api
+// (mesma logica do hcalc-prep.js) + regras de preenchimento automatico.
+(function () {
+    'use strict';
+
+    const Alv = (window.Alv = window.Alv || {});
+    const logAviso = Alv.log.aviso;
+    function obterProcessoId() {
+        const match = window.location.pathname.match(
+            /\/processo\/(\d+)\/detalhe(?:\/|$)/i
+        );
+
+        return match ? match[1] : '';
+    }
+    function _xsrfToken() {
+        const cookie = document.cookie
+            .split(';')
+            .map(s => s.trim())
+            .find(s => s.toLowerCase().startsWith('xsrf-token='));
+
+        return cookie
+            ? decodeURIComponent(cookie.split('=').slice(1).join('='))
+            : '';
+    }
+
+    function _apiHeaders(accept) {
+        const h = {
+            'Accept': accept || 'application/json',
+            'Content-Type': 'application/json',
+            'X-Grau-Instancia': '1'
+        };
+
+        const x = _xsrfToken();
+        if (x) h['X-XSRF-TOKEN'] = x;
+
+        return h;
+    }
+
+    function _apiIdProcesso() {
+        const m = window.location.pathname.match(/\/processo\/(\d+)/) ||
+            window.location.search.match(/processo=(\d+)/i);
+
+        return m ? m[1] : null;
+    }
+
+    function _apiBase() {
+        return location.origin + '/pje-comum-api/api/processos/id/' + _apiIdProcesso();
+    }
+
+    async function _apiGet(url) {
+        const resp = await fetch(url, {
+            method: 'GET',
+            credentials: 'include',
+            headers: _apiHeaders()
+        });
+
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}: ${url}`);
+
+        const txt = await resp.text();
+
+        try { return JSON.parse(txt); } catch (_) { return txt; }
+    }
+
+    function _shapePartes(dados) {
+        const flatten = (partes, tipo) => (partes || []).map((p, idx) => ({
+            nome: (p.nome || '').trim(),
+            cpfcnpj: p.documento || '',
+            tipo,
+            ordem: `${idx + 1}ª`,
+            representantes: (p.representantes || []).map(r => ({
+                nome: (r.nome || '').trim(),
+                oab: r.numeroOab || '',
+                cpfcnpj: r.documento || r.cpfCnpj || '',
+                tipo: r.tipo || ''
+            }))
+        }));
+
+        return {
+            ativo: flatten(dados.ATIVO, 'AUTOR'),
+            passivo: flatten(dados.PASSIVO, 'REU'),
+            outros: flatten(dados.TERCEIROS, 'TERCEIRO')
+        };
+    }
+
+    let _dadosProcessoCache = null;
+
+    async function buscarDadosProcesso() {
+        // Sempre consulta a API (dados sempre corretos) e devolve
+        // { processoId, numero, partes: { ativo, passivo, outros }, consultadoEm }.
+        const id = _apiIdProcesso();
+
+        if (!id) {
+            logAviso('sem id de processo na URL; dados do processo indisponíveis.');
+            return null;
+        }
+
+        let numero = null;
+        let partes = { ativo: [], passivo: [], outros: [] };
+
+        try {
+            const meta = await _apiGet(_apiBase());
+            numero = (meta && (meta.numeroProcesso || meta.numero)) || null;
+        } catch (error) {
+            logAviso('metadados do processo indisponíveis:', error.message);
+        }
+
+        try {
+            const raw = await _apiGet(_apiBase() + '/partes');
+            partes = _shapePartes(raw);
+        } catch (error) {
+            logAviso('partes do processo indisponíveis:', error.message);
+        }
+
+        let peritos = [];
+
+        try {
+            const rawPeritos = await _apiGet(_apiBase() + '/peritos');
+            peritos = _shapePeritos(rawPeritos, partes);
+        } catch (error) {
+            logAviso('peritos do processo indisponíveis via endpoint; tentando partes:', error.message);
+        }
+
+        if (!peritos.length) {
+            peritos = _shapePeritos(null, partes);
+        }
+
+        _dadosProcessoCache = {
+            processoId: id,
+            numero,
+            partes,
+            peritos,
+            consultadoEm: new Date().toISOString()
+        };
+
+        return _dadosProcessoCache;
+    }
+
+    // Peritos: aceita array de strings, objetos {nome|pessoa.nome, documento}
+    // ou fallback nos TERCEIROS marcados como perito na resposta de /partes.
+    function _shapePeritos(raw, partes) {
+        const nomes = [];
+
+        if (Array.isArray(raw)) {
+            for (const p of raw) {
+                if (typeof p === 'string') {
+                    nomes.push({ nome: p.trim(), cpfcnpj: '' });
+                    continue;
+                }
+
+                const nome = (p && (p.nome || (p.pessoa && p.pessoa.nome)) || '').trim();
+                const doc = (p && (p.documento || (p.pessoa && p.pessoa.documento)) || '').trim();
+
+                if (nome) {
+                    nomes.push({ nome, cpfcnpj: doc });
+                }
+            }
+        }
+
+        if (!nomes.length && partes) {
+            for (const p of (partes.outros || [])) {
+                const tipo = (p.tipo || '').toLowerCase();
+                const nomeParte = (p.nome || '').toLowerCase();
+
+                if (tipo.includes('perito') || nomeParte.includes('perito')) {
+                    nomes.push({ nome: p.nome, cpfcnpj: p.cpfcnpj || '' });
+                }
+            }
+        }
+
+        return nomes;
+    }
+
+    function primeiraPerito(dados) {
+        if (!dados || !Array.isArray(dados.peritos)) return null;
+
+        return dados.peritos[0] || null;
+    }
+
+    function primeiraParte(dados, polo) {
+        if (!dados) return null;
+
+        const lista = polo === 'PASSIVO'
+            ? dados.partes.passivo
+            : dados.partes.ativo;
+
+        return (lista && lista[0]) || null;
+    }
+
+    function primeiroAdvogado(dados, polo) {
+        if (!dados) return null;
+
+        const lista = polo === 'PASSIVO'
+            ? dados.partes.passivo
+            : dados.partes.ativo;
+
+        for (const parte of (lista || [])) {
+            const adv = (parte.representantes || [])[0];
+
+            if (adv && adv.nome) {
+                return { ...adv, parteNome: parte.nome };
+            }
+        }
+
+        return null;
+    }
+
+    function preencherDestinatario(item, dados, polo, usarAdvogado) {
+        const alvo = usarAdvogado
+            ? primeiroAdvogado(dados, polo)
+            : primeiraParte(dados, polo);
+
+        if (alvo && alvo.nome) {
+            item.destinatarioNome = alvo.nome;
+            item.destinatarioDocumento = alvo.cpfcnpj || '';
+        }
+
+        return item;
+    }
+
+    function obterDadosProcessoCache() {
+        return _dadosProcessoCache;
+    }
+
+    // Regras de preenchimento automático por tipo de verba (detectada OU adicionada):
+    //  - Crédito do exequente: beneficiário = polo ativo; se destino é conta do
+    //    advogado/escritório → Nome e CPF do PRIMEIRO advogado do autor.
+    //  - Devolução à reclamada: beneficiário = polo passivo; procurador da
+    //    reclamada → primeiro advogado do passivo.
+    //  - Honorários advocatícios (autor): sempre o primeiro advogado do autor.
+    //  - Honorários advocatícios (reclamada): primeiro advogado da reclamada.
+    //  - Honorários periciais: se a decisão detectou a verba mas NÃO nomeou o
+    //    perito, preenche com o primeiro perito dos dados da API. Se a decisão
+    //    nomeou, o nome extraído prevalece (e busca CPF/dados se houver correspondência).
+    function aplicarPreenchimentoAutomatico(item, dados) {
+        if (!dados) return item;
+
+        if (item.id === 'credito' || item.tipo === 'Crédito do exequente') {
+            if ((item.destinoTipo || '').includes('reclamante')) {
+                preencherDestinatario(item, dados, 'ATIVO', false);
+            } else {
+                preencherDestinatario(item, dados, 'ATIVO', true);
+            }
+        }
+
+        if (item.id === 'devolucao-reclamada' || item.tipo === 'Devolução à reclamada') {
+            if ((item.destinoTipo || '').includes('procurador')) {
+                preencherDestinatario(item, dados, 'PASSIVO', true);
+            } else {
+                preencherDestinatario(item, dados, 'PASSIVO', false);
+            }
+        }
+
+        if (item.id === 'honorarios-advocaticios-reclamada' || item.tipo === 'Honorários advocatícios (reclamada)') {
+            preencherDestinatario(item, dados, 'PASSIVO', true);
+        }
+
+        if (item.id === 'honorarios-advocaticios' || item.tipo === 'Honorários advocatícios' || item.tipo === 'Honorários advocatícios (autor)') {
+            preencherDestinatario(item, dados, 'ATIVO', true);
+        }
+
+        if (item.id === 'honorarios-periciais' || item.tipo === 'Honorários periciais') {
+            const peritosMap = obterListaPeritos();
+
+            function buscarDadosPerito(termo) {
+                if (!termo) return null;
+                const limpo = termo.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim();
+                for (const [nome, dadosPerito] of Object.entries(peritosMap)) {
+                    const nomeLimpo = nome.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim();
+                    if (nomeLimpo.includes(limpo) || limpo.includes(nomeLimpo)) {
+                        return { nome, dados: dadosPerito };
+                    }
+                    const partes = nomeLimpo.split(/\s+/).filter(p => p.length > 4);
+                    if (partes.some(p => limpo.includes(p))) {
+                        return { nome, dados: dadosPerito };
+                    }
+                }
+                return null;
+            }
+
+            let match = null;
+            if (item.perito) {
+                match = buscarDadosPerito(item.perito);
+            }
+            if (!match && Array.isArray(dados.peritos)) {
+                for (const p of dados.peritos) {
+                    match = buscarDadosPerito(p.nome);
+                    if (match) break;
+                }
+            }
+
+            if (match) {
+                item.perito = match.nome;
+                item.dados = item.dados || {};
+                if (match.dados.banco) item.dados.banco = match.dados.banco;
+                if (match.dados.agencia) item.dados.agencia = match.dados.agencia;
+                if (match.dados.conta) item.dados.conta = match.dados.conta;
+                if (!item.dados.tipoConta && match.dados.conta) item.dados.tipoConta = 'Corrente';
+            } else if (item.perito) {
+                // Tenta associar com os dados de peritos da API
+                const peritosLista = Array.isArray(dados.peritos) ? dados.peritos : [];
+                const peritoEncontrado = peritosLista.find(p => {
+                    const nomeP = (p.nome || '').toLowerCase();
+                    const nomeItem = item.perito.toLowerCase();
+                    return nomeP.includes(nomeItem) || nomeItem.includes(nomeP);
+                });
+                if (peritoEncontrado) {
+                    item.perito = peritoEncontrado.nome;
+                    if (peritoEncontrado.cpfcnpj) {
+                        item.destinatarioDocumento = peritoEncontrado.cpfcnpj;
+                    }
+                }
+            } else {
+                const perito = primeiraPerito(dados);
+                if (perito && perito.nome) {
+                    item.perito = perito.nome;
+                    if (perito.cpfcnpj) {
+                        item.destinatarioDocumento = perito.cpfcnpj;
+                    }
+                }
+            }
+        }
+
+        return item;
+    }
+
+    const PERITOS_AUD_BASE = {
+        "ROGERIO APARECIDO ROSA": { banco: "001 — Banco do Brasil", agencia: "1832", conta: "160235-7" },
+        "REGIANE SOUZA ROCHA SILVA": { banco: "001 — Banco do Brasil", agencia: "0717", conta: "127844-4" },
+        "CARLOS IRAYBA CREMONINI": { banco: "341 — Itaú Unibanco", agencia: "8215", conta: "13827-5" },
+        "ALEXANDRE MARCOS INACO CIRINO": { banco: "237 — Banco Bradesco", agencia: "2677", conta: "0049115-2" },
+        "ALLAN STRUCK PINHEIRO": { banco: "001 — Banco do Brasil", agencia: "1563", conta: "30305-4" },
+        "MARIANA ACCARDO DE MORAES FONTES": { banco: "341 — Itaú Unibanco", agencia: "3768", conta: "39697-4" },
+        "VLADIA JUOZEPAVICIUS GONÇALVES": { banco: "", agencia: "", conta: "" }
+    };
+
+    function obterListaPeritos() {
+        const dinamico = (window.AUD_DATA && window.AUD_DATA.PR) ||
+                         (typeof unsafeWindow !== 'undefined' && unsafeWindow.AUD_DATA && unsafeWindow.AUD_DATA.PR) ||
+                         {};
+        return Object.assign({}, PERITOS_AUD_BASE, dinamico);
+    }
+
+    Alv.dados = {
+        buscarDadosProcesso: buscarDadosProcesso,
+        obterDadosProcessoCache: obterDadosProcessoCache,
+        aplicarPreenchimentoAutomatico: aplicarPreenchimentoAutomatico,
+        obterProcessoId: obterProcessoId,
+        primeiraParte: primeiraParte,
+        primeiroAdvogado: primeiroAdvogado,
+        obterListaPeritos: obterListaPeritos,
+        PERITOS_AUD: PERITOS_AUD_BASE
+    };
+})();
+;
+
+// ═══ [Script/alvara/estado.js] ═══
+// Script/alvara/estado.js - estado do alvara: itens, storage, mascaras monetarias.
+(function () {
+    'use strict';
+
+    const Alv = (window.Alv = window.Alv || {});
+    const utils = Alv.utils;
+    const STORAGE_KEY = Alv.const.STORAGE_KEY;
+    const OVERLAY_ID = Alv.const.OVERLAY_ID;
+    const aplicarPreenchimentoAutomatico = Alv.dados.aplicarPreenchimentoAutomatico;
+    function criarIdItem(prefixo) {
+        return `${prefixo}-${Date.now()}-${Math.random()
+            .toString(36)
+            .slice(2, 8)}`;
+    }
+    function valorInicial(valor) {
+        return valor ? `R$ ${valor}` : 'R$ 0,00';
+    }
+
+    function criarItemDevolucaoReclamada(valores) {
+        return {
+            id: criarIdItem('devolucao-reclamada'),
+            tipo: 'Devolução à reclamada',
+            origem: 'extraído da decisão',
+            valor: valorInicial(valores.devolucaoReclamadaValor),
+            valorPendente: !valores.devolucaoReclamadaValor &&
+                Boolean(valores.devolucaoReclamadaDeposito?.id),
+            destinoTipo: 'Conta da reclamada',
+            destinatarioNome: '',
+            destinatarioDocumento: '',
+            deposito: valores.devolucaoReclamadaDeposito || {
+                detectado: false,
+                id: '',
+                banco: '',
+                valor: '',
+                pendenteConsulta: false
+            },
+            dados: {
+                banco: '',
+                agencia: '',
+                conta: '',
+                tipoConta: ''
+            },
+            siscon: true
+        };
+    }
+
+    function criarItemTransferenciaOutroProcesso(valores) {
+        return {
+            id: criarIdItem('transferencia-outro-processo'),
+            tipo: 'Transferência para outro processo',
+            origem: 'extraído da decisão',
+            valor: valorInicial(
+                valores.transferenciaOutroProcessoValor
+            ),
+            valorPendente: !valores.transferenciaOutroProcessoValor &&
+                Boolean(valores.transferenciaOutroProcessoDeposito?.id),
+            destinoTipo: 'Novo depósito em outro processo',
+            destinatarioNome: '',
+            destinatarioDocumento: '',
+            deposito: valores.transferenciaOutroProcessoDeposito || {
+                detectado: false,
+                id: '',
+                banco: '',
+                valor: '',
+                pendenteConsulta: false
+            },
+            transferencia: {
+                processoDestino:
+                    valores.transferenciaProcessoDestino || '',
+                tribunalDestino: '',
+                unidadeDestino: ''
+            },
+            dados: null,
+            siscon: true
+        };
+    }
+
+    function obterCacheDadosProcesso() {
+        return (Alv.dados && typeof Alv.dados.obterDadosProcessoCache === 'function')
+            ? Alv.dados.obterDadosProcessoCache()
+            : (carregarEstado()?.processo || null);
+    }
+
+    function criarItemManual(tipo) {
+        const base = {
+            id: criarIdItem('manual'),
+            tipo,
+            origem: 'adicionado manualmente',
+            valor: 'R$ 0,00',
+            valorPendente: false,
+            destinoTipo: '',
+            destinatarioNome: '',
+            destinatarioDocumento: '',
+            deposito: null,
+            dados: null,
+            siscon: true
+        };
+
+        if (tipo === 'Crédito do exequente') {
+            base.destinoTipo =
+                'Transferência para conta do advogado';
+
+            base.dados = {
+                banco: '',
+                agencia: '',
+                conta: '',
+                tipoConta: ''
+            };
+        }
+
+        if (tipo === 'INSS' || tipo === 'Contribuições previdenciárias — INSS') {
+            base.tipo = 'Contribuições previdenciárias — INSS';
+            base.destinoTipo = 'DARF';
+            base.siscon = false;
+        }
+
+        if (tipo === 'Custas') {
+            base.destinoTipo = 'GRU';
+            base.siscon = false;
+        }
+
+        if (tipo === 'Honorários advocatícios' || tipo === 'Honorários advocatícios (autor)') {
+            base.tipo = 'Honorários advocatícios (autor)';
+            base.destinoTipo = 'Conta do advogado autor';
+            base.dados = {
+                banco: '',
+                agencia: '',
+                conta: '',
+                tipoConta: ''
+            };
+        }
+
+        if (tipo === 'Honorários advocatícios (reclamada)') {
+            base.destinoTipo = 'Conta do advogado da reclamada';
+            base.dados = {
+                banco: '',
+                agencia: '',
+                conta: '',
+                tipoConta: ''
+            };
+        }
+
+        if (tipo === 'Honorários periciais') {
+            base.destinoTipo = 'Conta do perito';
+            base.perito = '';
+            base.dados = {
+                banco: '',
+                agencia: '',
+                conta: '',
+                tipoConta: ''
+            };
+        }
+
+        if (tipo === 'FGTS') {
+            base.destinoTipo = 'Ofício de transferência';
+            base.banco = 'Banco do Brasil';
+            base.dados = null;
+            base.siscon = false;
+        }
+
+        if (tipo === 'Devolução à reclamada') {
+            base.destinoTipo = 'Conta da reclamada';
+            base.dados = {
+                banco: '',
+                agencia: '',
+                conta: '',
+                tipoConta: ''
+            };
+            base.deposito = {
+                detectado: false,
+                id: '',
+                banco: '',
+                valor: '',
+                pendenteConsulta: false
+            };
+        }
+
+        if (tipo === 'Transferência para outro processo') {
+            base.destinoTipo =
+                'Novo depósito em outro processo';
+
+            base.dados = null;
+
+            base.transferencia = {
+                processoDestino: '',
+                tribunalDestino: '',
+                unidadeDestino: ''
+            };
+
+            base.deposito = {
+                detectado: false,
+                id: '',
+                banco: '',
+                valor: '',
+                pendenteConsulta: false
+            };
+        }
+
+        // Mesmas regras de preenchimento das verbas detectadas — usa o
+        // cache dos dados do processo da última chamada de API.
+        const cache = obterCacheDadosProcesso();
+        return aplicarPreenchimentoAutomatico(base, cache);
+    }
+
+    function criarEstado(valores, dadosProcesso) {
+        // Só cria campos para os tipos DETECTADOS na decisão.
+        // Tipos adicionais entram manualmente pelo botão "Adicionar Verba".
+        // dadosProcesso (API /partes) alimenta Nome/CPF de beneficiários e
+        // advogados conforme o tipo de verba.
+        const itens = [];
+
+        if (valores.credito || valores.creditoPorDepositoSemValor) {
+            itens.push(aplicarPreenchimentoAutomatico({
+                id: 'credito',
+                tipo: 'Crédito do exequente',
+                // "pagamento de parte de seu credito" -> valor depende do
+                // deposito integral atualizado: texto fixo, NAO editavel.
+                valor: valores.creditoParcialDeposito
+                    ? 'Depósito integral atualizado'
+                    : valorInicial(valores.credito),
+                valorFixo: valores.creditoParcialDeposito === true,
+                valorPendente: !valores.credito &&
+                    valores.creditoPorDepositoSemValor === true &&
+                    valores.creditoParcialDeposito !== true,
+                origem: valores.creditoOrigem || '',
+                deposito: valores.deposito || {
+                    detectado: false,
+                    id: '',
+                    banco: ''
+                },
+                destinoTipo: 'Transferência para conta do advogado',
+                destinatarioNome: '',
+                destinatarioDocumento: '',
+                dados: {
+                    banco: '',
+                    agencia: '',
+                    conta: '',
+                    tipoConta: ''
+                },
+                siscon: true
+            }, dadosProcesso));
+        }
+
+        if (valores.inss) {
+            itens.push({
+                id: 'inss',
+                tipo: 'Contribuições previdenciárias — INSS',
+                valor: valorInicial(valores.inss),
+                destinoTipo: 'DARF',
+                dados: null,
+                siscon: false
+            });
+        }
+
+        if (valores.custas) {
+            itens.push({
+                id: 'custas',
+                tipo: 'Custas',
+                valor: valorInicial(valores.custas),
+                destinoTipo: 'GRU',
+                dados: null,
+                siscon: false
+            });
+        }
+
+        const honAutor = valores.honorariosAdvocaticiosAutor || valores.honorariosAdvocaticios;
+        if (honAutor) {
+            itens.push(aplicarPreenchimentoAutomatico({
+                id: 'honorarios-advocaticios-autor',
+                tipo: 'Honorários advocatícios (autor)',
+                valor: valorInicial(honAutor),
+                destinoTipo: 'Conta do advogado autor',
+                destinatarioNome: '',
+                destinatarioDocumento: '',
+                dados: {
+                    banco: '',
+                    agencia: '',
+                    conta: '',
+                    tipoConta: ''
+                },
+                siscon: true
+            }, dadosProcesso));
+        }
+
+        if (valores.honorariosAdvocaticiosReclamada) {
+            itens.push(aplicarPreenchimentoAutomatico({
+                id: 'honorarios-advocaticios-reclamada',
+                tipo: 'Honorários advocatícios (reclamada)',
+                valor: valorInicial(valores.honorariosAdvocaticiosReclamada),
+                destinoTipo: 'Conta do advogado da reclamada',
+                destinatarioNome: '',
+                destinatarioDocumento: '',
+                dados: {
+                    banco: '',
+                    agencia: '',
+                    conta: '',
+                    tipoConta: ''
+                },
+                siscon: true
+            }, dadosProcesso));
+        }
+
+        if (valores.fgts) {
+            itens.push({
+                id: 'fgts',
+                tipo: 'FGTS',
+                valor: valorInicial(valores.fgts),
+                banco: valores.fgtsBanco || 'Banco do Brasil',
+                destinoTipo: 'Ofício de transferência',
+                destinatarioNome: '',
+                destinatarioDocumento: '',
+                dados: null,
+                siscon: false
+            });
+        }
+
+        if (valores.honorariosPericiais) {
+            itens.push(aplicarPreenchimentoAutomatico({
+                id: 'honorarios-periciais',
+                tipo: 'Honorários periciais',
+                valor: valorInicial(valores.honorariosPericiais),
+                destinoTipo: 'Conta do perito',
+                perito: valores.peritoNome || '',
+                dados: {
+                    banco: '',
+                    agencia: '',
+                    conta: '',
+                    tipoConta: ''
+                },
+                siscon: false
+            }, dadosProcesso));
+        }
+
+        if (valores.devolucaoReclamada) {
+            itens.push(aplicarPreenchimentoAutomatico(
+                criarItemDevolucaoReclamada(valores),
+                dadosProcesso
+            ));
+        }
+
+        if (valores.transferenciaOutroProcesso) {
+            itens.push(criarItemTransferenciaOutroProcesso(valores));
+        }
+
+        return {
+            versao: 1,
+            processoId: (dadosProcesso && dadosProcesso.processoId) || Alv.dados?.obterProcessoId?.() || '',
+            processo: dadosProcesso ? {
+                numero: dadosProcesso.numero || '',
+                partes: dadosProcesso.partes,
+                peritos: dadosProcesso.peritos,
+                consultadoEm: dadosProcesso.consultadoEm
+            } : null,
+            url: window.location.href,
+            salvoEm: new Date().toISOString(),
+            itens
+        };
+    }
+
+    function salvarEstado(estado) {
+        estado.salvoEm = new Date().toISOString();
+        const json = JSON.stringify(estado);
+        localStorage.setItem(
+            STORAGE_KEY,
+            json
+        );
+        try {
+            if (typeof GM_setValue === 'function') {
+                GM_setValue('pje_alvara_estado', json);
+                if (estado.processo?.numero) {
+                    GM_setValue('pje_alvara_processo', estado.processo.numero);
+                }
+            }
+        } catch (e) {
+            console.warn('[PjeAlvara] Erro ao salvar estado via GM_setValue:', e);
+        }
+    }
+
+    function carregarEstado() {
+        try {
+            let raw = localStorage.getItem(STORAGE_KEY);
+            if (!raw && typeof GM_getValue === 'function') {
+                raw = GM_getValue('pje_alvara_estado');
+            }
+            return raw ? JSON.parse(raw) : null;
+        } catch (error) {
+            console.error('[PjeAlvara] Erro ao carregar estado:', error);
+            return null;
+        }
+    }
+
+    function aplicarMascaraMonetaria(input) {
+        let somenteDigitos = input.value
+            .replace(/\D/g, '');
+
+        if (!somenteDigitos) {
+            input.value = 'R$ 0,00';
+            return;
+        }
+
+        const valor = parseInt(somenteDigitos, 10) / 100;
+
+        input.value = utils.moneyWithSymbol(valor);
+    }
+
+    function aplicarMascaraCampos(container) {
+        container.querySelectorAll(
+            '[data-money-input="true"]'
+        ).forEach(input => {
+            input.addEventListener('focus', () => {
+                input.select();
+            });
+
+            input.addEventListener('input', () => {
+                aplicarMascaraMonetaria(input);
+                atualizarEstadoPeloOverlay();
+            });
+
+            input.addEventListener('blur', () => {
+                aplicarMascaraMonetaria(input);
+                atualizarEstadoPeloOverlay();
+            });
+        });
+    }
+
+    function obterDadosDoCard(card, estadoExistente) {
+        const itemExistente = estadoExistente?.itens?.find(i => i.id === card.dataset.itemId);
+        const dados = {
+            id: card.dataset.itemId,
+            tipo: card.querySelector('[data-field="tipo"]')?.value || '',
+            valor: card.querySelector('[data-field="valor"]')?.value || '',
+            destinoTipo: card.querySelector('[data-field="destinoTipo"]')?.value || '',
+            destinatarioNome:
+                card.querySelector('[data-field="destinatarioNome"]')?.value || '',
+            destinatarioDocumento:
+                card.querySelector('[data-field="destinatarioDocumento"]')?.value || '',
+            perito:
+                card.querySelector('[data-field="perito"]')?.value || '',
+            origem: card.dataset.origem || 'extraído da decisão'
+        };
+
+        const banco = card.querySelector('[data-field="banco"]');
+        const agencia = card.querySelector('[data-field="agencia"]');
+        const conta = card.querySelector('[data-field="conta"]');
+        const tipoConta = card.querySelector('[data-field="tipoConta"]');
+        const ehContaJuridica = card.dataset.contaJuridica !== undefined
+            ? card.dataset.contaJuridica === 'true'
+            : Boolean(itemExistente?.dados?.contaJuridica);
+
+        if (banco || agencia || conta || tipoConta || ehContaJuridica) {
+            dados.dados = {
+                banco: banco?.value || '',
+                agencia: agencia?.value || '',
+                conta: conta?.value || '',
+                tipoConta: tipoConta?.value || '',
+                contaJuridica: ehContaJuridica,
+                razaoSocial: card.dataset.razaoSocial || itemExistente?.dados?.razaoSocial || '',
+                cnpj: card.dataset.cnpj || itemExistente?.dados?.cnpj || '',
+                advogadoNome: card.dataset.advogadoNome || itemExistente?.dados?.advogadoNome || '',
+                advogadoCpf: card.dataset.advogadoCpf || itemExistente?.dados?.advogadoCpf || '',
+                alternativas: itemExistente?.dados?.alternativas || []
+            };
+        } else {
+            dados.dados = null;
+        }
+
+        const depositoId = card.querySelector(
+            '[data-field="depositoId"]'
+        );
+
+        const depositoBanco = card.querySelector(
+            '[data-field="depositoBanco"]'
+        );
+
+        if (depositoId || depositoBanco) {
+            dados.deposito = {
+                detectado: Boolean(depositoId?.value),
+                id: depositoId?.value || '',
+                banco: depositoBanco?.value || '',
+                valor: dados.valor,
+                pendenteConsulta: !dados.valor ||
+                    dados.valor === 'R$ 0,00'
+            };
+        }
+
+        const processoDestino = card.querySelector(
+            '[data-field="processoDestino"]'
+        );
+
+        const tribunalDestino = card.querySelector(
+            '[data-field="tribunalDestino"]'
+        );
+
+        const unidadeDestino = card.querySelector(
+            '[data-field="unidadeDestino"]'
+        );
+
+        if (processoDestino || tribunalDestino || unidadeDestino) {
+            dados.transferencia = {
+                processoDestino: processoDestino?.value || '',
+                tribunalDestino: tribunalDestino?.value || '',
+                unidadeDestino: unidadeDestino?.value || ''
+            };
+        }
+
+        return dados;
+    }
+
+    function atualizarEstadoPeloOverlay() {
+        const overlay = document.getElementById(OVERLAY_ID);
+        if (!overlay) return;
+
+        const estado = carregarEstado() || {
+            versao: 1,
+            processoId: obterProcessoId(),
+            itens: []
+        };
+
+        estado.itens = Array.from(
+            overlay.querySelectorAll('[data-alvara-card]')
+        ).map(card => obterDadosDoCard(card, estado)).map(item => {
+            if (
+                item.tipo === 'Devolução à reclamada' ||
+                item.id === 'devolucao-reclamada'
+            ) {
+                item.valorPendente =
+                    !item.valor ||
+                    item.valor === 'R$ 0,00';
+
+                item.deposito = item.deposito || {
+                    detectado: false,
+                    id: '',
+                    banco: '',
+                    valor: '',
+                    pendenteConsulta: false
+                };
+            }
+
+            if (
+                item.tipo === 'Transferência para outro processo' ||
+                item.id === 'transferencia-outro-processo'
+            ) {
+                item.valorPendente =
+                    !item.valor ||
+                    item.valor === 'R$ 0,00';
+
+                item.transferencia = item.transferencia || {
+                    processoDestino: '',
+                    tribunalDestino: '',
+                    unidadeDestino: ''
+                };
+            }
+
+            return item;
+        });
+
+        salvarEstado(estado);
+
+        const status = overlay.querySelector(
+            '[data-status-salvamento]'
+        );
+
+        if (status) {
+            status.textContent =
+                `Salvo para conferência às ${new Date().toLocaleTimeString('pt-BR')}`;
+        }
+    }
+
+    Alv.estado = {
+        criarEstado: criarEstado,
+        salvarEstado: salvarEstado,
+        carregarEstado: carregarEstado,
+        atualizarEstadoPeloOverlay: atualizarEstadoPeloOverlay,
+        aplicarMascaraCampos: aplicarMascaraCampos,
+        aplicarMascaraMonetaria: aplicarMascaraMonetaria,
+        criarItemManual: criarItemManual
+    };
+})();
+;
+
+// ═══ [Script/alvara/estilos.js] ═══
+// Script/alvara/estilos.js - CSS do painel lateral do alvara.
+(function () {
+    'use strict';
+
+    const Alv = (window.Alv = window.Alv || {});
+    const OVERLAY_ID = Alv.const.OVERLAY_ID;
+    function estilos() {
+        return `
+            <style id="pje-alvara-style">
+                #${OVERLAY_ID} {
+                    position: fixed;
+                    top: 0;
+                    right: 0;
+                    height: auto;
+                    max-height: 100vh;
+                    width: min(560px, 96vw);
+                    z-index: 2147483647;
+                    background: #f8fafc;
+                    border-left: 1px solid #cbd5e1;
+                    box-shadow: -10px 0 26px rgba(15, 23, 42, .18);
+                    display: flex;
+                    flex-direction: column;
+                    font-family: Arial, sans-serif;
+                }
+
+                .pje-alvara-window {
+                    flex: 1;
+                    min-height: 0;
+                    display: flex;
+                    flex-direction: column;
+                    background: #f8fafc;
+                    color: #172033;
+                    overflow: hidden;
+                }
+
+                .pje-alvara-header {
+                    padding: 4px 10px;
+                    background: #172554;
+                    color: #fff;
+                    display: flex;
+                    justify-content: space-between;
+                    align-items: center;
+                    gap: 10px;
+                }
+
+                .pje-alvara-header h2 {
+                    margin: 0;
+                    font-size: 14px;
+                }
+
+                .pje-alvara-header small {
+                    display: block;
+                    margin-top: 2px;
+                    color: #bfdbfe;
+                }
+
+                .pje-alvara-close {
+                    border: 0;
+                    background: transparent;
+                    color: #fff;
+                    font-size: 18px;
+                    line-height: 1;
+                    cursor: pointer;
+                }
+
+                .pje-alvara-content {
+                    flex: 1;
+                    min-height: 0;
+                    padding: 6px 8px;
+                    overflow-y: auto;
+                }
+
+                .pje-alvara-alert {
+                    padding: 5px 8px;
+                    margin-bottom: 6px;
+                    border-radius: 5px;
+                    background: #fef3c7;
+                    border: 1px solid #f59e0b;
+                    color: #78350f;
+                    font-size: 10.5px;
+                    line-height: 1.25;
+                }
+
+                .pje-alvara-pendente {
+                    margin: 3px 0 4px;
+                    padding: 3px 6px;
+                    border: 1px solid #f59e0b;
+                    border-radius: 5px;
+                    background: #fffbeb;
+                    color: #92400e;
+                    font-size: 11px;
+                    line-height: 1.3;
+                }
+
+                .pje-alvara-empty {
+                    padding: 8px;
+                    border: 1px dashed #94a3b8;
+                    border-radius: 6px;
+                    background: #fff;
+                    color: #475569;
+                    font-size: 12px;
+                    line-height: 1.3;
+                    text-align: center;
+                }
+
+                .pje-alvara-card {
+                    margin-bottom: 6px;
+                    padding: 5px 7px;
+                    border: 1px solid #cbd5e1;
+                    border-radius: 7px;
+                    background: #fff;
+                }
+
+                .pje-alvara-card-header {
+                    display: flex;
+                    align-items: center;
+                    gap: 6px;
+                    margin-bottom: 3px;
+                }
+
+                .pje-alvara-index {
+                    width: 18px;
+                    height: 18px;
+                    display: inline-flex;
+                    align-items: center;
+                    justify-content: center;
+                    border-radius: 50%;
+                    background: #2563eb;
+                    color: #fff;
+                    font-weight: bold;
+                    font-size: 11px;
+                    flex: none;
+                }
+
+                .pje-alvara-tipo {
+                    flex: 1;
+                    font-weight: bold;
+                    font-size: 12.5px;
+                    padding: 3px 6px !important;
+                    margin-top: 0 !important;
+                }
+
+                .pje-alvara-card label {
+                    display: block;
+                    margin: 2px 0;
+                    color: #334155;
+                    font-size: 11px;
+                    font-weight: bold;
+                }
+
+                .pje-alvara-card input,
+                .pje-alvara-card select {
+                    box-sizing: border-box;
+                    width: 100%;
+                    margin-top: 2px;
+                    padding: 4px 7px;
+                    border: 1px solid #94a3b8;
+                    border-radius: 4px;
+                    background: #fff;
+                    color: #0f172a;
+                    font-size: 12px;
+                }
+
+                .pje-alvara-dados {
+                    margin-top: 4px;
+                    padding: 4px 6px;
+                    border-radius: 5px;
+                    background: #f1f5f9;
+                }
+
+                .pje-alvara-dados-grid {
+                    display: grid;
+                    grid-template-columns: 1fr 1fr;
+                    gap: 4px 8px;
+                }
+
+                .pje-alvara-subtitle {
+                    margin-bottom: 3px;
+                    color: #1e3a8a;
+                    font-size: 10.5px;
+                    font-weight: bold;
+                }
+
+                .pje-alvara-info {
+                    padding: 3px 5px;
+                    margin-top: 3px;
+                    border-radius: 4px;
+                    background: #e2e8f0;
+                    color: #475569;
+                    font-size: 10.5px;
+                    line-height: 1.3;
+                }
+
+                .pje-alvara-secondary {
+                    margin-top: 4px;
+                    padding: 3px 9px;
+                    border: 1px solid #64748b;
+                    border-radius: 5px;
+                    background: #fff;
+                    color: #334155;
+                    cursor: pointer;
+                    font-size: 11px;
+                }
+
+                .pje-alvara-consulta {
+                    margin-top: 3px;
+                    font-size: 11px;
+                    line-height: 1.3;
+                }
+
+                .pje-alvara-consulta [data-consulta-link] {
+                    margin-left: 6px;
+                    color: #2563eb;
+                }
+
+                .pje-alvara-consulta .muted {
+                    color: #64748b;
+                }
+
+                .pje-alvara-consulta .ok {
+                    color: #15803d;
+                }
+
+                .pje-alvara-consulta .warn {
+                    color: #b45309;
+                }
+
+                .pje-alvara-consulta .erro {
+                    color: #b91c1c;
+                }
+
+                .pje-alvara-secondary:hover {
+                    background: #e2e8f0;
+                }
+
+                .pje-alvara-footer {
+                    display: flex;
+                    flex-direction: column;
+                    align-items: stretch;
+                    gap: 4px;
+                    padding: 5px 8px;
+                    border-top: 1px solid #cbd5e1;
+                    background: #f1f5f9;
+                }
+
+                .pje-alvara-add-row {
+                    display: flex;
+                    gap: 6px;
+                    align-items: stretch;
+                }
+
+                .pje-alvara-add-select {
+                    flex: 1;
+                    padding: 5px 8px;
+                    border: 1px solid #94a3b8;
+                    border-radius: 5px;
+                    background: #fff;
+                    color: #0f172a;
+                    font-size: 12px;
+                    box-sizing: border-box;
+                }
+
+                .pje-alvara-add {
+                    padding: 5px 12px;
+                    border: 0;
+                    border-radius: 5px;
+                    background: #2563eb;
+                    color: #fff;
+                    font-weight: bold;
+                    cursor: pointer;
+                    font-size: 12px;
+                    flex: none;
+                }
+
+                .pje-alvara-add:hover {
+                    background: #1d4ed8;
+                }
+
+                .pje-alvara-status {
+                    color: #475569;
+                    font-size: 10.5px;
+                    text-align: center;
+                }
+
+                .pje-alvara-primary {
+                    width: 100%;
+                    padding: 7px 12px;
+                    border: 0;
+                    border-radius: 5px;
+                    background: #16a34a;
+                    color: #fff;
+                    font-weight: bold;
+                    cursor: pointer;
+                    box-sizing: border-box;
+                    font-size: 13px;
+                }
+
+                .pje-alvara-primary:hover {
+                    background: #15803d;
+                }
+
+                .pje-alvara-origem {
+                    margin: 0 0 4px;
+                    color: #64748b;
+                    font-size: 10px;
+                    font-style: italic;
+                }
+
+                .pje-alvara-remove {
+                    padding: 2px 7px;
+                    border: 1px solid #dc2626;
+                    border-radius: 4px;
+                    background: #fff;
+                    color: #b91c1c;
+                    cursor: pointer;
+                    font-size: 10.5px;
+                    flex: none;
+                }
+
+                .pje-alvara-remove:hover {
+                    background: #fee2e2;
+                }
+
+                @media (max-width: 700px) {
+                    .pje-alvara-dados-grid {
+                        grid-template-columns: 1fr;
+                    }
+                }
+            </style>
+        `;
+    }
+
+    Alv.estilos = { estilos: estilos };
+})();
+;
+
+// ═══ [Script/alvara/overlay.js] ═══
+// Script/alvara/overlay.js - cards de verba, eventos e abertura do painel lateral.
+(function () {
+    'use strict';
+
+    const Alv = (window.Alv = window.Alv || {});
+    const utils = Alv.utils;
+    const OVERLAY_ID = Alv.const.OVERLAY_ID;
+    const logAviso = Alv.log.aviso;
+    const estado = Alv.estado;
+    const estilos = Alv.estilos.estilos;
+    const criarItemManual = estado.criarItemManual;
+    const carregarEstado = estado.carregarEstado;
+    const salvarEstado = estado.salvarEstado;
+    const atualizarEstadoPeloOverlay = estado.atualizarEstadoPeloOverlay;
+    const aplicarMascaraCampos = estado.aplicarMascaraCampos;
+    function campoDadosHtml(item) {
+        if (
+            item.id === 'inss' ||
+            item.id === 'custas'
+        ) {
+            return `
+                <div class="pje-alvara-info">
+                    Dados bancários não aplicáveis nesta fase.
+                </div>
+            `;
+        }
+
+        if (item.id === 'transferencia-outro-processo' ||
+            item.tipo === 'Transferência para outro processo') {
+            return `
+                <label>
+                    Número do processo de destino
+                    <input
+                        data-field="processoDestino"
+                        placeholder="0000000-00.0000.0.00.0000"
+                        value="${utils.escapeHtml(
+                            item.transferencia?.processoDestino || ''
+                        )}"
+                    >
+                </label>
+
+                <label>
+                    Tribunal de destino
+                    <input
+                        data-field="tribunalDestino"
+                        placeholder="Tribunal de destino"
+                        value="${utils.escapeHtml(
+                            item.transferencia?.tribunalDestino || ''
+                        )}"
+                    >
+                </label>
+
+                <label>
+                    Unidade judicial de destino
+                    <input
+                        data-field="unidadeDestino"
+                        placeholder="Vara ou unidade de destino"
+                        value="${utils.escapeHtml(
+                            item.transferencia?.unidadeDestino || ''
+                        )}"
+                    >
+                </label>
+
+                <div class="pje-alvara-info">
+                    A transferência será implementada na fase 2,
+                    dentro do SISCONDJ.
+                </div>
+            `;
+        }
+
+        if (item.id === 'honorarios-periciais' ||
+            item.tipo === 'Honorários periciais') {
+            const peritosCadastrados = (Alv.dados && typeof Alv.dados.obterListaPeritos === 'function')
+                ? Alv.dados.obterListaPeritos()
+                : {};
+            const peritoAtual = (item.perito || '').trim();
+            const nomesPeritos = Object.keys(peritosCadastrados);
+
+            // Se houver perito no item que não esteja na lista, inclui no início
+            if (peritoAtual && !nomesPeritos.some(n => n.toLowerCase() === peritoAtual.toLowerCase())) {
+                nomesPeritos.unshift(peritoAtual);
+            }
+
+            const optionsPeritos = nomesPeritos.map(nome => {
+                const isSelected = peritoAtual && (nome.toLowerCase() === peritoAtual.toLowerCase());
+                return `<option value="${utils.escapeHtml(nome)}" ${isSelected ? 'selected' : ''}>${utils.escapeHtml(nome)}</option>`;
+            }).join('');
+
+            return `
+                <label>
+                    Perito
+                    <select data-field="perito">
+                        <option value="">Selecione o perito</option>
+                        ${optionsPeritos}
+                    </select>
+                </label>
+
+                <div class="pje-alvara-dados-grid">
+                    <label>
+                        Banco
+                        <input
+                            data-field="banco"
+                            placeholder="Banco"
+                            value="${utils.escapeHtml(
+                                item.dados?.banco || ''
+                            )}"
+                        >
+                    </label>
+
+                    <label>
+                        Agência
+                        <input
+                            data-field="agencia"
+                            placeholder="Agência"
+                            value="${utils.escapeHtml(
+                                item.dados?.agencia || ''
+                            )}"
+                        >
+                    </label>
+
+                    <label>
+                        Conta
+                        <input
+                            data-field="conta"
+                            placeholder="Conta"
+                            value="${utils.escapeHtml(
+                                item.dados?.conta || ''
+                            )}"
+                        >
+                    </label>
+
+                    <label>
+                        Tipo de conta
+                        <input
+                            data-field="tipoConta"
+                            placeholder="Corrente ou poupança"
+                            value="${utils.escapeHtml(
+                                item.dados?.tipoConta || ''
+                            )}"
+                        >
+                    </label>
+                </div>
+            `;
+        }
+
+        if (item.tipo === 'FGTS') {
+            return `
+                <div class="pje-alvara-dados-grid">
+                    <label>
+                        Banco para Ofício
+                        <input
+                            data-field="banco"
+                            placeholder="Banco (ex: Banco do Brasil ou CEF)"
+                            value="${utils.escapeHtml(item.banco || 'Banco do Brasil')}"
+                        >
+                    </label>
+                    <label style="display:flex;align-items:flex-end;">
+                        <button
+                            type="button"
+                            class="pje-alvara-secondary"
+                            data-gerar-oficio-btn
+                            style="width:100%;font-weight:bold;height:34px;background:#0369a1;color:#fff;border:none;border-radius:4px;cursor:pointer;"
+                        >
+                            📄 Gerar Ofício
+                        </button>
+                    </label>
+                </div>
+            `;
+        }
+
+        // Sequência visual do preenchimento: Nome e documento → Agência →
+        // Conta → Banco. ID de depósito não é exibido (irrelevante no overlay).
+        return `
+            <div data-conta-juridica style="display:${item.dados?.contaJuridica ? 'block' : 'none'};font-weight:700;color:#7c2d12;background:#ffedd5;border:1px solid #fdba74;padding:6px 8px;margin-bottom:8px;border-radius:4px;">
+                CONTA JURÍDICA - ${utils.escapeHtml(item.dados?.razaoSocial || '')}${item.dados?.cnpj ? ` - ${utils.escapeHtml(item.dados.cnpj)}` : ''}
+            </div>
+            <div class="pje-alvara-dados-grid">
+                <label>
+                    Nome do destinatário
+                    <input
+                        data-field="destinatarioNome"
+                        placeholder="Nome"
+                        value="${utils.escapeHtml(
+                            item.destinatarioNome || ''
+                        )}"
+                    >
+                </label>
+
+                <label>
+                    CPF ou CNPJ
+                    <input
+                        data-field="destinatarioDocumento"
+                        placeholder="CPF ou CNPJ"
+                        value="${utils.escapeHtml(
+                            item.destinatarioDocumento || ''
+                        )}"
+                    >
+                </label>
+
+                <label>
+                    Agência
+                    <input
+                        data-field="agencia"
+                        placeholder="Agência"
+                        value="${utils.escapeHtml(
+                            item.dados?.agencia || ''
+                        )}"
+                    >
+                </label>
+
+                <label>
+                    Conta
+                    <input
+                        data-field="conta"
+                        placeholder="Conta"
+                        value="${utils.escapeHtml(
+                            item.dados?.conta || ''
+                        )}"
+                    >
+                </label>
+
+                <label>
+                    Banco
+                    <input
+                        data-field="banco"
+                        placeholder="Banco"
+                        value="${utils.escapeHtml(
+                            item.dados?.banco || ''
+                        )}"
+                    >
+                </label>
+
+                <label>
+                    Tipo de conta
+                    <input
+                        data-field="tipoConta"
+                        placeholder="Corrente ou poupança"
+                        value="${utils.escapeHtml(
+                            item.dados?.tipoConta || ''
+                        )}"
+                    >
+                </label>
+            </div>
+
+            <button
+                type="button"
+                class="pje-alvara-secondary"
+                data-siscon-button
+            >
+                Puxar do SISCON
+            </button>
+        `;
+    }
+
+    function opcoesDestino(item) {
+        if (
+            item.id === 'credito' ||
+            item.tipo === 'Crédito do exequente'
+        ) {
+            return `
+                <option value="Transferência para conta do advogado">
+                    Transferência para conta do advogado
+                </option>
+                <option value="Conta escritório">
+                    Conta escritório
+                </option>
+                <option value="Conta reclamante">
+                    Conta reclamante
+                </option>
+            `;
+        }
+
+        if (
+            item.id === 'honorarios-advocaticios-reclamada' ||
+            item.tipo === 'Honorários advocatícios (reclamada)'
+        ) {
+            return `
+                <option value="Conta do advogado da reclamada">
+                    Conta do advogado da reclamada
+                </option>
+                <option value="Conta escritório da reclamada">
+                    Conta escritório da reclamada
+                </option>
+            `;
+        }
+
+        if (
+            item.id === 'honorarios-advocaticios' ||
+            item.tipo === 'Honorários advocatícios' ||
+            item.tipo === 'Honorários advocatícios (autor)'
+        ) {
+            return `
+                <option value="Conta do advogado autor">
+                    Conta do advogado autor
+                </option>
+                <option value="Conta escritório">
+                    Conta escritório
+                </option>
+            `;
+        }
+
+        if (
+            item.id === 'fgts' ||
+            item.tipo === 'FGTS'
+        ) {
+            return `<option value="Ofício de transferência">Ofício de transferência</option>`;
+        }
+
+        if (
+            item.id === 'inss' ||
+            item.tipo === 'INSS' ||
+            item.tipo === 'Contribuições previdenciárias — INSS'
+        ) {
+            return `<option value="DARF">DARF</option>`;
+        }
+
+        if (
+            item.id === 'custas' ||
+            item.tipo === 'Custas'
+        ) {
+            return `<option value="GRU">GRU</option>`;
+        }
+
+        if (
+            item.id === 'honorarios-periciais' ||
+            item.tipo === 'Honorários periciais'
+        ) {
+            return `
+                <option value="Conta do perito">
+                    Conta do perito
+                </option>
+            `;
+        }
+
+        if (
+            item.id === 'devolucao-reclamada' ||
+            item.tipo === 'Devolução à reclamada'
+        ) {
+            return `
+                <option value="Conta da reclamada">
+                    Conta da reclamada
+                </option>
+                <option value="Conta do procurador da reclamada">
+                    Conta do procurador da reclamada
+                </option>
+                <option value="Conta escritório da reclamada">
+                    Conta escritório da reclamada
+                </option>
+            `;
+        }
+
+        if (
+            item.id === 'transferencia-outro-processo' ||
+            item.tipo === 'Transferência para outro processo'
+        ) {
+            return `
+                <option value="Novo depósito em outro processo">
+                    Novo depósito em outro processo
+                </option>
+            `;
+        }
+
+        return `
+            <option value="">
+                Selecione o tipo
+            </option>
+        `;
+    }
+
+    function renderCard(item, index) {
+        const temDados = ![
+            'inss',
+            'custas',
+            'transferencia-outro-processo'
+        ].includes(item.id) &&
+            item.tipo !== 'Transferência para outro processo';
+
+        const avisoValorPendente =
+            item.valorPendente === true
+                ? `
+                <div class="pje-alvara-pendente">
+                    Valor não localizado na decisão.
+                    <br>
+                    Depósito identificado:
+                    ${
+                        item.deposito?.id
+                            ? `#id:${utils.escapeHtml(item.deposito.id)}`
+                            : 'ID não identificado'
+                    }
+                    ${
+                        item.deposito?.banco
+                            ? ` — ${utils.escapeHtml(item.deposito.banco)}`
+                            : ''
+                    }
+                    <br>
+                    Implementar aqui a leitura do depósito via API.
+                </div>
+              `
+                : '';
+
+        return `
+            <section
+                class="pje-alvara-card"
+                data-alvara-card
+                data-item-id="${utils.escapeHtml(item.id)}"
+                data-origem="${utils.escapeHtml(
+                    item.origem || 'extraído da decisão'
+                )}"
+            >
+                <div class="pje-alvara-card-header">
+                    <span class="pje-alvara-index">${index + 1}</span>
+
+                    <input
+                        class="pje-alvara-tipo"
+                        data-field="tipo"
+                        value="${utils.escapeHtml(item.tipo)}"
+                    >
+
+                    <button
+                        type="button"
+                        class="pje-alvara-remove"
+                        data-remove-card
+                        title="Remover este tipo"
+                    >
+                        Remover
+                    </button>
+                </div>
+
+                <div class="pje-alvara-origem">
+                    ${utils.escapeHtml(
+                        item.origem || 'extraído da decisão'
+                    )}
+                </div>
+
+                ${avisoValorPendente}
+
+                <label>
+                    Valor
+                    <input
+                        data-field="valor"
+                        ${
+                            item.valorFixo === true
+                                ? 'data-fixo="true" readonly'
+                                : 'data-money-input="true"'
+                        }
+                        value="${utils.escapeHtml(item.valor)}"
+                    >
+                </label>
+
+                <label>
+                    Destinatário / tipo
+                    <select data-field="destinoTipo">
+                        ${opcoesDestino(item)}
+                    </select>
+                </label>
+
+                ${
+                    temDados
+                        ? `<div class="pje-alvara-dados">
+                            <div class="pje-alvara-subtitle">
+                                Dados do destinatário
+                            </div>
+                            ${campoDadosHtml(item)}
+                           </div>`
+                        : `<div class="pje-alvara-dados">
+                            ${campoDadosHtml(item)}
+                           </div>`
+                }
+            </section>
+        `;
+    }
+    function abrirOverlay(estado) {
+        const existente = document.getElementById(OVERLAY_ID);
+        if (existente) existente.remove();
+
+        const overlay = document.createElement('div');
+        overlay.id = OVERLAY_ID;
+
+        overlay.innerHTML = `
+            ${estilos()}
+
+            <div class="pje-alvara-window">
+                <header class="pje-alvara-header">
+                    <div>
+                        <h2>Elaboração de alvarás</h2>
+                        <small>
+                            ${
+                                (estado.processo && estado.processo.numero)
+                                    ? `Processo ${utils.escapeHtml(estado.processo.numero)}`
+                                    : `Processo ${utils.escapeHtml(estado.processoId || 'não identificado')}`
+                            }
+                        </small>
+                    </div>
+
+                    <button
+                        type="button"
+                        class="pje-alvara-close"
+                        data-close
+                        title="Fechar"
+                    >
+                        ×
+                    </button>
+                </header>
+
+                <main class="pje-alvara-content">
+                    <div class="pje-alvara-alert">
+                        Confira valores e destinatários antes de criar os alvarás.
+                    </div>
+
+                    <div data-cards>
+                        ${
+                            estado.itens.length
+                                ? estado.itens.map(renderCard).join('')
+                                : `<div class="pje-alvara-empty">
+                                    Nenhum tipo de verba detectado na decisão.
+                                   </div>`
+                        }
+                    </div>
+                </main>
+
+                <footer class="pje-alvara-footer">
+                    <span class="pje-alvara-status" data-status-salvamento>
+                        Dados carregados para conferência
+                    </span>
+
+                    <div class="pje-alvara-add-row">
+                        <select class="pje-alvara-add-select" data-novo-tipo>
+                            <option value="">Selecione a verba…</option>
+                            <option>Crédito do exequente</option>
+                            <option>INSS</option>
+                            <option>Custas</option>
+                            <option>Honorários advocatícios (autor)</option>
+                            <option>Honorários advocatícios (reclamada)</option>
+                            <option>Honorários periciais</option>
+                            <option>FGTS</option>
+                            <option>Devolução à reclamada</option>
+                            <option>Transferência para outro processo</option>
+                        </select>
+
+                        <button
+                            type="button"
+                            class="pje-alvara-add"
+                            data-adicionar-tipo
+                        >
+                            Adicionar Verba
+                        </button>
+                    </div>
+
+                    <div style="display:flex;gap:8px;align-items:center;">
+                        <button
+                            type="button"
+                            class="pje-alvara-primary"
+                            data-criar-alvaras
+                        >
+                            Criar alvarás (SISCONDJ)
+                        </button>
+                        <button
+                            type="button"
+                            class="pje-alvara-primary"
+                            style="background:#0f766e;border-color:#115e59;"
+                            data-criar-alvaras-sif
+                        >
+                            Criar alvarás (SIF)
+                        </button>
+                    </div>
+                </footer>
+            </div>
+        `;
+
+        document.body.appendChild(overlay);
+
+        aplicarValoresDosSelects(overlay, estado);
+        aplicarMascaraCampos(overlay);
+        instalarEventosOverlay(overlay);
+
+        // Consulta automática de dados bancários (verbas detectadas) —
+        // verbas adicionadas depois são consultadas no momento em que surgem.
+        if (Alv.siscon && Alv.siscon.inicializar) {
+            Alv.siscon.inicializar(estado);
+        }
+
+        salvarEstado(estado);
+    }
+
+    function aplicarValoresDosSelects(overlay, estado) {
+        estado.itens.forEach(item => {
+            const card = overlay.querySelector(
+                `[data-item-id="${CSS.escape(item.id)}"]`
+            );
+
+            if (!card) return;
+
+            const destino = card.querySelector(
+                '[data-field="destinoTipo"]'
+            );
+
+            if (destino && item.destinoTipo) {
+                destino.value = item.destinoTipo;
+            }
+
+            const perito = card.querySelector(
+                '[data-field="perito"]'
+            );
+
+            if (perito && item.perito) {
+                perito.value = item.perito;
+            }
+
+            if (item.dados) {
+                for (const campo of [
+                    'banco',
+                    'agencia',
+                    'conta',
+                    'tipoConta'
+                ]) {
+                    const input = card.querySelector(
+                        `[data-field="${campo}"]`
+                    );
+
+                    if (input) {
+                        input.value = item.dados[campo] || '';
+                    }
+                }
+            }
+
+            const processoDestino = card.querySelector(
+                '[data-field="processoDestino"]'
+            );
+
+            if (processoDestino && item.transferencia) {
+                processoDestino.value =
+                    item.transferencia.processoDestino || '';
+            }
+
+            const tribunalDestino = card.querySelector(
+                '[data-field="tribunalDestino"]'
+            );
+
+            if (tribunalDestino && item.transferencia) {
+                tribunalDestino.value =
+                    item.transferencia.tribunalDestino || '';
+            }
+
+            const unidadeDestino = card.querySelector(
+                '[data-field="unidadeDestino"]'
+            );
+
+            if (unidadeDestino && item.transferencia) {
+                unidadeDestino.value =
+                    item.transferencia.unidadeDestino || '';
+            }
+        });
+    }
+
+    function instalarEventosRemocao(overlay) {
+        overlay.querySelectorAll('[data-remove-card]')
+            .forEach(button => {
+                if (button.dataset.bound === 'true') {
+                    return;
+                }
+
+                button.dataset.bound = 'true';
+
+                button.addEventListener('click', () => {
+                    const card = button.closest(
+                        '[data-alvara-card]'
+                    );
+
+                    if (!card) {
+                        return;
+                    }
+
+                    const tipo = card.querySelector(
+                        '[data-field="tipo"]'
+                    )?.value || 'este item';
+
+                    const confirmar = window.confirm(
+                        `Remover "${tipo}"?`
+                    );
+
+                    if (!confirmar) {
+                        return;
+                    }
+
+                    card.remove();
+                    atualizarEstadoPeloOverlay();
+                });
+            });
+    }
+
+    function instalarEventosOverlay(overlay) {
+        overlay.querySelector('[data-close]')
+            ?.addEventListener('click', () => {
+                atualizarEstadoPeloOverlay();
+                overlay.remove();
+            });
+
+        overlay.addEventListener('change', event => {
+            if (
+                event.target.matches(
+                    'input, select, textarea'
+                )
+            ) {
+                atualizarEstadoPeloOverlay();
+
+                // Troca de destinatário/advogado → consulta só para este card.
+                if (
+                    event.target.matches('select[data-field="destinoTipo"]')
+                ) {
+                    const card = event.target.closest('[data-alvara-card]');
+
+                    if (card) {
+                        const novoDestino = event.target.value;
+                        const inputNome = card.querySelector('[data-field="destinatarioNome"]');
+                        const inputDoc = card.querySelector('[data-field="destinatarioDocumento"]');
+                        const marker = card.querySelector('[data-conta-juridica]');
+
+                        if (/escrit[oó]rio/i.test(novoDestino)) {
+                            if (card.dataset.razaoSocial && inputNome) inputNome.value = card.dataset.razaoSocial;
+                            if (card.dataset.cnpj && inputDoc) inputDoc.value = card.dataset.cnpj;
+                            if (marker && card.dataset.razaoSocial) {
+                                marker.textContent = 'CONTA JURÍDICA - ' + card.dataset.razaoSocial +
+                                    (card.dataset.cnpj ? ' - ' + card.dataset.cnpj : '');
+                                marker.style.display = 'block';
+                                marker.hidden = false;
+                            }
+                        } else if (/advogado|procurador/i.test(novoDestino)) {
+                            if (card.dataset.advogadoNome && inputNome) inputNome.value = card.dataset.advogadoNome;
+                            if (card.dataset.advogadoCpf && inputDoc) inputDoc.value = card.dataset.advogadoCpf;
+                            if (marker) {
+                                marker.style.display = 'none';
+                                marker.hidden = true;
+                            }
+                        }
+
+                        atualizarEstadoPeloOverlay();
+
+                        if (window.Alv.siscon) {
+                            Alv.siscon.consultarNoCard(card, true);
+                        }
+                    }
+                }
+
+                // Troca de perito → preenchimento automático dos dados bancários do cadastro AUD
+                if (
+                    event.target.matches('select[data-field="perito"]')
+                ) {
+                    const card = event.target.closest('[data-alvara-card]');
+                    if (card) {
+                        const peritoNome = event.target.value.trim();
+                        const peritosMap = (Alv.dados && typeof Alv.dados.obterListaPeritos === 'function')
+                            ? Alv.dados.obterListaPeritos()
+                            : {};
+                        const peritoKey = Object.keys(peritosMap).find(k => k.toLowerCase() === peritoNome.toLowerCase());
+                        const dadosBancarios = peritoKey ? peritosMap[peritoKey] : null;
+
+                        const inputBanco = card.querySelector('[data-field="banco"]');
+                        const inputAgencia = card.querySelector('[data-field="agencia"]');
+                        const inputConta = card.querySelector('[data-field="conta"]');
+                        const inputTipoConta = card.querySelector('[data-field="tipoConta"]');
+
+                        if (dadosBancarios) {
+                            if (inputBanco) inputBanco.value = dadosBancarios.banco || '';
+                            if (inputAgencia) inputAgencia.value = dadosBancarios.agencia || '';
+                            if (inputConta) inputConta.value = dadosBancarios.conta || '';
+                            if (inputTipoConta) inputTipoConta.value = dadosBancarios.tipoConta || (dadosBancarios.conta ? 'Corrente' : '');
+                        }
+
+                        atualizarEstadoPeloOverlay();
+                    }
+                }
+            }
+        });
+
+        overlay.addEventListener('input', event => {
+            if (
+                event.target.matches(
+                    'input, select, textarea'
+                )
+            ) {
+                atualizarEstadoPeloOverlay();
+            }
+        });
+
+        // Fallback manual: reexecuta a consulta do card (ou a inicia, se a
+        // automática falhou). Sem chamada por trás (ex.: escritório sem CNPJ),
+        // informa e mantém os campos editáveis.
+        overlay.querySelectorAll('[data-siscon-button]')
+            .forEach(button => {
+                button.addEventListener('click', () => {
+                    const card = button.closest('[data-alvara-card]');
+
+                    if (!card) {
+                        return;
+                    }
+
+                    if (window.Alv.siscon) {
+                        Alv.siscon.consultarNoCard(card, true);
+                    }
+                });
+            });
+
+        overlay.querySelector('[data-adicionar-tipo]')
+            ?.addEventListener('click', () => {
+                const select = overlay.querySelector('[data-novo-tipo]');
+                const tipo = select?.value;
+
+                if (!tipo) {
+                    logAviso('selecione a verba antes de adicionar.');
+                    return;
+                }
+
+                const novoItem = criarItemManual(tipo);
+
+                const estado = carregarEstado() || {
+                    versao: 1,
+                    processoId: obterProcessoId(),
+                    url: window.location.href,
+                    itens: []
+                };
+
+                estado.itens = Array.isArray(estado.itens)
+                    ? estado.itens
+                    : [];
+
+                estado.itens.push(novoItem);
+                salvarEstado(estado);
+
+                const cards = overlay.querySelector('[data-cards]');
+
+                if (cards) {
+                    const vazio = cards.querySelector('.pje-alvara-empty');
+
+                    if (vazio) {
+                        vazio.remove();
+                    }
+
+                    cards.insertAdjacentHTML(
+                        'beforeend',
+                        renderCard(
+                            novoItem,
+                            estado.itens.length - 1
+                        )
+                    );
+                }
+
+                if (select) {
+                    select.value = '';
+                }
+
+                aplicarMascaraCampos(overlay);
+
+                // Verba adicionada manualmente → consulta neste momento.
+                if (window.Alv.siscon) {
+                    const novoCard = cards
+                        ? cards.querySelector(
+                            '[data-item-id="' + CSS.escape(novoItem.id) + '"]'
+                          )
+                        : null;
+
+                    if (novoCard) {
+                        Alv.siscon.consultarNoCard(novoCard, true);
+                    }
+                }
+
+                instalarEventosRemocao(overlay);
+                atualizarEstadoPeloOverlay();
+            });
+
+        instalarEventosRemocao(overlay);
+
+        overlay.addEventListener('click', event => {
+            if (event.target.closest('[data-gerar-oficio-btn]')) {
+                event.preventDefault();
+                alert('Gerar Ofício: função em desenvolvimento (placeholder da fase 1).');
+            }
+        });
+
+        overlay.querySelector('[data-criar-alvaras]')
+            ?.addEventListener('click', () => {
+                atualizarEstadoPeloOverlay();
+
+                // Fase 2: gancho do processo seguinte (SISCONDJ) — ver minuta.js.
+                const estado = carregarEstado();
+                const resultado = window.Alv.minuta.iniciarFluxoMinuta(estado);
+
+                if (!resultado || resultado.iniciado !== true) {
+                    alert(
+                        'Estrutura preparada. A criação efetiva dos alvarás será implementada na próxima etapa.' +
+                        (resultado && resultado.motivo ? '\n\n' + resultado.motivo : '')
+                    );
+                }
+            });
+
+        overlay.querySelector('[data-criar-alvaras-sif]')
+            ?.addEventListener('click', async () => {
+                atualizarEstadoPeloOverlay();
+
+                // Fase 2: gancho do processo seguinte (SIF/CEF) — ver minuta.js.
+                const estado = carregarEstado();
+                const resultado = await window.Alv.minuta.iniciarFluxoSif(estado);
+
+                if (!resultado || resultado.iniciado !== true) {
+                    alert(
+                        'Não foi possível abrir o SIF.' +
+                        (resultado && resultado.motivo ? '\n\n' + resultado.motivo : '')
+                    );
+                }
+            });
+    }
+
+    Alv.overlay = { abrirOverlay: abrirOverlay };
 })();
 ;
 
@@ -28085,6 +30460,2430 @@ window.SisbRelatorios = {
 })();
 ;
 
+// ═══ [Script/alvara/extracao_siscondj.js] ═══
+// Script/alvara/extracao_siscondj.js — extração de dados dentro do SISCONDJ (fase 2).
+//
+// Responsabilidade: ler a tela/API do SISCONDJ e devolver dados estruturados
+// para a minuta e preenchimento. Roda SOMENTE quando a aba ativa é do SISCONDJ.
+
+(function () {
+    'use strict';
+
+    const Alv = (window.Alv = window.Alv || {});
+
+    // ─────────────────────────────────────────────────────────────────
+    // CONFIG — seletores e endpoints do SISCONDJ
+    // ─────────────────────────────────────────────────────────────────
+    const CONFIG = {
+        dominios: [
+            'siscondj',
+            'alvaraeletronico',
+            'portaltrtsp'
+        ],
+        seletores: {
+            numeroProcesso: '#numeroProcesso',
+            btnBuscar: '#bt_buscar',
+            tabelaContas: '#table_contas',
+            btnEmitirMandato: '#bt_emitir_mandato'
+        },
+        endpoints: {}
+    };
+
+    function ehSiscondj() {
+        const host = (window.location.hostname || '').toLowerCase();
+        const href = (window.location.href || '').toLowerCase();
+        return CONFIG.dominios.some(d => host.includes(d) || href.includes(d));
+    }
+
+    function logSiscondj(...args) {
+        console.log('[PjeAlvara][siscondj]', ...args);
+    }
+
+    function parseMoeda(str) {
+        if (!str) return 0;
+        const limpo = String(str).replace(/[^\d,\.-]/g, '').replace(/\./g, '').replace(',', '.');
+        const num = parseFloat(limpo);
+        return isNaN(num) ? 0 : num;
+    }
+
+    // ─────────────────────────────────────────────────────────────────
+    // LEITURA POR DOM
+    // ─────────────────────────────────────────────────────────────────
+    function valorDoCampo(seletor) {
+        const el = document.querySelector(seletor);
+        return el ? String(el.value || el.innerText || '').trim() : '';
+    }
+
+    function lerTela() {
+        const dados = {};
+        for (const [chave, seletor] of Object.entries(CONFIG.seletores)) {
+            const valor = valorDoCampo(seletor);
+            if (valor) dados[chave] = valor;
+        }
+        return dados;
+    }
+
+    function lerContasJudiciais() {
+        const tabela = document.getElementById('table_contas') || document.querySelector('table.relatorio');
+        if (!tabela) return [];
+
+        const linhas = Array.from(tabela.querySelectorAll('tr[id^="linhaConta_"]'));
+        return linhas.map(tr => {
+            const idMatch = tr.id.match(/linhaConta_(\d+)/);
+            const contaId = idMatch ? idMatch[1] : '';
+            const tdSaldo = tr.querySelector('[id^="td_saldo_corrigido_conta_"]');
+            const saldoTexto = (tdSaldo?.innerText || '').trim();
+            const carregando = !!tr.querySelector('img.rotate');
+
+            return {
+                id: contaId,
+                linhaEl: tr,
+                saldoTexto,
+                saldoValor: parseMoeda(saldoTexto),
+                carregando
+            };
+        });
+    }
+
+    function lerParcelasConta(contaId) {
+        const subTabela = contaId ? document.getElementById('contaId_' + contaId) : document.querySelector('tr.subtabela');
+        if (!subTabela) return [];
+
+        const linhasParcelas = Array.from(subTabela.querySelectorAll('tr[id^="linhaParcela_"]'));
+        return linhasParcelas.map(tr => {
+            const tdSaldo = tr.querySelector('[id^="td_saldo_parcela_saldo_"]');
+            const saldoTexto = (tdSaldo?.innerText || '').trim();
+            const chk = tr.querySelector('input[name="parcelasSelecionadas"], input[id^="parcelasSelecionadas_"], input[type="checkbox"]');
+
+            return {
+                linhaEl: tr,
+                saldoTexto,
+                saldoValor: parseMoeda(saldoTexto),
+                checkboxEl: chk,
+                marcado: chk ? chk.checked : false
+            };
+        });
+    }
+
+    // ─────────────────────────────────────────────────────────────────
+    // CAMADA DE API — consulta do saldo sem sair da página do PJe (/detalhe)
+    //
+    // O Alvará roda em alvaraeletronico.trt2.jus.br e o PJe em pje.trt2.jus.br.
+    // O fetch cross-origin é barrado por CORS (o servidor não manda
+    // Access-Control-Allow-Origin) e a sessão do Alvará é httpOnly, então não
+    // há header para montar à mão. GM_xmlhttpRequest ignora CORS e envia os
+    // cookies do domínio de destino — por isso exige @grant no header do
+    // pjetools.user.js junto com @connect.
+    //
+    // Fluxo confirmado em teste real:
+    //   POST /pages/movimentacao/conta/buscar   (só o numeroProcesso importa)
+    //     -> HTML com tr[id^=linhaConta_] e a tabela de parcelas
+    //   GET  /pages/relatorios/extrato/conta/obterSaldo/{idConta}/parcelas/{n}/3
+    //     -> Valor Disponível de cada parcela; termina em {emptyList:true}
+    //
+    // ATENÇÃO ao que é o quê (conferido contra a tela):
+    //   td_saldo_conta_*          = VALOR DEPOSITADO acumulado  (NÃO é o saldo)
+    //   td_saldo_corrigido_conta_ = VALOR DISPONÍVEL da conta    (é o saldo)
+    //   td[5] parcela             = Valor Depositado da parcela
+    //   td[8] parcela             = Valor Disponível da parcela  (é o saldo)
+    // ─────────────────────────────────────────────────────────────────
+    const HOST_ALVARA = 'https://alvaraeletronico.trt2.jus.br';
+    const URL_BUSCAR = HOST_ALVARA + '/portaltrtsp/pages/movimentacao/conta/buscar';
+    const URL_PARCELAS = HOST_ALVARA + '/portaltrtsp/pages/relatorios/extrato/conta/obterSaldo';
+    // Saldo da conta inteira (sem /parcelas/). Mesma rota que o site usa.
+    const URL_SALDO_CONTA = URL_PARCELAS;
+    const MAX_PAGINAS_PARCELAS = 60;
+    
+    function temGMXHR() {
+        return typeof GM_xmlhttpRequest === 'function';
+    }
+
+    // Wrapper de GM_xmlhttpRequest em Promise.
+    function requisitar(opcoes) {
+        return new Promise((resolve, reject) => {
+            GM_xmlhttpRequest(Object.assign({}, opcoes, {
+                onload: r => resolve(r),
+                onerror: e => reject(new Error('falha de rede: ' + (e && e.error ? e.error : 'desconhecida'))),
+                ontimeout: () => reject(new Error('timeout'))
+            }));
+        });
+    }
+
+    // Busca as contas de um processo. Devolve o HTML cru + o documento parseado.
+    async function buscarContas(numeroProcesso) {
+        if (!temGMXHR()) {
+            throw new Error('GM_xmlhttpRequest indisponível — falta @grant no pje_tools.user.js');
+        }
+        if (!numeroProcesso) throw new Error('número do processo vazio');
+
+        // Os campos de id vão vazios de propósito: o servidor resolve pelo
+        // número. Mandar valores de outro processo é o que produz resultado
+        // errado (foi observado em teste).
+        const corpo = 'contaSelecionada=&exibirTJSP=false'
+            + '&numeroProcesso=' + encodeURIComponent(String(numeroProcesso).trim())
+            + '&idProcesso=&numeroConta=';
+
+        const tReq = performance.now();
+        const r = await requisitar({
+            method: 'POST',
+            url: URL_BUSCAR,
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            data: corpo,
+            timeout: 45000
+        });
+        const msReq = Math.round(performance.now() - tReq);
+
+        if (r.status !== 200) throw new Error('POST /buscar devolveu HTTP ' + r.status);
+
+        const doc = new DOMParser().parseFromString(r.responseText, 'text/html');
+
+        // Login expirado devolve a tela sem a tabela de contas.
+        if (!doc.getElementById('form_movimentacao_conta') && !doc.getElementById('table_contas')) {
+            throw new Error('resposta sem o formulário de contas — sessão do Alvará expirada?');
+        }
+
+        return { html: r.responseText, doc, msReq };
+    }
+
+    // Busca o saldo de UMA conta — endpoint da conta, não das parcelas.
+    //
+    // É o mesmo que o site chama em carregarContasAjax (av.md:3076):
+    //     GET /pages/relatorios/extrato/conta/obterSaldo/{idConta}
+    // e devolve valorSaldoCorrigido / valorSaldoCorrigidoFormatado, que é o
+    // "Valor Disponível" da conta. Uma requisição, sem olhar parcela alguma.
+    //
+    // Devolve null se não der para ler (código de erro, resposta ruim).
+    async function saldoContaApi(idConta) {
+        const r = await requisitar({
+            method: 'GET',
+            url: URL_SALDO_CONTA + '/' + idConta + '?_=' + Date.now(),
+            headers: { 'X-Requested-With': 'XMLHttpRequest' },
+            timeout: 30000
+        });
+        if (r.status !== 200) return null;
+
+        let json;
+        try { json = JSON.parse(r.responseText); } catch (e) { return null; }
+        if (!json || String(json.codigoRetorno) !== '0') return null;
+
+        const texto = json.valorSaldoCorrigidoFormatado;
+        const valor = typeof json.valorSaldoCorrigido === 'number'
+            ? json.valorSaldoCorrigido
+            : parseMoeda(texto);
+
+        return {
+            texto: texto || formatarBRL(valor),
+            valor: valor,
+            agendadoTexto: json.valorCapitalAgendadoFormatado || '',
+            bloqueadoTexto: json.valorCapitalBloqueadoFormatado || '',
+            depositadoTexto: json.valorDepositoOriginalFormatado || ''
+        };
+    }
+
+    // Busca uma página de parcelas. Devolve { dados, fim }.
+    async function umaPaginaParcelas(idConta, pagina) {
+        const r = await requisitar({
+            method: 'GET',
+            url: URL_PARCELAS + '/' + idConta + '/parcelas/' + pagina + '/3?_=' + Date.now(),
+            headers: { 'X-Requested-With': 'XMLHttpRequest' },
+            timeout: 30000
+        });
+        if (r.status !== 200) return { dados: [], fim: true };
+
+        let json;
+        try { json = JSON.parse(r.responseText); } catch (e) { return { dados: [], fim: true }; }
+        if (!json) return { dados: [], fim: true };
+        if (json.emptyList !== undefined) return { dados: [], fim: true };
+
+        const arr = Array.isArray(json) ? json : [json];
+        return { dados: arr, fim: arr.length === 0 };
+    }
+
+    // Parcelas de uma conta, paginando até vir {emptyList:true}.
+    // Chamada apenas para contas que têm saldo — nas demais não há o que
+    // expandir, e o HTML já basta.
+    async function parcelasContaApi(idConta) {
+        const todas = [];
+        for (let pagina = 0; pagina < MAX_PAGINAS_PARCELAS; pagina++) {
+            const res = await umaPaginaParcelas(idConta, pagina);
+            if (res.fim) break;
+            todas.push(...res.dados);
+        }
+        return todas;
+    }
+
+    // Extrai, do HTML do POST, a lista de contas com seus depósitos.
+    // Data e depositante só existem aqui — a API devolve apenas valores.
+    function extrairContasDoHtml(doc) {
+        const contas = [];
+
+        doc.querySelectorAll('tr[id^="linhaConta_"]').forEach(tr => {
+            const m = tr.id.match(/linhaConta_(\d+)/);
+            if (!m) return;
+            const idConta = m[1];
+
+            // Número da conta: segunda coluna (a primeira é o ícone).
+            const numeroConta = (tr.querySelector('td:nth-child(2)')?.textContent || '').trim();
+            const status = (tr.querySelector('td[id^="td_status"]')?.textContent || '').trim();
+
+            // ATENÇÃO: td_saldo_conta_ é o DEPOSITADO total, não o saldo.
+            const depositadoTxt = (tr.querySelector('td[id^="td_saldo_conta_"]')?.textContent || '').trim();
+
+            // td_saldo_corrigido_conta_ é o VALOR DISPONÍVEL. Ele vem de dois
+            // jeitos (av.md:3056):
+            //   - com o valor já dentro          -> não precisa consultar nada
+            //   - com um <img> ("Atualizar")     -> o servidor pede consulta
+            const tdDisp = tr.querySelector('td[id^="td_saldo_corrigido_conta_"]');
+            const temImg = !!(tdDisp && tdDisp.querySelector('img'));
+            const disponivelTxt = tdDisp ? (tdDisp.textContent || '').trim() : '';
+
+            // Parcelas: cada <tr id="linhaParcela_{idConta}_{idParcela}">
+            //
+            // As células de valor são localizadas pelo ID, não pelo índice: o
+            // parse do HTML desalinha as colunas (a linha perde o <td> do
+            // ícone e o restante escorrega), então tds[5] pode não ser o
+            // depositado. O id é estável; o índice não é.
+            //
+            // Data e depositante não têm id no HTML, mas vêm nas posições 2 e
+            // 3 — antes das colunas de valor, que são as que escorregam.
+            const parcelas = [];
+            doc.querySelectorAll('tr[id^="linhaParcela_' + idConta + '_"]').forEach(lp => {
+                const mp = lp.id.match(/linhaParcela_\d+_(\d+)/);
+                if (!mp) return;
+                const tds = lp.querySelectorAll('td');
+                if (tds.length < 6) return;
+
+                const txt = sel => (lp.querySelector(sel)?.textContent || '').trim();
+
+                parcelas.push({
+                    idParcela: mp[1],
+                    numero: (tds[1].textContent || '').trim(),
+                    data: (tds[2].textContent || '').trim(),
+                    depositante: (tds[3].textContent || '').trim(),
+                    cpfCnpj: (tds[4].textContent || '').trim(),
+                    depositadoTexto: txt('td[id^="td_saldo_parcela_depositado_"]'),
+                    // Vazio no HTML: o site preenche via AJAX depois. A API é
+                    // a única fonte desse valor.
+                    disponivelTexto: txt('td[id^="td_saldo_parcela_saldo_"]')
+                });
+            });
+
+            contas.push({
+                idConta,
+                numeroConta,
+                status,
+                depositadoTexto: depositadoTxt,
+                disponivelTexto: disponivelTxt,
+                // true só quando a célula veio preenchida com valor — se veio
+                // com <img>, o saldo tem de ser consultado.
+                temValorNoHtml: !temImg && parseMoeda(disponivelTxt) > 0,
+                parcelas
+            });
+        });
+
+        return contas;
+    }
+
+    // Junta HTML + API.
+    //
+    // O VALOR DISPONÍVEL DA CONTA, em três situações (av.md:3056):
+    //
+    //   1. A célula td_saldo_corrigido_conta_* já vem com o valor no HTML.
+    //      Nesse caso o site não faz requisição nenhuma — e nós também não.
+    //
+    //   2. A célula vem com <img> (ícone "Atualizar"). É o servidor dizendo
+    //      "consulte na hora". Aí o site chama
+    //          GET .../extrato/conta/obterSaldo/{idConta}
+    //      que devolve o saldo da CONTA em uma única requisição, sem
+    //      parcela alguma. É esse caminho que usamos.
+    //
+    //   3. Se esse endpoint falhar, aí sim caímos nas parcelas.
+    //
+    // As parcelas servem só para a discriminação dos depósitos na saída —
+    // nunca para descobrir se há saldo.
+    async function saldosCompletos(numeroProcesso) {
+        const { doc, msReq } = await buscarContas(numeroProcesso);
+        const contas = extrairContasDoHtml(doc);
+
+        contas.forEach(c => {
+            c.depositadoValor = parseMoeda(c.depositadoTexto);
+        });
+
+        logSiscondj(contas.length, 'conta(s) | rede', msReq + 'ms');
+
+        for (const conta of contas) {
+            await completarConta(conta);
+        }
+
+        return contas;
+    }
+
+    // tol = meio centavo: os valores têm 2 casas, diferença real é ≥ 1 centavo.
+    const TOLERANCIA = 0.005;
+
+    // Completar UMA conta.
+    //
+    // Ordem (o mais barato primeiro, e o caro só para enriquecer):
+    //   1. SALDO — O valor disponível, numa requisição:
+    //        a. se a célula do HTML já tem o valor, usa (zero requisição)
+    //        b. senão GET obterSaldo/{idConta} (uma requisição)
+    //   2. PARCELAS — só para saber QUAIS depósitos formam aquele saldo
+    //      (data e depositante, que não existem no endpoint da conta).
+    //      Percorre da ÚLTIMA página para a primeira e para assim que a soma
+    //      iguala o valor já confirmado no passo 1 — não há o que procurar
+    //      depois disso.
+    //
+    // O passo 2 pode falhar sem prejuízo: o saldo já está certo, só a
+    // discriminação fica pendente.
+    async function completarConta(conta) {
+        const n = conta.parcelas.length;
+        const totalPaginas = Math.ceil(n / 3);
+
+        // ── 1. SALDO ──
+        let origemSaldo = 'html';
+        let valorSaldo = 0;
+
+        const doHtml = parseMoeda(conta.disponivelTexto);
+        if (conta.temValorNoHtml && doHtml > 0) {
+            valorSaldo = doHtml;
+        } else {
+            const api = await saldoContaApi(conta.idConta);
+            if (api) {
+                valorSaldo = api.valor;
+                origemSaldo = 'api-conta';
+            } else {
+                logSiscondj('conta', conta.numeroConta,
+                    '— obterSaldo falhou; saldo ficará incompleto');
+                origemSaldo = 'indisponivel';
+            }
+        }
+
+        conta.totalDisponivelValor = valorSaldo;
+        conta.totalDisponivelTexto = formatarBRL(valorSaldo);
+        conta.origemSaldo = origemSaldo;
+        conta.totalPaginas = totalPaginas;
+        conta.expandida = true;
+
+        // ── 2. PARCELAS (datas e depositantes) ──
+        // Só faz sentido se há saldo e se há parcela com depósito.
+        if (valorSaldo > 0) {
+            await casarParcelas(conta, totalPaginas, valorSaldo);
+        }
+    }
+
+    // Percorre as parcelas da ÚLTIMA página para a primeira, somando o saldo
+    // de cada uma, e para assim que bate o valor já confirmado.
+    //
+    // Como o alvo é conhecido, não é preciso varrer: no caso típico a última
+    // parcela já fecha (depósitos recentes são os que têm saldo) e paramos na
+    // primeira página.
+    async function casarParcelas(conta, totalPaginas, alvo) {
+        let acumulado = 0;
+        let paginasLidas = 0;
+
+        for (let k = totalPaginas - 1; k >= 0; k--) {
+            if (acumulado >= alvo - TOLERANCIA) break;
+
+            const res = await umaPaginaParcelas(conta.idConta, k);
+            if (res.fim) continue;
+            paginasLidas++;
+
+            for (const reg of res.dados) {
+                if (!reg) continue;
+                const idx = conta.parcelas.findIndex(p => String(p.idParcela) === String(reg.idParcela));
+                if (idx < 0) continue;
+                const p = conta.parcelas[idx];
+                const texto = reg.valorSaldoCorrigidoFormatado;
+                if (!texto) continue;
+                p.disponivelTexto = texto;
+                p.disponivelValor = parseMoeda(texto);
+                p.fonte = 'api';
+                acumulado += p.disponivelValor;
+            }
+        }
+
+        conta.parcelasSemSaldo = conta.parcelas.filter(p => !p.disponivelValor);
+        conta.paginasLidas = paginasLidas;
+        conta.parcelasFecharam = Math.abs(acumulado - alvo) < TOLERANCIA;
+
+        // Só avisa quando NÃO fecha: aí a discriminação pode estar incompleta.
+        if (!conta.parcelasFecharam) {
+            logSiscondj('conta', conta.numeroConta,
+                '— parcelas somam', formatarBRL(acumulado),
+                'mas o saldo é', formatarBRL(alvo), '(discriminação incompleta)');
+        }
+    }
+
+    function formatarBRL(n) {
+        try {
+            return Number(n).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+        } catch (e) {
+            return 'R$ ' + (Number(n) || 0).toFixed(2).replace('.', ',');
+        }
+    }
+
+    // Monta o HTML de saída — mesmo formato do botão "Extrair saldo"
+    // (Script/alvara/saldo_extracao.js), que é a referência do projeto.
+    function montarSaidaHtml(contas) {
+        const hoje = new Date();
+        const dataConferencia = String(hoje.getDate()).padStart(2, '0') + '/'
+            + String(hoje.getMonth() + 1).padStart(2, '0') + '/' + hoje.getFullYear();
+
+        const pStyle = 'class="corpo" style="font-size:12pt;line-height:1.5;margin-left:0 !important;text-align:justify !important;text-indent:4.5cm;"';
+
+        // Só contas com valor disponível > 0 entram na saída.
+        const comSaldo = contas.filter(c => (c.totalDisponivelValor || 0) > 0);
+        if (!comSaldo.length) return null;
+
+        let html = '<p ' + pStyle + '>Data da conferência: ' + dataConferencia + '</p>';
+
+        comSaldo.forEach((conta, index) => {
+            html += '<p ' + pStyle + '>Conta judicial: ' + conta.numeroConta + '</p>';
+            html += '<p ' + pStyle + '>Total disponível: ' + formatarBRL(conta.totalDisponivelValor) + '</p>';
+
+            const depositos = conta.parcelas.filter(p => p.disponivelValor > 0 && p.data && p.depositante);
+            if (depositos.length) {
+                html += '<p ' + pStyle + '>Discriminação de depósitos disponíveis:</p>';
+                depositos.forEach(d => {
+                    html += '<p class="corpo" style="font-size:12pt;line-height:1.5;margin-left:1cm;text-align:justify !important;text-indent:4.5cm;">'
+                        + '• ' + d.data + ' - ' + d.depositante + ' - ' + formatarBRL(d.disponivelValor) + '</p>';
+                });
+            } else {
+                html += '<p ' + pStyle + '>(Consultar parcelas individuais - expandir detalhes na tela)</p>';
+            }
+
+            if (index < comSaldo.length - 1) {
+                html += '<p ' + pStyle + '><br data-cke-filler="true"></p>';
+            }
+        });
+
+        return html;
+    }
+
+    // ─────────────────────────────────────────────────────────────────
+    // NÚMERO DO PROCESSO
+    //
+    // A tela /detalhe do PJe NÃO traz o número na URL (só /processo/{id}).
+    // Mesmas fontes usadas pelo Argos (Script/modules/argos/argos.js:85):
+    // título da aba, .texto-numero-processo e, por último, a URL.
+    // ─────────────────────────────────────────────────────────────────
+    const RE_CNJ = /\d{7}-\d{2}\.\d{4}\.\d\.\d{2}\.\d{4}/;
+
+    function numeroProcessoDaPagina(doc) {
+        const d = doc || document;
+
+        const doTitulo = String(d.title || '').match(RE_CNJ);
+        if (doTitulo) return doTitulo[0];
+
+        const el = d.querySelector('.texto-numero-processo');
+        if (el) {
+            const m = String(el.textContent || '').match(RE_CNJ);
+            if (m) return m[0];
+        }
+
+        // Fallbacks: campo de formulário e a própria URL.
+        const campo = d.querySelector('#numeroProcesso');
+        if (campo && campo.value && RE_CNJ.test(campo.value)) {
+            return String(campo.value).match(RE_CNJ)[0];
+        }
+
+        const doHref = String((window.location && window.location.href) || '').match(RE_CNJ);
+        if (doHref) return doHref[0];
+
+        return null;
+    }
+
+    // ─────────────────────────────────────────────────────────────────
+    // ORQUESTRADOR DE EXTRAÇÃO
+    // ─────────────────────────────────────────────────────────────────
+    async function extrairDadosSiscondj() {
+        if (!ehSiscondj()) {
+            return {
+                sucesso: false,
+                erro: 'aba atual nao e do SISCONDJ',
+                origem: 'siscondj'
+            };
+        }
+
+        const tela = lerTela();
+        const contas = lerContasJudiciais();
+        const sucesso = Object.keys(tela).length > 0 || contas.length > 0;
+
+        logSiscondj('extracao concluida — contas encontradas:', contas.length);
+
+        return {
+            sucesso,
+            tela,
+            contas,
+            origem: 'siscondj'
+        };
+    }
+
+    // Consulta externa (pelo módulo AUD)
+    async function consultarDocumento(documento) {
+        if (!Alv.siscon || typeof Alv.siscon.consultarDocumento !== 'function') {
+            throw new Error('Módulo de consulta SISCON não disponível.');
+        }
+        return Alv.siscon.consultarDocumento(documento);
+    }
+
+    // Copia HTML para o clipboard.
+    //
+    // execCommand('copy') exige gesto do usuário, e o fluxo aqui é assíncrono
+    // (await na rede) — o navegador perde o vínculo e nega a cópia, o que
+    // acontecia de fato. GM_setClipboard não tem essa exigência, então é o
+    // caminho principal; execCommand fica como reserva. Mesmo padrão do
+    // infojud.js:1011.
+    function copiarHtml(html) {
+        if (!html) return false;
+
+        if (typeof GM_setClipboard === 'function') {
+            try {
+                GM_setClipboard(html, 'html');
+                return true;
+            } catch (e) {
+                try {
+                    const puro = document.createElement('div');
+                    puro.innerHTML = html;
+                    GM_setClipboard(puro.innerText, 'text');
+                    return true;
+                } catch (e2) {
+                    logSiscondj('GM_setClipboard falhou:', e2);
+                }
+            }
+        }
+
+        // Reserva: seleção + execCommand (só funciona dentro do gesto).
+        const div = document.createElement('div');
+        div.innerHTML = html;
+        div.style.cssText = 'position:absolute;left:-9999px;';
+        document.body.appendChild(div);
+
+        const range = document.createRange();
+        range.selectNodeContents(div);
+        const sel = window.getSelection();
+        sel.removeAllRanges();
+        sel.addRange(range);
+
+        let ok = false;
+        try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+        if (document.body.contains(div)) document.body.removeChild(div);
+        sel.removeAllRanges();
+        return ok;
+    }
+
+    // Ação do botão no painel (roda na tela /detalhe do PJe).
+    // Devolve { copiado: bool, semSaldo: bool, contas, ms, chamadas }.
+    async function copiarSaldoProcesso(numeroProcesso) {
+        const t0 = performance.now();
+        const contas = await saldosCompletos(numeroProcesso);
+        const ms = Math.round(performance.now() - t0);
+
+        const html = montarSaidaHtml(contas);
+
+        // 1 POST + 1 obterSaldo por conta + as páginas de parcela lidas.
+        const chamadas = 1 + contas.reduce((s, c) => s
+            + (c.origemSaldo === 'api-conta' ? 1 : 0)
+            + (c.paginasLidas || 0), 0);
+
+        if (!html) {
+            logSiscondj('sem saldo disponível |', ms + 'ms');
+            return { copiado: false, semSaldo: true, contas, ms, chamadas };
+        }
+
+        const ok = copiarHtml(html);
+        logSiscondj('saldo copiado:', ok, '|', ms + 'ms |', chamadas, 'chamada(s)');
+        return { copiado: ok, semSaldo: false, contas, ms, chamadas };
+    }
+
+    Alv.siscondj = Alv.siscondj || {};
+    Object.assign(Alv.siscondj, {
+        CONFIG,
+        ehSiscondj,
+        logSiscondj,
+        parseMoeda,
+        formatarBRL,
+        valorDoCampo,
+        lerTela,
+        lerContasJudiciais,
+        lerParcelasConta,
+        extrairDadosSiscondj,
+        consultarDocumento,
+        numeroProcessoDaPagina,
+        // camada de API
+        temGMXHR,
+        buscarContas,
+        parcelasContaApi,
+        extrairContasDoHtml,
+        saldosCompletos,
+        montarSaidaHtml,
+        copiarSaldoProcesso
+    });
+})();
+;
+
+// ═══ [Script/alvara/dock_siscondj.js] ═══
+// Script/alvara/dock_siscondj.js — Painel flutuante (dock) no SISCONDJ (fase 2).
+//
+// Responsabilidade: renderizar a barra lateral e os cards de verbas no SISCONDJ,
+// permitindo ao usuário visualizar, ajustar e disparar o preenchimento automatizado.
+
+(function () {
+    'use strict';
+
+    const Alv = (window.Alv = window.Alv || {});
+
+    function _escape(str) {
+        return String(str || '')
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;');
+    }
+
+    function atualizarStatus(msg, tipo) {
+        console.log('[PjeAlvara][dock]', msg);
+        const el = document.getElementById('pje-siscondj-status-msg');
+        if (el) {
+            el.textContent = msg;
+            el.style.color = tipo === 'ok' ? '#166534' : (tipo === 'warn' ? '#854d0e' : '#0369a1');
+        }
+    }
+
+    function renderizarCardSiscondj(item, idx) {
+        const id = item.id || `verba-${idx}`;
+        const tipo = item.tipo || 'Verba';
+        const valor = item.valor || 'R$ 0,00';
+        const nome = item.destinatarioNome || item.perito || '';
+        const doc = item.destinatarioDocumento || '';
+        const banco = item.dados?.banco || item.banco || '';
+        const agencia = item.dados?.agencia || '';
+        const conta = item.dados?.conta || '';
+        const tipoConta = item.dados?.tipoConta || '';
+
+        const ehFgts = tipo === 'FGTS';
+        const temDadosBancarios = !['INSS', 'Contribuições previdenciárias — INSS', 'Custas'].includes(tipo) && !ehFgts;
+        const itemJsonStr = JSON.stringify(item);
+
+        return `
+            <div class="pje-siscondj-card" data-card-id="${_escape(id)}" data-item-json="${_escape(itemJsonStr)}" style="background:#ffffff;border:1px solid #cbd5e1;border-radius:6px;padding:10px;box-shadow:0 1px 3px rgba(0,0,0,0.06);">
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+                    <span style="font-weight:bold;font-size:12px;color:#0369a1;background:#e0f2fe;padding:2px 6px;border-radius:4px;">${_escape(tipo)}</span>
+                    <span style="font-size:11px;color:#64748b;">#${idx + 1}</span>
+                </div>
+
+                <div style="display:flex;flex-direction:column;gap:5px;font-size:12px;">
+                    ${!['INSS', 'Contribuições previdenciárias — INSS', 'Custas'].includes(tipo) ? `
+                        <div>
+                            <label style="display:block;font-size:10px;color:#475569;font-weight:600;margin-bottom:1px;">Beneficiário</label>
+                            <input type="text" data-campo="destinatarioNome" value="${_escape(nome)}" style="width:100%;box-sizing:border-box;padding:4px 6px;border:1px solid #cbd5e1;border-radius:3px;font-size:11px;">
+                        </div>
+                        <div>
+                            <label style="display:block;font-size:10px;color:#475569;font-weight:600;margin-bottom:1px;">CPF / CNPJ</label>
+                            <input type="text" data-campo="destinatarioDocumento" value="${_escape(doc)}" style="width:100%;box-sizing:border-box;padding:4px 6px;border:1px solid #cbd5e1;border-radius:3px;font-size:11px;">
+                        </div>
+                    ` : ''}
+
+                    <div>
+                        <label style="display:block;font-size:10px;color:#475569;font-weight:600;margin-bottom:1px;">Valor</label>
+                        <input type="text" data-campo="valor" value="${_escape(valor)}" style="width:100%;box-sizing:border-box;padding:4px 6px;border:1px solid #cbd5e1;border-radius:3px;font-size:11px;font-weight:bold;color:#166534;">
+                    </div>
+
+                    ${temDadosBancarios ? `
+                        <div style="display:grid;grid-template-columns:1fr 1fr;gap:4px;">
+                            <div>
+                                <label style="display:block;font-size:10px;color:#475569;font-weight:600;margin-bottom:1px;">Banco</label>
+                                <input type="text" data-campo="banco" value="${_escape(banco)}" placeholder="Banco" style="width:100%;box-sizing:border-box;padding:4px 6px;border:1px solid #cbd5e1;border-radius:3px;font-size:11px;">
+                            </div>
+                            <div>
+                                <label style="display:block;font-size:10px;color:#475569;font-weight:600;margin-bottom:1px;">Agência</label>
+                                <input type="text" data-campo="agencia" value="${_escape(agencia)}" placeholder="Agência" style="width:100%;box-sizing:border-box;padding:4px 6px;border:1px solid #cbd5e1;border-radius:3px;font-size:11px;">
+                            </div>
+                        </div>
+                        <div style="display:grid;grid-template-columns:1fr 1fr;gap:4px;">
+                            <div>
+                                <label style="display:block;font-size:10px;color:#475569;font-weight:600;margin-bottom:1px;">Conta</label>
+                                <input type="text" data-campo="conta" value="${_escape(conta)}" placeholder="Conta" style="width:100%;box-sizing:border-box;padding:4px 6px;border:1px solid #cbd5e1;border-radius:3px;font-size:11px;">
+                            </div>
+                            <div>
+                                <label style="display:block;font-size:10px;color:#475569;font-weight:600;margin-bottom:1px;">Tipo Conta</label>
+                                <input type="text" data-campo="tipoConta" value="${_escape(tipoConta)}" placeholder="Corrente/Poupança" style="width:100%;box-sizing:border-box;padding:4px 6px;border:1px solid #cbd5e1;border-radius:3px;font-size:11px;">
+                            </div>
+                        </div>
+                    ` : ''}
+
+                    ${ehFgts ? `
+                        <div>
+                            <label style="display:block;font-size:10px;color:#475569;font-weight:600;margin-bottom:1px;">Banco do FGTS</label>
+                            <input type="text" data-campo="banco" value="${_escape(banco || 'Banco do Brasil')}" style="width:100%;box-sizing:border-box;padding:4px 6px;border:1px solid #cbd5e1;border-radius:3px;font-size:11px;">
+                        </div>
+                        <button type="button" data-gerar-oficio-btn style="margin-top:2px;padding:5px;background:#0284c7;color:#fff;border:none;border-radius:4px;font-size:11px;font-weight:bold;cursor:pointer;">📄 Gerar Ofício</button>
+                    ` : ''}
+                </div>
+
+                <button type="button" class="btn-preencher-verba" data-tipo="${_escape(tipo)}" style="width:100%;margin-top:8px;padding:6px;background:#16a34a;color:#ffffff;border:none;border-radius:4px;font-weight:bold;font-size:12px;cursor:pointer;transition:background 0.2s;">
+                    ⚡ Preencher
+                </button>
+            </div>
+        `;
+    }
+
+    function iniciarPainelSiscondj() {
+        const host = (window.location.hostname || '').toLowerCase();
+        const href = (window.location.href || '').toLowerCase();
+        const ehSiscon = ['siscondj', 'alvaraeletronico', 'portaltrtsp'].some(d => host.includes(d) || href.includes(d));
+        const ehSif = href.includes('.jus.br/sif') || window.location.pathname.toLowerCase().startsWith('/sif');
+        if (!ehSiscon && !ehSif) return;
+
+        if (document.getElementById('pje-alvara-siscondj-dock')) return;
+
+        let estado = null;
+        try {
+            if (typeof GM_getValue === 'function') {
+                const raw = GM_getValue('pje_alvara_estado');
+                if (raw) estado = JSON.parse(raw);
+            }
+        } catch (e) {
+            console.warn('[PjeAlvara][dock] erro ao ler GM_getValue:', e);
+        }
+
+        if (!estado) {
+            try {
+                const raw = localStorage.getItem('pje_elaboracao_alvara_v1');
+                if (raw) estado = JSON.parse(raw);
+            } catch (e) {}
+        }
+
+        if (!estado || !Array.isArray(estado.itens) || estado.itens.length === 0) {
+            console.log('[PjeAlvara][dock] Nenhuma verba salva encontrada no estado.');
+            return;
+        }
+
+        const dock = document.createElement('div');
+        dock.id = 'pje-alvara-siscondj-dock';
+        dock.style.cssText = `
+            position: fixed;
+            top: 10px;
+            right: 10px;
+            width: 360px;
+            max-height: 90vh;
+            z-index: 2147483646;
+            background: #f8fafc;
+            border: 2px solid #0284c7;
+            border-radius: 8px;
+            box-shadow: 0 10px 25px rgba(0,0,0,0.25);
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
+            display: flex;
+            flex-direction: column;
+            overflow: hidden;
+        `;
+
+        const numProc = (estado.processo && estado.processo.numero) || estado.processoId || '';
+        const rotuloSistema = ehSif ? 'SIF' : 'SISCONDJ';
+        const corHeader = ehSif ? '#0f766e' : '#0284c7';
+
+        dock.innerHTML = `
+            <div style="background:${corHeader};color:#ffffff;padding:8px 12px;display:flex;justify-content:space-between;align-items:center;cursor:move;">
+                <div>
+                    <strong style="font-size:13px;display:block;">PJe Alvará — Verbas (${rotuloSistema})</strong>
+                    <span style="font-size:11px;opacity:0.9;">Processo: ${_escape(numProc)}</span>
+                </div>
+                <button type="button" id="pje-siscondj-btn-toggle" style="background:transparent;border:none;color:#fff;font-size:16px;cursor:pointer;padding:0 4px;" title="Minimizar / Expandir">−</button>
+            </div>
+            <div id="pje-siscondj-status-bar" style="background:#e0f2fe;border-bottom:1px solid #bae6fd;padding:6px 10px;font-size:11px;font-weight:600;display:flex;align-items:center;gap:6px;">
+                <span>⚡</span>
+                <span id="pje-siscondj-status-msg" style="color:#0369a1;">PJe Alvará (${rotuloSistema}) ativo</span>
+            </div>
+            <div id="pje-siscondj-body" style="padding:10px;overflow-y:auto;display:flex;flex-direction:column;gap:10px;max-height:calc(90vh - 85px);">
+                ${estado.itens.map(renderizarCardSiscondj).join('')}
+            </div>
+        `;
+
+        document.body.appendChild(dock);
+
+        // Toggle minimizar
+        const btnToggle = dock.querySelector('#pje-siscondj-btn-toggle');
+        const bodyEl = dock.querySelector('#pje-siscondj-body');
+        const statusBar = dock.querySelector('#pje-siscondj-status-bar');
+        btnToggle?.addEventListener('click', () => {
+            if (bodyEl.style.display === 'none') {
+                bodyEl.style.display = 'flex';
+                if (statusBar) statusBar.style.display = 'flex';
+                btnToggle.textContent = '−';
+            } else {
+                bodyEl.style.display = 'none';
+                if (statusBar) statusBar.style.display = 'none';
+                btnToggle.textContent = '+';
+            }
+        });
+
+        // Eventos dos cards (Preencher e Gerar Ofício)
+        dock.addEventListener('click', event => {
+            if (event.target.closest('[data-gerar-oficio-btn]')) {
+                event.preventDefault();
+                alert('Gerar Ofício: função em desenvolvimento (placeholder da fase 1/2).');
+                return;
+            }
+
+            const btnPreencher = event.target.closest('.btn-preencher-verba');
+            if (btnPreencher) {
+                event.preventDefault();
+                const card = btnPreencher.closest('.pje-siscondj-card');
+                const tipo = btnPreencher.getAttribute('data-tipo');
+                const dadosForm = {};
+
+                card.querySelectorAll('[data-campo]').forEach(input => {
+                    dadosForm[input.getAttribute('data-campo')] = input.value.trim();
+                });
+
+                let itemCompleto = {};
+                try {
+                    const rawJson = card.getAttribute('data-item-json');
+                    if (rawJson) itemCompleto = JSON.parse(rawJson);
+                } catch (e) {}
+
+                const itemFinal = Object.assign({}, itemCompleto, dadosForm);
+                if (dadosForm.banco || dadosForm.agencia || dadosForm.conta || dadosForm.tipoConta) {
+                    itemFinal.dados = Object.assign({}, itemCompleto.dados, {
+                        banco: dadosForm.banco !== undefined ? dadosForm.banco : itemCompleto.dados?.banco,
+                        agencia: dadosForm.agencia !== undefined ? dadosForm.agencia : itemCompleto.dados?.agencia,
+                        conta: dadosForm.conta !== undefined ? dadosForm.conta : itemCompleto.dados?.conta,
+                        tipoConta: dadosForm.tipoConta !== undefined ? dadosForm.tipoConta : itemCompleto.dados?.tipoConta
+                    });
+                }
+
+                if (ehSif) {
+                    if (Alv.preenchimentoSif && typeof Alv.preenchimentoSif.executarPreenchimento === 'function') {
+                        Alv.preenchimentoSif.executarPreenchimento(tipo, itemFinal);
+                    } else if (Alv.sif && typeof Alv.sif.executarPreenchimento === 'function') {
+                        Alv.sif.executarPreenchimento(tipo, itemFinal);
+                    } else {
+                        alert('Módulo de preenchimento SIF não carregado.');
+                    }
+                } else if (Alv.preenchimentoSiscondj && typeof Alv.preenchimentoSiscondj.executarPreenchimento === 'function') {
+                    Alv.preenchimentoSiscondj.executarPreenchimento(tipo, itemFinal);
+                } else if (Alv.siscondj && typeof Alv.siscondj.executarPreenchimento === 'function') {
+                    Alv.siscondj.executarPreenchimento(tipo, itemFinal);
+                } else {
+                    alert('Módulo de preenchimento Siscondj não carregado.');
+                }
+            }
+        });
+
+        console.log('[PjeAlvara][dock] Painel de verbas injetado (' + rotuloSistema + '):', estado.itens.length, 'verba(s).');
+
+        // Dispara a automação de navegação/seleção de contas apenas no SISCONDJ
+        if (ehSiscon) {
+            if (Alv.preenchimentoSiscondj?.iniciarAutomacaoSiscondj) {
+                Alv.preenchimentoSiscondj.iniciarAutomacaoSiscondj();
+            } else if (Alv.siscondj?.iniciarAutomacaoSiscondj) {
+                Alv.siscondj.iniciarAutomacaoSiscondj();
+            }
+        }
+    }
+
+    Alv.dockSiscondj = {
+        atualizarStatus,
+        renderizarCardSiscondj,
+        iniciarPainelSiscondj
+    };
+
+    // Atalhos para compatibilidade com fachada Alv.siscondj
+    Alv.siscondj = Alv.siscondj || {};
+    Alv.siscondj.iniciarPainelSiscondj = iniciarPainelSiscondj;
+    Alv.siscondj.atualizarStatusDock = atualizarStatus;
+})();
+;
+
+// ═══ [Script/alvara/preenchimento_siscondj.js] ═══
+// Script/alvara/preenchimento_siscondj.js — Motor de Preenchimento e Automação no SISCONDJ (fase 2).
+//
+// Responsabilidade:
+// 1. Automatizar a navegação entre telas: buscar processo, aguardar saldo, emitir mandado, selecionar parcela com saldo.
+// 2. Preencher os formulários de cada verba na tela de novo mandado (baseado nas especificações reais de av.md).
+
+(function () {
+    'use strict';
+
+    const Alv = (window.Alv = window.Alv || {});
+
+    function _sleep(ms) {
+        return new Promise(resolve => setTimeout(resolve, ms));
+    }
+
+    function _status(msg, tipo) {
+        if (Alv.dockSiscondj?.atualizarStatus) {
+            Alv.dockSiscondj.atualizarStatus(msg, tipo);
+        } else {
+            console.log('[PjeAlvara][preenchimento]', msg);
+        }
+    }
+
+    // ─────────────────────────────────────────────────────────────────
+    // PRIMITIVAS DE MANIPULAÇÃO DE CAMPOS E CONTROLES DO SISCONDJ
+    // ─────────────────────────────────────────────────────────────────
+
+    function _setValor(seletorOuEl, valor) {
+        const el = typeof seletorOuEl === 'string' ? document.querySelector(seletorOuEl) : seletorOuEl;
+        if (!el || valor === undefined || valor === null) return false;
+        el.value = valor;
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+        return true;
+    }
+
+    function _setChosen(seletorOuEl, valor) {
+        const el = typeof seletorOuEl === 'string' ? document.querySelector(seletorOuEl) : seletorOuEl;
+        if (!el || valor === undefined || valor === null) return false;
+        el.value = valor;
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+        if (window.$) {
+            try {
+                window.$(el).trigger('chosen:updated').trigger('change');
+            } catch (e) {}
+        }
+        return true;
+    }
+
+    function _marcarRadio(seletor) {
+        const radio = document.querySelector(seletor);
+        if (!radio) return false;
+        radio.checked = true;
+        radio.dispatchEvent(new Event('click', { bubbles: true }));
+        radio.dispatchEvent(new Event('change', { bubbles: true }));
+        return true;
+    }
+
+    function _marcarCheck(seletor, checked = true) {
+        const chk = document.querySelector(seletor);
+        if (!chk) return false;
+        if (chk.checked !== checked) {
+            chk.click();
+        }
+        return true;
+    }
+
+    function _selecionarOpcaoPorTexto(seletor, regexOuTexto) {
+        const select = document.querySelector(seletor);
+        if (!select) return null;
+        const re = typeof regexOuTexto === 'string' ? new RegExp(regexOuTexto, 'i') : regexOuTexto;
+        for (const opt of Array.from(select.options)) {
+            if (re.test(opt.text) || re.test(opt.value)) {
+                _setChosen(select, opt.value);
+                return opt;
+            }
+        }
+        return null;
+    }
+
+    function _selecionarTipoFinalidade(tipoFinalidade) {
+        _setChosen('#cb_tipoFinalidade', tipoFinalidade);
+        if (typeof window.abrirLinhasFinalidades === 'function') {
+            try { window.abrirLinhasFinalidades(); } catch (e) {}
+        }
+    }
+
+    async function _configurarBeneficiario(tipoBeneficiario, nomeOuDoc, isPerito = false) {
+        _setChosen('#cb_tipoBeneficiario', tipoBeneficiario);
+        if (typeof window.cbTipoBeneficiarioChange === 'function') {
+            try { window.cbTipoBeneficiarioChange(); } catch (e) {}
+        }
+        await _sleep(350);
+
+        if (isPerito) {
+            // No alvará para perito, colocamos apenas o CPF e o sistema puxa o nome sozinho
+            const docLimpo = String(nomeOuDoc || '').replace(/\D/g, '');
+            if (docLimpo) {
+                _setValor('#solicitacaoTransiente_beneficiario_pessoa_cpfCnpj', docLimpo);
+                if (typeof window.validaCpfCnpj_solicitacaoTransiente_beneficiario_pessoa_cpfCnpj === 'function') {
+                    try { window.validaCpfCnpj_solicitacaoTransiente_beneficiario_pessoa_cpfCnpj(); } catch (e) {}
+                } else {
+                    const btnVal = document.getElementById('solicitacaoTransiente_beneficiario_pessoa_cpfCnpj_button');
+                    if (btnVal) btnVal.click();
+                }
+            }
+        } else if (nomeOuDoc) {
+            const docLimpo = String(nomeOuDoc).replace(/\D/g, '');
+            const selBeneficiario = document.getElementById('comboBeneficiario');
+            if (selBeneficiario) {
+                let optEncontrada = null;
+                for (const opt of Array.from(selBeneficiario.options)) {
+                    if (opt.value === '0') continue;
+                    if (docLimpo && opt.value.replace(/\D/g, '').includes(docLimpo)) {
+                        optEncontrada = opt;
+                        break;
+                    }
+                    if (opt.text.toLowerCase().includes(String(nomeOuDoc).toLowerCase())) {
+                        optEncontrada = opt;
+                        break;
+                    }
+                }
+                if (optEncontrada) {
+                    _setChosen(selBeneficiario, optEncontrada.value);
+                    if (typeof window.verificarBeneficiarioSelecionado === 'function') {
+                        try { window.verificarBeneficiarioSelecionado(); } catch (e) {}
+                    }
+                    if (typeof window.setarHiddens === 'function') {
+                        try { window.setarHiddens(optEncontrada.value); } catch (e) {}
+                    }
+                }
+            }
+        }
+    }
+
+    function _configurarTitularConta(item) {
+        const ehCj = item.dados?.contaJuridica || Boolean(item.dados?.cnpj);
+        if (ehCj) {
+            // Conta Jurídica: seleciona Não e marca Representante Legal com CNPJ
+            _marcarRadio('#rb_beneficiarioTitularContaFalse');
+            _marcarCheck('#rb_representanteLegal', true);
+            const cnpjLimpo = String(item.dados?.cnpj || item.destinatarioDocumento || '').replace(/\D/g, '');
+            if (cnpjLimpo) {
+                _setValor('#solicitacaoTransiente_representanteLegal_cpfCnpj', cnpjLimpo);
+                if (typeof window.validaCpfCnpj_solicitacaoTransiente_representanteLegal_cpfCnpj === 'function') {
+                    try { window.validaCpfCnpj_solicitacaoTransiente_representanteLegal_cpfCnpj(); } catch (e) {}
+                }
+            }
+        } else {
+            // Pessoa Física titular
+            _marcarRadio('#rb_beneficiarioTitularContaTrue');
+        }
+    }
+
+    function _configurarContaBancaria(item, finalidade) {
+        const bancoStr = item.dados?.banco || item.banco || '';
+        const ag = item.dados?.agencia || '';
+        const cc = item.dados?.conta || '';
+        const tipo = item.dados?.tipoConta || '';
+        const ehPoupanca = /poup/i.test(tipo);
+
+        if (finalidade === 'CREDITO_CONTA_BB') {
+            _setValor('[name="finalidadeCreditoEmContaBB.contaBancaria.agencia"]', ag);
+            _setValor('[name="finalidadeCreditoEmContaBB.contaBancaria.conta"]', cc);
+            _setChosen('#cb_tipoCredito', ehPoupanca ? 'POUPANCA' : 'CONTA_CORRENTE');
+        } else if (finalidade === 'CREDITO_CONTA_OUTRO_BANCO') {
+            const codBanco = (item.dados?.codigoBanco || bancoStr.match(/\b\d{3}\b/)?.[0] || '').trim();
+            const nomeBanco = bancoStr.replace(/^\d+[\s—-]+/, '').trim();
+
+            if (codBanco) {
+                _selecionarOpcaoPorTexto('#cmb_banco', new RegExp('^' + codBanco + '\\b', 'i'));
+            } else if (nomeBanco) {
+                _selecionarOpcaoPorTexto('#cmb_banco', new RegExp(nomeBanco, 'i'));
+            }
+
+            _setValor('[name="finalidadeCreditoOutrosBancos.contaBancaria.agencia"]', ag);
+            _setValor('[name="finalidadeCreditoOutrosBancos.contaBancaria.conta"]', cc);
+            _setChosen('#cb_tipoCreditoOutrosBancos', ehPoupanca ? 'POUPANCA' : 'CONTA_CORRENTE');
+        }
+    }
+
+    function _configurarDarf(item) {
+        // Código 1889
+        _setValor('[name="finalidadeDARF.codigo.id"]', item.codigoReceita || '1889');
+
+        // Nº de referência = CPF do autor
+        const cpfRef = String(item.destinatarioDocumento || '').replace(/\D/g, '');
+        if (cpfRef) _setValor('[name="finalidadeDARF.numeroReferencia"]', cpfRef);
+
+        // Data de apuração = data do depósito (ou data atual)
+        if (item.dataApuracao) {
+            _setValor('[name="finalidadeDARF.periodoApuracao"]', item.dataApuracao);
+        }
+
+        // Data de vencimento = último dia do mês corrente
+        const agora = new Date();
+        const ultimoDia = new Date(agora.getFullYear(), agora.getMonth() + 1, 0);
+        const diaFmt = String(ultimoDia.getDate()).padStart(2, '0') + '/' +
+                       String(ultimoDia.getMonth() + 1).padStart(2, '0') + '/' +
+                       ultimoDia.getFullYear();
+        _setValor('[name="finalidadeDARF.dataVencimento"]', diaFmt);
+
+        // Valor principal
+        const valLimpo = String(item.valor || '').replace(/[^\d,\.]/g, '').trim();
+        if (valLimpo) _setValor('[name="finalidadeDARF.valorPrincipal"]', valLimpo);
+    }
+
+    function _configurarValorEResgate(item) {
+        _setChosen('#cb_tipoResgate', 'RESGATE_PARCIAL');
+
+        const valLimpo = String(item.valor || '').replace(/[^\d,\.]/g, '').trim();
+        if (valLimpo) {
+            _setValor('#valor_real', valLimpo);
+            _setValor('[name="solicitacaoTransiente.valorReal"]', valLimpo);
+        }
+
+        // Sempre selecionar "com correção"
+        _marcarRadio('#rb_comCorrecao');
+    }
+
+    // ─────────────────────────────────────────────────────────────────
+    // ROTINAS DE PREENCHIMENTO POR TIPO DE VERBA (AV.MD)
+    // ─────────────────────────────────────────────────────────────────
+
+    async function preencherCreditoExequente(item) {
+        _status('Preenchendo Crédito do Exequente...');
+        const bancoStr = item.dados?.banco || item.banco || '';
+        const ehBB = /Banco do Brasil|^001\b/i.test(bancoStr);
+        const finalidade = ehBB ? 'CREDITO_CONTA_BB' : 'CREDITO_CONTA_OUTRO_BANCO';
+
+        _selecionarTipoFinalidade(finalidade);
+        await _sleep(300);
+
+        // Autor ('1')
+        await _configurarBeneficiario('1', item.destinatarioDocumento || item.destinatarioNome);
+        await _sleep(300);
+
+        _configurarTitularConta(item);
+        _configurarContaBancaria(item, finalidade);
+        _configurarValorEResgate(item);
+        _status('Crédito do Exequente preenchido!', 'ok');
+    }
+
+    async function preencherHonorariosAutor(item) {
+        _status('Preenchendo Honorários Advocatícios...');
+        const bancoStr = item.dados?.banco || item.banco || '';
+        const ehBB = /Banco do Brasil|^001\b/i.test(bancoStr);
+        const finalidade = ehBB ? 'CREDITO_CONTA_BB' : 'CREDITO_CONTA_OUTRO_BANCO';
+
+        _selecionarTipoFinalidade(finalidade);
+        await _sleep(300);
+
+        // Advogado do Autor ('9')
+        await _configurarBeneficiario('9', item.destinatarioNome || item.dados?.advogadoNome);
+        await _sleep(300);
+
+        _configurarTitularConta(item);
+        _configurarContaBancaria(item, finalidade);
+        _configurarValorEResgate(item);
+        _status('Honorários Advocatícios preenchidos!', 'ok');
+    }
+
+    async function preencherHonorariosReclamada(item) {
+        _status('Preenchendo Honorários Advocatícios (Ré)...');
+        const bancoStr = item.dados?.banco || item.banco || '';
+        const ehBB = /Banco do Brasil|^001\b/i.test(bancoStr);
+        const finalidade = ehBB ? 'CREDITO_CONTA_BB' : 'CREDITO_CONTA_OUTRO_BANCO';
+
+        _selecionarTipoFinalidade(finalidade);
+        await _sleep(300);
+
+        // Advogado do Réu ('10')
+        await _configurarBeneficiario('10', item.destinatarioNome || item.dados?.advogadoNome);
+        await _sleep(300);
+
+        _configurarTitularConta(item);
+        _configurarContaBancaria(item, finalidade);
+        _configurarValorEResgate(item);
+        _status('Honorários da Ré preenchidos!', 'ok');
+    }
+
+    async function preencherHonorariosPericiais(item) {
+        _status(`Preenchendo Honorários Periciais (${item.perito || ''})...`);
+        const bancoStr = item.dados?.banco || item.banco || '';
+        const ehBB = /Banco do Brasil|^001\b/i.test(bancoStr);
+        const finalidade = ehBB ? 'CREDITO_CONTA_BB' : 'CREDITO_CONTA_OUTRO_BANCO';
+
+        _selecionarTipoFinalidade(finalidade);
+        await _sleep(300);
+
+        // Perito é Terceiro ('11')
+        await _configurarBeneficiario('11', item.destinatarioDocumento, true);
+        await _sleep(300);
+
+        _configurarTitularConta(item);
+        _configurarContaBancaria(item, finalidade);
+        _configurarValorEResgate(item);
+        _status('Honorários Periciais preenchidos!', 'ok');
+    }
+
+    async function preencherCustas(item) {
+        _status('Preenchendo Custas (GRU)...');
+        _selecionarTipoFinalidade('GRU');
+        await _sleep(300);
+
+        // Beneficiária é sempre a reclamada ('5')
+        await _configurarBeneficiario('5', item.destinatarioNome);
+        await _sleep(300);
+
+        _configurarValorEResgate(item);
+        _status('Custas (GRU) preenchidas!', 'ok');
+    }
+
+    async function preencherInss(item) {
+        _status('Preenchendo INSS (DARF / GPS)...');
+        _selecionarTipoFinalidade('DARF');
+        await _sleep(300);
+
+        // Contribuinte é o autor ('1')
+        await _configurarBeneficiario('1', item.destinatarioDocumento || item.destinatarioNome);
+        await _sleep(300);
+
+        _configurarDarf(item);
+        _configurarValorEResgate(item);
+        _status('INSS preenchido!', 'ok');
+    }
+
+    async function preencherImpostoRenda(item) {
+        _status('Preenchendo Imposto de Renda (DARF 1889)...');
+        _selecionarTipoFinalidade('DARF');
+        await _sleep(300);
+
+        // Contribuinte é o autor ('1')
+        await _configurarBeneficiario('1', item.destinatarioDocumento || item.destinatarioNome);
+        await _sleep(300);
+
+        _configurarDarf(item);
+        _configurarValorEResgate(item);
+        _status('Imposto de Renda (DARF 1889) preenchido!', 'ok');
+    }
+
+    async function preencherDevolucaoReclamada(item) {
+        _status('Preenchendo Devolução à Reclamada...');
+        const bancoStr = item.dados?.banco || item.banco || '';
+        const ehBB = /Banco do Brasil|^001\b/i.test(bancoStr);
+        const finalidade = ehBB ? 'CREDITO_CONTA_BB' : 'CREDITO_CONTA_OUTRO_BANCO';
+
+        _selecionarTipoFinalidade(finalidade);
+        await _sleep(300);
+
+        // Réu ('5')
+        await _configurarBeneficiario('5', item.destinatarioDocumento || item.destinatarioNome);
+        await _sleep(300);
+
+        _configurarTitularConta(item);
+        _configurarContaBancaria(item, finalidade);
+        _configurarValorEResgate(item);
+        _status('Devolução à Reclamada preenchida!', 'ok');
+    }
+
+    async function preencherFgts(item) {
+        _status('FGTS: em regra expedido via ofício CEF.');
+        alert('FGTS: O pagamento é expedido via ofício bancário à CEF. Utilize o botão "Gerar Ofício".');
+    }
+
+    async function preencherVerbaGenerica(tipo, item) {
+        _status(`Preenchendo ${tipo}...`);
+        const bancoStr = item.dados?.banco || item.banco || '';
+        const ehBB = /Banco do Brasil|^001\b/i.test(bancoStr);
+        const finalidade = ehBB ? 'CREDITO_CONTA_BB' : 'CREDITO_CONTA_OUTRO_BANCO';
+
+        _selecionarTipoFinalidade(finalidade);
+        await _sleep(300);
+
+        await _configurarBeneficiario('1', item.destinatarioDocumento || item.destinatarioNome);
+        await _sleep(300);
+
+        _configurarTitularConta(item);
+        _configurarContaBancaria(item, finalidade);
+        _configurarValorEResgate(item);
+        _status(`${tipo} preenchido!`, 'ok');
+    }
+
+    async function executarPreenchimento(tipo, dados) {
+        switch (tipo) {
+            case 'Crédito do exequente':
+                await preencherCreditoExequente(dados);
+                break;
+            case 'FGTS':
+                await preencherFgts(dados);
+                break;
+            case 'Contribuições previdenciárias — INSS':
+            case 'INSS':
+                await preencherInss(dados);
+                break;
+            case 'Custas':
+                await preencherCustas(dados);
+                break;
+            case 'Imposto de Renda':
+            case 'IRPF':
+            case 'DARF':
+                await preencherImpostoRenda(dados);
+                break;
+            case 'Honorários advocatícios (autor)':
+            case 'Honorários advocatícios':
+                await preencherHonorariosAutor(dados);
+                break;
+            case 'Honorários advocatícios (reclamada)':
+                await preencherHonorariosReclamada(dados);
+                break;
+            case 'Honorários periciais':
+                await preencherHonorariosPericiais(dados);
+                break;
+            case 'Devolução à reclamada':
+                await preencherDevolucaoReclamada(dados);
+                break;
+            default:
+                await preencherVerbaGenerica(tipo, dados);
+        }
+    }
+
+    // ─────────────────────────────────────────────────────────────────
+    // AUTOMAÇÃO DE BUSCA DE CONTAS E SELEÇÃO DE PARCELAS
+    // ─────────────────────────────────────────────────────────────────
+    let _consultaIniciada = false;
+    let _mandatoClicado = false;
+    let _parcelaExpandida = false;
+    let _parcelaSelecionada = false;
+
+    function executarFluxoConsultaContas() {
+        if (_mandatoClicado) return;
+
+        const inputProc = document.getElementById('numeroProcesso');
+        const btnBuscar = document.getElementById('bt_buscar');
+        const tabelaContas = document.getElementById('table_contas');
+        const btnEmitirMandato = document.getElementById('bt_emitir_mandato');
+
+        // Se a tabela de contas já foi carregada e tem valor disponível:
+        if (tabelaContas) {
+            const contas = Alv.siscondj?.lerContasJudiciais ? Alv.siscondj.lerContasJudiciais() : [];
+            const contasComSaldo = contas.filter(c => c.saldoValor > 0 && !c.carregando);
+
+            if (contasComSaldo.length > 0) {
+                const alvo = contasComSaldo[0];
+                _status(`Contas localizadas! Valor disponível: ${alvo.saldoTexto}. Emitindo mandado...`, 'ok');
+
+                if (btnEmitirMandato && !_mandatoClicado) {
+                    _mandatoClicado = true;
+                    setTimeout(() => {
+                        console.log('[PjeAlvara][preenchimento] Clicando em bt_emitir_mandato...');
+                        if (typeof window.executarAcao_bt_emitir_mandato === 'function') {
+                            try { window.executarAcao_bt_emitir_mandato(); } catch (e) { btnEmitirMandato.click(); }
+                        } else {
+                            btnEmitirMandato.click();
+                        }
+                    }, 500);
+                }
+                return;
+            }
+        }
+
+        // Se ainda não buscou: preenche o número do processo e clica em buscar
+        if (inputProc && !_consultaIniciada) {
+            let numProc = '';
+            try {
+                if (typeof GM_getValue === 'function') {
+                    numProc = GM_getValue('pje_alvara_processo') || '';
+                }
+            } catch (e) {}
+
+            if (!numProc) {
+                const param = new URLSearchParams(window.location.search).get('numeroDoProcesso');
+                if (param) {
+                    numProc = decodeURIComponent(param).replace(/^avjtSiscondjConsultarAlvaras/i, '').trim();
+                }
+            }
+
+            if (!numProc) {
+                numProc = inputProc.value.trim();
+            }
+
+            if (numProc) {
+                if (inputProc.value.trim() !== numProc) {
+                    inputProc.value = numProc;
+                    inputProc.dispatchEvent(new Event('input', { bubbles: true }));
+                    inputProc.dispatchEvent(new Event('change', { bubbles: true }));
+                    if (typeof window.Mascara === 'function' && window.ProcessoNumero) {
+                        try { window.Mascara(inputProc, window.ProcessoNumero); } catch (e) {}
+                    }
+                }
+
+                _status(`Processo ${numProc} preenchido. Clicando em buscar...`);
+
+                if (btnBuscar) {
+                    _consultaIniciada = true;
+                    setTimeout(() => {
+                        console.log('[PjeAlvara][preenchimento] Clicando em bt_buscar...');
+                        if (typeof window.executarAcao_bt_buscar === 'function') {
+                            try { window.executarAcao_bt_buscar(); } catch (e) { btnBuscar.click(); }
+                        } else {
+                            btnBuscar.click();
+                        }
+                    }, 400);
+                }
+            }
+        }
+    }
+
+    function executarFluxoNovoMandado() {
+        if (_parcelaSelecionada) return;
+
+        const tabelaContas = document.getElementById('table_contas') || document.querySelector('table.relatorio');
+        if (!tabelaContas) return;
+
+        const contas = Alv.siscondj?.lerContasJudiciais ? Alv.siscondj.lerContasJudiciais() : [];
+        if (contas.length === 0) return;
+
+        const contasComSaldo = contas.filter(c => c.saldoValor > 0 && !c.carregando);
+        if (contasComSaldo.length === 0) {
+            _status('Aguardando povoamento do valor disponível nas contas judiciais...');
+            return;
+        }
+
+        const contaComSaldo = contasComSaldo[0];
+        const contaId = contaComSaldo.id;
+
+        // 2. Clica no ícone de soma para expandir parcelas
+        const subTabela = contaId ? document.getElementById('contaId_' + contaId) : document.querySelector('tr.subtabela');
+        const estaExpandida = subTabela && subTabela.style.display !== 'none';
+
+        if (!estaExpandida && !_parcelaExpandida) {
+            const btnSoma = contaComSaldo.linhaEl.querySelector('img[onclick*="abrirParcelasEvent"], img[src*="soma-ico"], img#ico-img, img[alt="Parcelas"]');
+            if (btnSoma) {
+                _status(`Expandindo parcelas da conta judicial ${contaId}...`);
+                _parcelaExpandida = true;
+                setTimeout(() => {
+                    if (contaId && typeof window.abrirParcelasEvent === 'function') {
+                        try { window.abrirParcelasEvent(contaId, new MouseEvent('click')); } catch (e) { btnSoma.click(); }
+                    } else {
+                        btnSoma.click();
+                    }
+                }, 300);
+            }
+            return;
+        }
+
+        // 3. Na tabela expandida, seleciona a parcela com saldo disponível
+        if (subTabela) {
+            const parcelas = Alv.siscondj?.lerParcelasConta ? Alv.siscondj.lerParcelasConta(contaId) : [];
+            const aindaCarregando = subTabela.querySelector('img.rotate, img[src*="refresh"]');
+            if (aindaCarregando) {
+                _status('Aguardando atualização dos saldos das parcelas...');
+                return;
+            }
+
+            const parcelaAlvo = parcelas.find(p => p.saldoValor > 0);
+
+            if (parcelaAlvo && !_parcelaSelecionada) {
+                const chk = parcelaAlvo.checkboxEl;
+                if (chk) {
+                    _parcelaSelecionada = true;
+                    _status(`Parcela com saldo encontrada (${parcelaAlvo.saldoTexto})! Selecionando...`, 'ok');
+                    setTimeout(() => {
+                        if (!chk.checked) {
+                            chk.click();
+                        }
+                        console.log('[PjeAlvara][preenchimento] Checkbox da parcela marcado com sucesso!');
+                        _status(`Parcela selecionada (${parcelaAlvo.saldoTexto})! Pronto para emissão de alvará.`, 'ok');
+                    }, 300);
+                }
+            } else if (!parcelaAlvo && parcelas.length > 0) {
+                _status('Nenhuma parcela com saldo disponível positivo identificada.', 'warn');
+            }
+        }
+    }
+
+    function iniciarAutomacaoSiscondj() {
+        const host = (window.location.hostname || '').toLowerCase();
+        const href = (window.location.href || '').toLowerCase();
+        const ehSiscon = ['siscondj', 'alvaraeletronico', 'portaltrtsp'].some(d => host.includes(d) || href.includes(d));
+        if (!ehSiscon) return;
+
+        const executarPasso = () => {
+            const url = window.location.href;
+            if (url.includes('/pages/mandado/pagamento/new')) {
+                executarFluxoNovoMandado();
+            } else if (url.includes('/pages/movimentacao/conta/new') || document.getElementById('numeroProcesso')) {
+                executarFluxoConsultaContas();
+            }
+        };
+
+        setInterval(executarPasso, 800);
+        executarPasso();
+    }
+
+    Alv.preenchimentoSiscondj = {
+        preencherCreditoExequente,
+        preencherHonorariosAutor,
+        preencherHonorariosReclamada,
+        preencherHonorariosPericiais,
+        preencherCustas,
+        preencherInss,
+        preencherImpostoRenda,
+        preencherDevolucaoReclamada,
+        preencherFgts,
+        preencherVerbaGenerica,
+        executarPreenchimento,
+        executarFluxoConsultaContas,
+        executarFluxoNovoMandado,
+        iniciarAutomacaoSiscondj
+    };
+
+    // Atalhos para compatibilidade com fachada Alv.siscondj
+    Alv.siscondj = Alv.siscondj || {};
+    Alv.siscondj.executarPreenchimento = executarPreenchimento;
+    Alv.siscondj.executarFluxoConsultaContas = executarFluxoConsultaContas;
+    Alv.siscondj.executarFluxoNovoMandado = executarFluxoNovoMandado;
+    Alv.siscondj.iniciarAutomacaoSiscondj = iniciarAutomacaoSiscondj;
+})();
+;
+
+// ═══ [Script/alvara/preenchimento_sif.js] ═══
+// Script/alvara/preenchimento_sif.js — Motor de Preenchimento no SIF (CEF) — Fase 2.
+//
+// Baseado na automação de SIF do +PJe (monitor_janela_sif / preencherAlvaraSIF)
+// e integrado ao contrato de verbas do módulo Alvará (mesmo estado e lógica
+// de dados bancários do SISCONDJ, mudando apenas o alvo e os controles Angular Material).
+
+(function () {
+    'use strict';
+
+    const Alv = (window.Alv = window.Alv || {});
+
+    function _sleep(ms) {
+        return new Promise(resolve => setTimeout(resolve, ms));
+    }
+
+    function _status(msg, tipo) {
+        if (Alv.dockSiscondj?.atualizarStatus) {
+            Alv.dockSiscondj.atualizarStatus(msg, tipo);
+        } else {
+            console.log('[PjeAlvara][sif]', msg);
+        }
+    }
+
+    function _normalizar(str) {
+        return String(str || '')
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .replace(/\s+/g, ' ')
+            .trim()
+            .toLowerCase();
+    }
+
+    function _limparValorMonetario(valor) {
+        return String(valor || '').replace(/[^\d,]/g, '').trim();
+    }
+
+    function _hojeDDMMYYYY() {
+        const d = new Date();
+        return String(d.getDate()).padStart(2, '0') + '/' +
+            String(d.getMonth() + 1).padStart(2, '0') + '/' +
+            d.getFullYear();
+    }
+
+    function _hojeMMYYYY() {
+        const d = new Date();
+        return String(d.getMonth() + 1).padStart(2, '0') + String(d.getFullYear());
+    }
+
+    function _vencimentoDiasDDMMYYYY(dias) {
+        const d = new Date();
+        d.setDate(d.getDate() + dias);
+        return String(d.getDate()).padStart(2, '0') + '/' +
+            String(d.getMonth() + 1).padStart(2, '0') + '/' +
+            d.getFullYear();
+    }
+
+    function _ultimoDiaMesDDMMYYYY() {
+        const agora = new Date();
+        const ultimoDia = new Date(agora.getFullYear(), agora.getMonth() + 1, 0);
+        return String(ultimoDia.getDate()).padStart(2, '0') + '/' +
+            String(ultimoDia.getMonth() + 1).padStart(2, '0') + '/' +
+            ultimoDia.getFullYear();
+    }
+
+    function _esperarElemento(seletor, timeoutMs = 4000) {
+        return new Promise(resolve => {
+            const imediato = document.querySelector(seletor);
+            if (imediato) return resolve(imediato);
+            const inicio = Date.now();
+            const iv = setInterval(() => {
+                const el = document.querySelector(seletor);
+                if (el) {
+                    clearInterval(iv);
+                    resolve(el);
+                } else if (Date.now() - inicio >= timeoutMs) {
+                    clearInterval(iv);
+                    resolve(null);
+                }
+            }, 120);
+        });
+    }
+
+    // ─────────────────────────────────────────────────────────────────
+    // PRIMITIVAS ANGULAR MATERIAL (SIF)
+    // ─────────────────────────────────────────────────────────────────
+
+    function _setInputAngular(seletorOuEl, valor) {
+        const el = typeof seletorOuEl === 'string'
+            ? document.querySelector(seletorOuEl)
+            : seletorOuEl;
+        if (!el || valor === undefined || valor === null || valor === '') return false;
+
+        try {
+            el.focus();
+            const proto = el instanceof HTMLTextAreaElement
+                ? HTMLTextAreaElement.prototype
+                : HTMLInputElement.prototype;
+            const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+            if (setter) {
+                setter.call(el, String(valor));
+            } else {
+                el.value = String(valor);
+            }
+            el.dispatchEvent(new Event('input', { bubbles: true }));
+            el.dispatchEvent(new Event('change', { bubbles: true }));
+            el.dispatchEvent(new Event('blur', { bubbles: true }));
+            return true;
+        } catch (e) {
+            console.warn('[PjeAlvara][sif] erro ao preencher input:', e);
+            return false;
+        }
+    }
+
+    async function _clicar(seletorOuEl) {
+        const el = typeof seletorOuEl === 'string'
+            ? document.querySelector(seletorOuEl)
+            : seletorOuEl;
+        if (!el) return false;
+        try {
+            el.click();
+            await _sleep(120);
+            return true;
+        } catch (e) {
+            return false;
+        }
+    }
+
+    async function _selecionarMatSelect(seletorOuEl, textoOuRegex) {
+        const el = typeof seletorOuEl === 'string'
+            ? document.querySelector(seletorOuEl)
+            : seletorOuEl;
+        if (!el || !textoOuRegex) return false;
+
+        el.click();
+        await _sleep(250);
+
+        const opcoes = await new Promise(resolve => {
+            const inicio = Date.now();
+            const iv = setInterval(() => {
+                const list = document.querySelectorAll('.cdk-overlay-pane mat-option, mat-option');
+                if (list.length > 0 || Date.now() - inicio >= 2500) {
+                    clearInterval(iv);
+                    resolve(Array.from(list));
+                }
+            }, 100);
+        });
+
+        if (!opcoes.length) return false;
+
+        const alvoNorm = textoOuRegex instanceof RegExp ? null : _normalizar(textoOuRegex);
+        let escolhida = null;
+
+        // 1. Match exato ou regex
+        for (const opt of opcoes) {
+            const txt = (opt.textContent || '').trim();
+            if (textoOuRegex instanceof RegExp) {
+                if (textoOuRegex.test(txt)) {
+                    escolhida = opt;
+                    break;
+                }
+            } else if (_normalizar(txt) === alvoNorm) {
+                escolhida = opt;
+                break;
+            }
+        }
+
+        // 2. Match parcial (contém)
+        if (!escolhida && alvoNorm) {
+            for (const opt of opcoes) {
+                const txtNorm = _normalizar(opt.textContent || '');
+                if (txtNorm.includes(alvoNorm) || alvoNorm.includes(txtNorm)) {
+                    escolhida = opt;
+                    break;
+                }
+            }
+        }
+
+        // 3. Match por primeiro + último nome (útil quando PJe inclui sufixo "(Reclamante)")
+        if (!escolhida && alvoNorm) {
+            const partes = alvoNorm.split(' ').filter(p => p.length > 2);
+            if (partes.length >= 2) {
+                const primeiro = partes[0];
+                const ultimo = partes[partes.length - 1];
+                escolhida = opcoes.find(opt => {
+                    const t = _normalizar(opt.textContent || '');
+                    return t.includes(primeiro) && t.includes(ultimo);
+                }) || null;
+            }
+        }
+
+        if (escolhida) {
+            escolhida.click();
+            await _sleep(250);
+            return true;
+        }
+
+        // Fecha overlay caso não tenha encontrado
+        const backdrop = document.querySelector('.cdk-overlay-backdrop');
+        if (backdrop) backdrop.click();
+        return false;
+    }
+
+    async function _selecionarAutocomplete(seletorOuEl, textoOuCodigo) {
+        const el = typeof seletorOuEl === 'string'
+            ? document.querySelector(seletorOuEl)
+            : seletorOuEl;
+        if (!el || !textoOuCodigo) return false;
+
+        _setInputAngular(el, String(textoOuCodigo));
+        await _sleep(350);
+
+        const opcoes = Array.from(document.querySelectorAll('.cdk-overlay-pane mat-option, mat-option'));
+        if (!opcoes.length) return true;
+
+        const alvoNorm = _normalizar(textoOuCodigo);
+        const escolhida = opcoes.find(o => _normalizar(o.textContent).includes(alvoNorm)) || opcoes[0];
+        if (escolhida) {
+            escolhida.click();
+            await _sleep(250);
+            return true;
+        }
+        return false;
+    }
+
+    function _encontrarCampoPorRotulo(palavrasChave, tipo = 'input') {
+        const root = document.querySelector('pje-form-alvara') || document;
+        const termos = palavrasChave.map(_normalizar);
+
+        // 1. Tenta por formcontrolname / placeholder / data-placeholder / aria-label
+        const seletores = tipo === 'select'
+            ? 'mat-select, select'
+            : 'input:not([type="hidden"]):not([type="radio"]):not([type="checkbox"])';
+        const candidatos = Array.from(root.querySelectorAll(seletores));
+
+        for (const el of candidatos) {
+            const meta = _normalizar([
+                el.getAttribute('formcontrolname'),
+                el.getAttribute('data-placeholder'),
+                el.getAttribute('placeholder'),
+                el.getAttribute('aria-label'),
+                el.getAttribute('name'),
+                el.id
+            ].filter(Boolean).join(' '));
+
+            if (termos.some(t => meta.includes(t))) {
+                return el;
+            }
+        }
+
+        // 2. Tenta pelo texto de <mat-label> dentro de <mat-form-field>
+        const fields = Array.from(root.querySelectorAll('mat-form-field'));
+        for (const field of fields) {
+            const label = _normalizar(field.querySelector('mat-label, label')?.textContent || '');
+            if (!label) continue;
+            if (termos.some(t => label.includes(t))) {
+                const ctrl = field.querySelector(seletores);
+                if (ctrl) return ctrl;
+            }
+        }
+
+        return null;
+    }
+
+    // ─────────────────────────────────────────────────────────────────
+    // API AUXILIAR DO SIF (mesmos endpoints do +PJe)
+    // ─────────────────────────────────────────────────────────────────
+
+    function _extrairNumeroProcessoDaTela() {
+        const card = document.querySelector('pje-dado-processo mat-card-title');
+        const mCard = card?.innerText?.match(/\d{7}-\d{2}\.\d{4}\.\d\.\d{2}\.\d{4}/);
+        if (mCard) return mCard[0];
+
+        const mUrl = window.location.href.match(/\/(\d{20})\//);
+        if (mUrl) return mUrl[1];
+        return '';
+    }
+
+    function _extrairContaJudicialDaTela() {
+        const mUrl = window.location.href.match(/\/104\/(\d+)/);
+        if (mUrl) return mUrl[1];
+
+        const card = document.querySelector('pje-dado-conta mat-card-title[class*="dados-conta"]');
+        if (card) {
+            const digitos = (card.innerText || '').replace(/\D/g, '');
+            if (digitos.length >= 10) return digitos;
+        }
+        return '';
+    }
+
+    async function buscarContasSif(numeroProcesso) {
+        const num20 = String(numeroProcesso || '').replace(/\D/g, '');
+        if (num20.length !== 20) return [];
+        try {
+            const resp = await fetch(`${window.location.origin}/sif-financeiro-api/api/listas/contas/${num20}`, {
+                credentials: 'include'
+            });
+            if (!resp.ok) return [];
+            const data = await resp.json();
+            return Array.isArray(data) ? data : (Array.isArray(data?.resultado) ? data.resultado : []);
+        } catch (e) {
+            console.warn('[PjeAlvara][sif] erro ao consultar contas SIF:', e);
+            return [];
+        }
+    }
+
+    async function _obterDataAtualizacaoSif(item) {
+        if (item?.dataApuracao) return item.dataApuracao;
+
+        // Tenta obter a data do depósito via API do SIF (igual ao +PJe), com fallback para hoje
+        try {
+            const num20 = _extrairNumeroProcessoDaTela().replace(/\D/g, '');
+            const conta = _extrairContaJudicialDaTela();
+            if (num20.length === 20 && conta) {
+                const resp = await fetch(
+                    `${window.location.origin}/sif-financeiro-api/api/contas/${num20}/104/${conta}/detalhes`,
+                    { credentials: 'include' }
+                );
+                if (resp.ok) {
+                    const dados = await resp.json();
+                    if (dados?.dtDeposito) {
+                        const dt = new Date(dados.dtDeposito);
+                        if (!Number.isNaN(dt.getTime())) {
+                            return dt.toLocaleDateString('pt-BR');
+                        }
+                    }
+                }
+            }
+        } catch (e) {}
+
+        return _hojeDDMMYYYY();
+    }
+
+    // ─────────────────────────────────────────────────────────────────
+    // PREENCHIMENTO DOS BLOCOS DO FORMULÁRIO SIF (pje-form-alvara)
+    // ─────────────────────────────────────────────────────────────────
+
+    async function _selecionarTipoAlvaraSif(textoTipo) {
+        const sel = await _esperarElemento('pje-form-alvara mat-select[placeholder="Confeccionar Alvará"]', 3000)
+            || _encontrarCampoPorRotulo(['confeccionar alvara', 'tipo de alvara', 'tipo alvara'], 'select');
+        if (!sel) {
+            _status('Campo "Confeccionar Alvará" não encontrado na tela SIF.', 'warn');
+            return false;
+        }
+        if (_normalizar(sel.textContent).includes(_normalizar(textoTipo))) {
+            return true;
+        }
+        const ok = await _selecionarMatSelect(sel, textoTipo);
+        await _sleep(400);
+        return ok;
+    }
+
+    async function _configurarBeneficiarioSif(item, opcoes = {}) {
+        const nomeAlvo = (item.destinatarioNome || item.perito || item.dados?.advogadoNome || '').trim();
+        const docAlvo = String(
+            (item.dados?.contaJuridica && item.dados?.cnpj)
+                ? item.dados.cnpj
+                : (item.destinatarioDocumento || item.dados?.cnpj || '')
+        ).replace(/\D/g, '');
+
+        // 1. Beneficiário (mat-select[formcontrolname="beneficiario"])
+        const selBenef = document.querySelector('pje-form-alvara mat-select[formcontrolname="beneficiario"]');
+        if (selBenef && nomeAlvo) {
+            await _selecionarMatSelect(selBenef, nomeAlvo);
+            await _sleep(300);
+        }
+
+        // 2. Representação Processual (padrão +PJe: Jus Postulandi quando próprio beneficiário, ou advogado)
+        const selRep = document.querySelector('pje-form-alvara mat-select[formcontrolname="representacaoForm"]');
+        if (selRep) {
+            if (opcoes.usarAdvogado && item.dados?.advogadoNome) {
+                const okAdv = await _selecionarMatSelect(selRep, item.dados.advogadoNome);
+                if (!okAdv) await _selecionarMatSelect(selRep, 'Jus Postulandi');
+            } else {
+                await _selecionarMatSelect(selRep, 'Jus Postulandi');
+            }
+            await _sleep(300);
+        }
+
+        // 3. Tipo de Pessoa (PF / PJ) + CPF/CNPJ + Pesquisar (igual ao listenerRepresentacao do +PJe)
+        if (docAlvo) {
+            const ehPj = docAlvo.length >= 12 || Boolean(item.dados?.contaJuridica);
+            const radio = document.querySelector(
+                ehPj ? 'pje-form-alvara input[value="juridica"]' : 'pje-form-alvara input[value="fisica"]'
+            );
+            if (radio) {
+                radio.click();
+                await _sleep(200);
+            }
+
+            const inputDoc = document.querySelector('pje-form-alvara input[formcontrolname="numeroDocumento"]')
+                || _encontrarCampoPorRotulo(['cpf', 'cnpj', 'documento'], 'input');
+            if (inputDoc) {
+                _setInputAngular(inputDoc, docAlvo);
+                await _sleep(200);
+            }
+
+            const btnPesquisar = document.querySelector(
+                ehPj
+                    ? 'pje-form-alvara button[aria-label="Pesquisar CNPJ"], pje-form-alvara button[aria-label="Pesquisar"]'
+                    : 'pje-form-alvara button[aria-label="Pesquisar CPF"], pje-form-alvara button[aria-label="Pesquisar"]'
+            );
+            if (btnPesquisar) {
+                btnPesquisar.click();
+                await _sleep(450);
+            }
+        }
+
+        // 4. Titular (se o campo estiver presente e ainda vazio)
+        const inputTitular = document.querySelector('pje-form-alvara input[formcontrolname="titular"]')
+            || _encontrarCampoPorRotulo(['nome do titular', 'titular'], 'input');
+        if (inputTitular && !inputTitular.value?.trim()) {
+            const titularNome = item.dados?.contaJuridica
+                ? (item.dados?.razaoSocial || nomeAlvo)
+                : nomeAlvo;
+            if (titularNome) _setInputAngular(inputTitular, titularNome);
+        }
+    }
+
+    function _separarNumeroEDv(str) {
+        const limpo = String(str || '').trim();
+        if (!limpo) return { numero: '', dv: '' };
+        const m = limpo.match(/^(.+?)[-/\s]+([0-9Xx])$/);
+        if (m) {
+            return { numero: m[1].replace(/\D/g, ''), dv: m[2].toUpperCase() };
+        }
+        return { numero: limpo.replace(/\D/g, ''), dv: '' };
+    }
+
+    async function _configurarContaBancariaSif(item) {
+        const bancoStr = String(item.dados?.banco || item.banco || '').trim();
+        const codBanco = (item.dados?.codigoBanco || bancoStr.match(/\b(\d{3})\b/)?.[1] || '').trim();
+        const nomeBanco = bancoStr.replace(/^\d+\s*[-—–]\s*/, '').trim();
+        const agRaw = String(item.dados?.agencia || '').trim();
+        const ccRaw = String(item.dados?.conta || '').trim();
+        const tipoConta = String(item.dados?.tipoConta || '').trim();
+        const ehPoupanca = /poup/i.test(tipoConta);
+
+        // 1. Banco (pode ser mat-select ou input autocomplete)
+        if (codBanco || nomeBanco) {
+            const termoBanco = codBanco || nomeBanco;
+            const selBanco = document.querySelector('pje-form-alvara mat-select[formcontrolname*="banco" i]')
+                || _encontrarCampoPorRotulo(['banco', 'instituicao financeira'], 'select');
+            if (selBanco) {
+                const okCod = codBanco ? await _selecionarMatSelect(selBanco, new RegExp('\\b' + codBanco + '\\b')) : false;
+                if (!okCod && nomeBanco) {
+                    await _selecionarMatSelect(selBanco, nomeBanco);
+                }
+            } else {
+                const inpBanco = document.querySelector('pje-form-alvara input[formcontrolname*="banco" i]')
+                    || _encontrarCampoPorRotulo(['banco', 'instituicao financeira'], 'input');
+                if (inpBanco) {
+                    await _selecionarAutocomplete(inpBanco, termoBanco);
+                }
+            }
+            await _sleep(250);
+        }
+
+        // 2. Tipo de Conta (Corrente / Poupança)
+        const selTipoConta = document.querySelector('pje-form-alvara mat-select[formcontrolname*="tipoConta" i], pje-form-alvara mat-select[formcontrolname*="tipo_conta" i]')
+            || _encontrarCampoPorRotulo(['tipo de conta', 'tipo conta'], 'select');
+        if (selTipoConta) {
+            await _selecionarMatSelect(selTipoConta, ehPoupanca ? 'Poupança' : 'Corrente');
+            await _sleep(200);
+        }
+
+        // 3. Agência (+ DV se houver campo dedicado)
+        if (agRaw) {
+            const agSep = _separarNumeroEDv(agRaw);
+            const inpAgDv = _encontrarCampoPorRotulo(['digito agencia', 'dv agencia', 'digito verificador agencia'], 'input');
+            const inpAg = document.querySelector('pje-form-alvara input[formcontrolname*="agencia" i]')
+                || _encontrarCampoPorRotulo(['agencia'], 'input');
+            if (inpAg) {
+                _setInputAngular(inpAg, inpAgDv ? agSep.numero : agRaw.replace(/[^0-9Xx-]/g, ''));
+            }
+            if (inpAgDv && agSep.dv) {
+                _setInputAngular(inpAgDv, agSep.dv);
+            }
+        }
+
+        // 4. Número da Conta (+ DV se houver campo dedicado)
+        if (ccRaw) {
+            const ccSep = _separarNumeroEDv(ccRaw);
+            const inpCcDv = document.querySelector('pje-form-alvara input[formcontrolname*="digito" i]')
+                || _encontrarCampoPorRotulo(['digito conta', 'dv conta', 'digito verificador', 'digito'], 'input');
+            const inpCc = document.querySelector('pje-form-alvara input[data-placeholder="Número da Conta"]')
+                || document.querySelector('pje-form-alvara input[formcontrolname*="conta" i]')
+                || _encontrarCampoPorRotulo(['numero da conta', 'conta'], 'input');
+            if (inpCc) {
+                _setInputAngular(inpCc, inpCcDv ? ccSep.numero : ccRaw.replace(/[^0-9Xx-]/g, ''));
+            }
+            if (inpCcDv && ccSep.dv) {
+                _setInputAngular(inpCcDv, ccSep.dv);
+            }
+        }
+    }
+
+    async function _configurarValorEDataSif(item) {
+        const valLimpo = _limparValorMonetario(item.valor);
+        if (valLimpo) {
+            const inpValor = document.querySelector('pje-form-alvara input[formcontrolname="valor"]')
+                || _encontrarCampoPorRotulo(['valor'], 'input');
+            if (inpValor) {
+                _setInputAngular(inpValor, valLimpo);
+            }
+        }
+
+        const dtAtualizacao = await _obterDataAtualizacaoSif(item);
+        const inpData = document.querySelector('pje-form-alvara input[formcontrolname="dataAtualizacao"]');
+        if (inpData && dtAtualizacao) {
+            _setInputAngular(inpData, dtAtualizacao);
+        }
+    }
+
+    async function _configurarDarfSif(item, codigoPadrao) {
+        const codigo = item.codigoReceita || codigoPadrao || '1889';
+        await _selecionarAutocomplete('pje-form-alvara input[formcontrolname="recolhimento"]', codigo);
+
+        // Referência: CPF do autor (IRPF 1889) ou número do processo (padrão +PJe para 6092)
+        const cpfRef = String(item.destinatarioDocumento || '').replace(/\D/g, '');
+        const numProc = _extrairNumeroProcessoDaTela().replace(/\D/g, '');
+        const referencia = (codigo === '1889' && cpfRef)
+            ? cpfRef
+            : (numProc.length === 20 ? numProc.slice(0, 13) : (cpfRef || numProc));
+
+        if (referencia) {
+            _setInputAngular('pje-form-alvara input[formcontrolname="numeroReferencia"]', referencia);
+        }
+
+        const dtVenc = codigo === '1889' ? _ultimoDiaMesDDMMYYYY() : _vencimentoDiasDDMMYYYY(60);
+        _setInputAngular('pje-form-alvara input[formcontrolname="dataVencimento"]', dtVenc);
+        _setInputAngular('pje-form-alvara input[formcontrolname="dataApuracao"]', item.dataApuracao || _hojeMMYYYY());
+
+        const nomeContrib = (item.destinatarioNome || '').trim();
+        if (nomeContrib) {
+            await _selecionarMatSelect('pje-form-alvara mat-select[formcontrolname="contribuinte"]', nomeContrib);
+        }
+
+        await _configurarValorEDataSif(item);
+    }
+
+    async function _configurarGruSif(item) {
+        await _selecionarAutocomplete('pje-form-alvara input[formcontrolname="recolhimento"]', item.codigoReceita || '18740-2');
+        _setInputAngular('pje-form-alvara input[formcontrolname="competencia"]', _hojeMMYYYY());
+        _setInputAngular('pje-form-alvara input[formcontrolname="dataVencimento"]', _vencimentoDiasDDMMYYYY(60));
+
+        const nomeContrib = (item.destinatarioNome || '').trim();
+        if (nomeContrib) {
+            await _selecionarMatSelect('pje-form-alvara mat-select[formcontrolname="contribuinte"]', nomeContrib);
+        }
+
+        await _configurarValorEDataSif(item);
+    }
+
+    // ─────────────────────────────────────────────────────────────────
+    // ROTINAS DE PREENCHIMENTO POR TIPO DE VERBA (SIF)
+    // ─────────────────────────────────────────────────────────────────
+
+    async function _preencherTransferenciaSif(item, rotulo, opcoesBenef = {}) {
+        _status(`SIF: Preenchendo ${rotulo}...`);
+        await _selecionarTipoAlvaraSif('Transferência ao Beneficiário');
+        await _configurarBeneficiarioSif(item, opcoesBenef);
+        await _configurarContaBancariaSif(item);
+        await _configurarValorEDataSif(item);
+        _status(`SIF: ${rotulo} preenchido!`, 'ok');
+    }
+
+    async function preencherCreditoExequente(item) {
+        await _preencherTransferenciaSif(item, 'Crédito do Exequente');
+    }
+
+    async function preencherHonorariosAutor(item) {
+        await _preencherTransferenciaSif(item, 'Honorários Advocatícios (Autor)', { usarAdvogado: true });
+    }
+
+    async function preencherHonorariosReclamada(item) {
+        await _preencherTransferenciaSif(item, 'Honorários Advocatícios (Ré)', { usarAdvogado: true });
+    }
+
+    async function preencherHonorariosPericiais(item) {
+        await _preencherTransferenciaSif(item, `Honorários Periciais (${item.perito || ''})`);
+    }
+
+    async function preencherDevolucaoReclamada(item) {
+        await _preencherTransferenciaSif(item, 'Devolução à Reclamada');
+    }
+
+    async function preencherCustas(item) {
+        _status('SIF: Preenchendo Custas (GRU Judicial)...');
+        await _selecionarTipoAlvaraSif('Guia de Recolhimento da União - GRU JUDICIAL');
+        await _configurarGruSif(item);
+        _status('SIF: Custas (GRU) preenchidas!', 'ok');
+    }
+
+    async function preencherInss(item) {
+        _status('SIF: Preenchendo INSS (DARF 6092)...');
+        await _selecionarTipoAlvaraSif('Documento de Arrecadação de Receitas Federais DARF');
+        await _configurarDarfSif(item, '6092');
+        _status('SIF: INSS (DARF) preenchido!', 'ok');
+    }
+
+    async function preencherImpostoRenda(item) {
+        _status('SIF: Preenchendo Imposto de Renda (DARF 1889)...');
+        await _selecionarTipoAlvaraSif('Documento de Arrecadação de Receitas Federais DARF');
+        await _configurarDarfSif(item, '1889');
+        _status('SIF: Imposto de Renda (DARF 1889) preenchido!', 'ok');
+    }
+
+    async function preencherFgts() {
+        _status('FGTS: em regra expedido via ofício CEF.');
+        alert('FGTS: O pagamento é expedido via ofício bancário à CEF. Utilize o botão "Gerar Ofício".');
+    }
+
+    async function preencherVerbaGenerica(tipo, item) {
+        await _preencherTransferenciaSif(item, tipo || 'Verba');
+    }
+
+    async function executarPreenchimento(tipo, dados) {
+        if (!document.querySelector('pje-form-alvara')) {
+            _status('Abra o formulário de Novo Alvará no SIF antes de clicar em Preencher.', 'warn');
+            return false;
+        }
+
+        switch (tipo) {
+            case 'Crédito do exequente':
+                await preencherCreditoExequente(dados);
+                break;
+            case 'FGTS':
+                await preencherFgts(dados);
+                break;
+            case 'Contribuições previdenciárias — INSS':
+            case 'INSS':
+                await preencherInss(dados);
+                break;
+            case 'Custas':
+                await preencherCustas(dados);
+                break;
+            case 'Imposto de Renda':
+            case 'IRPF':
+            case 'DARF':
+                await preencherImpostoRenda(dados);
+                break;
+            case 'Honorários advocatícios (autor)':
+            case 'Honorários advocatícios':
+                await preencherHonorariosAutor(dados);
+                break;
+            case 'Honorários advocatícios (reclamada)':
+                await preencherHonorariosReclamada(dados);
+                break;
+            case 'Honorários periciais':
+                await preencherHonorariosPericiais(dados);
+                break;
+            case 'Devolução à reclamada':
+                await preencherDevolucaoReclamada(dados);
+                break;
+            default:
+                await preencherVerbaGenerica(tipo, dados);
+        }
+        return true;
+    }
+
+    Alv.preenchimentoSif = {
+        buscarContasSif,
+        preencherCreditoExequente,
+        preencherHonorariosAutor,
+        preencherHonorariosReclamada,
+        preencherHonorariosPericiais,
+        preencherCustas,
+        preencherInss,
+        preencherImpostoRenda,
+        preencherDevolucaoReclamada,
+        preencherFgts,
+        preencherVerbaGenerica,
+        executarPreenchimento
+    };
+
+    Alv.sif = Object.assign(Alv.sif || {}, Alv.preenchimentoSif);
+})();
+;
+
+// ═══ [Script/alvara/minuta.js] ═══
+// Script/alvara/minuta.js — GANCHO DA FASE 2 (SISCONDJ).
+//
+// PLACEHOLDER DEFINITIVO: este módulo NÃO muda mais na fase 1.
+// Ele é o ponto de entrada do processo seguinte, chamado pelo botão
+// "Criar alvarás" do overlay. Quando a fase 2 (SISCONDJ) for implementada,
+// a lógica real entra DENTRO de iniciarFluxoMinuta(), sem alterar o contrato:
+//
+//     Alv.minuta.iniciarFluxoMinuta(estado) -> { iniciado: boolean, motivo?: string }
+//
+// Contrato do `estado` recebido (congelado — ver PLANO-MODULAR.md):
+// {
+//     processo: { numero, partes: { ativo, passivo, outros }, peritos },
+//     itens: [ { id, tipo, valor, valorFixo, destinoTipo, destinatarioNome,
+//                destinatarioDocumento, dados: { banco, agencia, conta, tipoConta },
+//                deposito, transferencia, siscon } ]
+// }
+
+(function () {
+    'use strict';
+
+    const Alv = (window.Alv = window.Alv || {});
+
+    function validarEstado(estado) {
+        if (!estado) return 'estado ausente';
+        if (!Array.isArray(estado.itens) || estado.itens.length === 0) {
+            return 'nenhuma verba no estado';
+        }
+        return null;
+    }
+
+    function extrairNumeroProcesso(estado) {
+        if (estado && estado.processo && estado.processo.numero) {
+            return estado.processo.numero;
+        }
+
+        const matchCorpo = document.body?.innerText?.match(/\d{7}-\d{2}\.\d{4}\.\d\.\d{2}\.\d{4}/);
+        if (matchCorpo) {
+            return matchCorpo[0];
+        }
+
+        const titulo = document.title?.match(/\d{7}-\d{2}\.\d{4}\.\d\.\d{2}\.\d{4}/);
+        if (titulo) {
+            return titulo[0];
+        }
+
+        return '';
+    }
+
+    function obterUrlSiscondj(numeroProcesso, argConsulta) {
+        let tribunal = '2';
+        const trtMatch = numeroProcesso.match(/\.5\.(\d{2})\./);
+        if (trtMatch) {
+            tribunal = parseInt(trtMatch[1], 10).toString();
+        }
+
+        const param = encodeURIComponent(argConsulta);
+
+        if (tribunal === '2') {
+            return `https://alvaraeletronico.trt2.jus.br/portaltrtsp/pages/movimentacao/conta/new?numeroDoProcesso=${param}`;
+        }
+
+        if (tribunal === '4') {
+            return `https://siscondj.trt4.jus.br/portaltrtrs/pages/movimentacao/conta/new?numeroDoProcesso=${param}`;
+        }
+
+        return `https://siscondj.trt${tribunal}.jus.br/portaltrt${tribunal}/pages/movimentacao/conta/new?numeroDoProcesso=${param}`;
+    }
+
+    function iniciarFluxoMinuta(estado) {
+        const erro = validarEstado(estado);
+
+        if (erro) {
+            console.warn('[PjeAlvara][minuta] fluxo não iniciado:', erro);
+            return { iniciado: false, motivo: erro };
+        }
+
+        const numeroProcesso = extrairNumeroProcesso(estado);
+        const argConsulta = 'avjtSiscondjConsultarAlvaras' + numeroProcesso;
+
+        // 1. Copia o comando com o número do processo para a área de transferência (padrão AVJT)
+        try {
+            if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+                navigator.clipboard.writeText(argConsulta);
+            }
+        } catch (e) {
+            console.warn('[PjeAlvara][minuta] falha ao escrever na área de transferência:', e);
+        }
+
+        // 2. Salva o estado de forma compartilhada via GM_setValue para a página de destino (fase 2)
+        try {
+            if (typeof GM_setValue === 'function') {
+                GM_setValue('pje_alvara_estado', JSON.stringify(estado));
+                if (numeroProcesso) {
+                    GM_setValue('pje_alvara_processo', numeroProcesso);
+                }
+            }
+        } catch (e) {
+            console.warn('[PjeAlvara][minuta] falha ao gravar GM_setValue:', e);
+        }
+
+        // 3. Constrói a URL do Siscondj e abre nova aba
+        const url = obterUrlSiscondj(numeroProcesso, argConsulta);
+        window.open(url, '_blank');
+
+        console.log('[PjeAlvara][minuta] SISCONDJ aberto via:', url);
+        return { iniciado: true, url };
+    }
+
+    function obterUrlSif(numeroProcesso, contaJudicial) {
+        let tribunal = '2';
+        const trtMatch = String(numeroProcesso || '').match(/\.5\.(\d{2})\./);
+        if (trtMatch) {
+            tribunal = parseInt(trtMatch[1], 10).toString();
+        }
+        const origin = (window.location.hostname || '').includes('pje.')
+            ? window.location.origin
+            : `https://pje.trt${tribunal}.jus.br`;
+        const num20 = String(numeroProcesso || '').replace(/\D/g, '');
+        const conta = String(contaJudicial || '').replace(/\D/g, '');
+
+        if (num20.length === 20 && conta) {
+            return `${origin}/sif/alvara/incluir/${num20}/104/${conta}`;
+        }
+        if (num20.length === 20) {
+            return `${origin}/sif/consultar-contas/${num20}`;
+        }
+        return `${origin}/sif/`;
+    }
+
+    async function iniciarFluxoSif(estado) {
+        const erro = validarEstado(estado);
+        if (erro) {
+            console.warn('[PjeAlvara][minuta] fluxo SIF não iniciado:', erro);
+            return { iniciado: false, motivo: erro };
+        }
+
+        const numeroProcesso = extrairNumeroProcesso(estado);
+
+        try {
+            if (typeof GM_setValue === 'function') {
+                GM_setValue('pje_alvara_estado', JSON.stringify(estado));
+                if (numeroProcesso) {
+                    GM_setValue('pje_alvara_processo', numeroProcesso);
+                }
+            }
+        } catch (e) {
+            console.warn('[PjeAlvara][minuta] falha ao gravar GM_setValue (SIF):', e);
+        }
+
+        let contaAlvo = '';
+        try {
+            const num20 = String(numeroProcesso || '').replace(/\D/g, '');
+            if (num20.length === 20 && (window.location.hostname || '').includes('pje.')) {
+                const resp = await fetch(`${window.location.origin}/sif-financeiro-api/api/listas/contas/${num20}`, {
+                    credentials: 'include'
+                });
+                if (resp.ok) {
+                    const data = await resp.json();
+                    const lista = Array.isArray(data) ? data : (Array.isArray(data?.resultado) ? data.resultado : []);
+                    const comSaldo = lista.find(c => Number(c?.vlSaldo ?? c?.saldo ?? c?.saldoAtualizado ?? 0) > 0) || lista[0];
+                    if (comSaldo) {
+                        contaAlvo = String(comSaldo.nrContaJudicial || comSaldo.numeroContaJudicial || comSaldo.contaJudicial || comSaldo.conta || '').replace(/\D/g, '');
+                    }
+                }
+            }
+        } catch (e) {
+            console.warn('[PjeAlvara][minuta] consulta prévia SIF indisponível, abrindo tela de contas:', e);
+        }
+
+        const url = obterUrlSif(numeroProcesso, contaAlvo);
+        window.open(url, '_blank');
+
+        console.log('[PjeAlvara][minuta] SIF aberto via:', url);
+        return { iniciado: true, url };
+    }
+
+    Alv.minuta = {
+        iniciarFluxoMinuta: iniciarFluxoMinuta,
+        iniciarFluxoSif: iniciarFluxoSif,
+        extrairNumeroProcesso: extrairNumeroProcesso,
+        obterUrlSiscondj: obterUrlSiscondj,
+        obterUrlSif: obterUrlSif
+    };
+})();
+;
+
 // ═══ [Script/alvara/saldo_extracao.js] ═══
 // saldo_extracao.js — Botão "Extrair saldo" no Alvará Eletrônico (TRT2)
 // =====================================================================
@@ -28339,6 +33138,459 @@ window.SisbRelatorios = {
     injetarBotao('load');
     setTimeout(function () { injetarBotao('retry-1.5s'); }, 1500);
     setTimeout(function () { injetarBotao('retry-4s'); }, 4000);
+})();
+;
+
+// ═══ [alv.user.js] ═══
+(function () {
+    'use strict';
+
+    const INSTANCE_KEY =
+        '__PJE_ALVARA_USERSCRIPT_INSTANCE__';
+
+    const INSTANCE_VERSION = '1.0.2';
+
+    if (window[INSTANCE_KEY]) {
+        console.warn(
+            '[PjeAlvara] segunda execução ignorada:',
+            location.href
+        );
+        return;
+    }
+
+    window[INSTANCE_KEY] = {
+        version: INSTANCE_VERSION,
+        startedAt: new Date().toISOString()
+    };
+
+    function isPaginaDetalhe() {
+        return /^\/pjekz\/processo\/\d+\/detalhe(?:\/.*)?$/i
+            .test(location.pathname);
+    }
+
+    function isPaginaSiscondj() {
+        const host = (location.hostname || '').toLowerCase();
+        const path = (location.pathname || '').toLowerCase();
+        return host.includes('alvaraeletronico') || host.includes('siscondj') || path.includes('/portaltrt');
+    }
+
+    function isPaginaSif() {
+        const href = (location.href || '').toLowerCase();
+        const path = (location.pathname || '').toLowerCase();
+        return href.includes('.jus.br/sif') || path.startsWith('/sif');
+    }
+
+    const Alv = (window.Alv = window.Alv || {});
+    const BUTTON_ID = Alv.const.BUTTON_ID;
+    const BUTTON_HOST_ID = Alv.const.BUTTON_HOST_ID;
+    const OVERLAY_ID = Alv.const.OVERLAY_ID;
+    const logDiagnostico = Alv.log.diag;
+    const logAviso = Alv.log.aviso;
+    const obterTextoDecisao = Alv.extracao.obterTextoDecisao;
+    const extrairValores = Alv.extracao.extrairValores;
+    const buscarDadosProcesso = Alv.dados.buscarDadosProcesso;
+    const obterProcessoId = Alv.dados.obterProcessoId;
+    const criarEstado = Alv.estado.criarEstado;
+    const abrirOverlay = Alv.overlay.abrirOverlay;
+    async function analisarDecisao() {
+        const processoId = obterProcessoId();
+
+        if (!processoId) {
+            alert(
+                'Não foi possível identificar o número do processo.'
+            );
+            return;
+        }
+
+        const visualizador = document.querySelector(
+            'object.conteudo-pdf,' +
+            'mat-card.container-html,' +
+            '.visualizador-html,' +
+            'iframe,' +
+            'embed,' +
+            '[class*="visualizador"],' +
+            '[class*="documento"],' +
+            '[class*="pdf"],' +
+            '[class*="conteudo"]'
+        );
+
+        if (!visualizador) {
+            logAviso(
+                'visualizador não identificado; ' +
+                'a extração incorporada será tentada mesmo assim.'
+            );
+        }
+
+        const botao = document.getElementById(BUTTON_ID);
+
+        if (botao) {
+            botao.disabled = true;
+            botao.textContent = 'Analisando...';
+        }
+
+        try {
+            const texto = await obterTextoDecisao();
+
+            console.log(
+                '[PjeAlvara] TEXTO EXTRAIDO DA DECISAO (por fonte):'
+            );
+            console.log(texto);
+
+            const valores = extrairValores(texto);
+
+            console.log(
+                '[PjeAlvara] PADROES RECONHECIDOS:'
+            );
+            console.log(JSON.stringify({
+                credito: valores.credito,
+                creditoPorDepositoSemValor: valores.creditoPorDepositoSemValor,
+                creditoParcialDeposito: valores.creditoParcialDeposito,
+                deposito: valores.deposito,
+                inss: valores.inss,
+                custas: valores.custas,
+                honorariosAdvocaticios: valores.honorariosAdvocaticios,
+                honorariosPericiais: valores.honorariosPericiais,
+                peritoNome: valores.peritoNome,
+                devolucaoReclamada: valores.devolucaoReclamada,
+                devolucaoReclamadaValor: valores.devolucaoReclamadaValor,
+                transferenciaOutroProcesso: valores.transferenciaOutroProcesso,
+                transferenciaProcessoDestino: valores.transferenciaProcessoDestino
+            }, null, 2));
+
+            // Dados do processo via API (partes + advogados) — sempre frescos.
+            const dadosProcesso = await buscarDadosProcesso();
+
+            // Sem perguntas: o overlay SEMPRE abre, com apenas os tipos
+            // detectados na decisão (ou a linha de nenhum tipo detectado).
+            const estado = criarEstado(valores, dadosProcesso);
+
+            console.log(
+                '[PjeAlvara] ITENS CRIADOS NO OVERLAY:'
+            );
+            console.log(JSON.stringify(estado.itens.map(function (i) {
+                return {
+                    id: i.id,
+                    valor: i.valor,
+                    valorFixo: i.valorFixo === true,
+                    perito: i.perito,
+                    destinatario: i.destinatarioNome
+                };
+            }), null, 2));
+
+            abrirOverlay(estado);
+        } catch (error) {
+            console.error('[PjeAlvara] Erro:', error);
+
+            alert(
+                'Não foi possível analisar a decisão:\n\n' +
+                error.message
+            );
+        } finally {
+            if (botao) {
+                botao.disabled = false;
+                botao.textContent = 'Alvará';
+            }
+        }
+    }
+
+    function encontrarDestinoComentarios() {
+        // 1. h4 com aria-label de Comentários do Gigs
+        const h4 = document.querySelector(
+            'h4[aria-label*="Comentários do Gigs"],' +
+            'mat-panel-title h4[aria-label*="Comentários"],' +
+            '[aria-label="Comentários do Gigs"]'
+        );
+        if (h4) {
+            return h4.closest('mat-panel-title') || h4.parentElement;
+        }
+
+        // 2. mat-panel-title com h4 ou texto de Comentários
+        const titles = document.querySelectorAll('mat-panel-title');
+        for (const title of titles) {
+            if (/coment[aá]rios/i.test(title.textContent)) {
+                return title;
+            }
+        }
+
+        return null;
+    }
+
+    function fabricarBotao() {
+        const botao = document.createElement('button');
+
+        botao.id = BUTTON_ID;
+        botao.type = 'button';
+        botao.textContent = 'Alvará';
+        botao.title = 'Analisar decisão e preparar alvarás';
+
+        Object.assign(botao.style, {
+            display: 'inline-flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            minWidth: '86px',
+            height: '32px',
+            margin: '0',
+            padding: '5px 12px',
+            border: '1px solid #166534',
+            borderRadius: '5px',
+            background: '#16a34a',
+            color: '#ffffff',
+            cursor: 'pointer',
+            fontFamily: 'Arial, sans-serif',
+            fontWeight: 'bold',
+            fontSize: '13px',
+            lineHeight: '1',
+            boxSizing: 'border-box',
+            position: 'relative',
+            zIndex: '2147483647'
+        });
+
+        // Impede que clicar no botão acione a expansão/recolhimento do painel de comentários
+        botao.addEventListener('mousedown', event => {
+            event.stopPropagation();
+        });
+
+        botao.addEventListener('click', event => {
+            event.preventDefault();
+            event.stopPropagation();
+            analisarDecisao();
+        });
+
+        return botao;
+    }
+
+    function criarBotao() {
+        if (!isPaginaDetalhe()) {
+            logDiagnostico(
+                'rota atual não é detalhe:',
+                location.pathname
+            );
+            return false;
+        }
+
+        let botao = document.getElementById(BUTTON_ID);
+        const destinoComentarios = encontrarDestinoComentarios();
+
+        if (destinoComentarios) {
+            if (!botao) {
+                botao = fabricarBotao();
+            }
+
+            if (!destinoComentarios.contains(botao)) {
+                botao.style.marginLeft = '14px';
+                botao.style.marginRight = '8px';
+                botao.style.alignSelf = 'center';
+                destinoComentarios.appendChild(botao);
+                document.getElementById(BUTTON_HOST_ID)?.remove();
+                logDiagnostico('botão injetado em Comentários do Gigs.');
+            }
+            return true;
+        }
+
+        if (botao) {
+            return true;
+        }
+
+        if (!document.body) {
+            logAviso(
+                'document.body ainda não existe; nova tentativa será feita.'
+            );
+            return false;
+        }
+
+        botao = fabricarBotao();
+
+        const candidatos = [
+            '.mat-toolbar',
+            'mat-toolbar',
+            '.cabecalho',
+            '.toolbar',
+            '[role="toolbar"]',
+            '.header',
+            'header'
+        ];
+
+        for (const seletor of candidatos) {
+            const destino = document.querySelector(seletor);
+
+            if (!destino) {
+                continue;
+            }
+
+            destino.appendChild(botao);
+
+            logDiagnostico(
+                'botão injetado no elemento:',
+                seletor
+            );
+
+            return true;
+        }
+
+        const host = document.createElement('div');
+
+        host.id = BUTTON_HOST_ID;
+
+        Object.assign(host.style, {
+            position: 'fixed',
+            top: '12px',
+            right: '18px',
+            zIndex: '2147483647',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '0',
+            margin: '0',
+            pointerEvents: 'auto'
+        });
+
+        host.appendChild(botao);
+        document.body.appendChild(host);
+
+        logDiagnostico(
+            'nenhuma toolbar encontrada; botão injetado em host fixo.'
+        );
+
+        return true;
+    }
+
+    function removerElementosDaPagina() {
+        document.getElementById(BUTTON_ID)?.remove();
+        document.getElementById(BUTTON_HOST_ID)?.remove();
+        document.getElementById(OVERLAY_ID)?.remove();
+    }
+
+    function iniciar() {
+        if (window.top !== window.self) {
+            logDiagnostico(
+                'execução em iframe; instância mantida para diagnóstico:',
+                location.href
+            );
+        }
+
+        const iniciarQuandoPossivel = () => {
+            if (!document.body) {
+                setTimeout(iniciarQuandoPossivel, 250);
+                return;
+            }
+
+            if (isPaginaDetalhe()) {
+                criarBotao();
+            } else if (isPaginaSiscondj()) {
+                Alv.siscondj?.iniciarPainelSiscondj?.();
+                Alv.siscondj?.iniciarAutomacaoSiscondj?.();
+            } else if (isPaginaSif()) {
+                Alv.dockSiscondj?.iniciarPainelSiscondj?.();
+            } else {
+                logDiagnostico(
+                    'aguardando rota de detalhe, siscondj ou sif:',
+                    location.pathname
+                );
+            }
+        };
+
+        iniciarQuandoPossivel();
+
+        const observer = new MutationObserver(() => {
+            if (!document.body) {
+                return;
+            }
+
+            if (isPaginaDetalhe()) {
+                criarBotao();
+            } else if (isPaginaSiscondj()) {
+                Alv.siscondj?.iniciarPainelSiscondj?.();
+                Alv.siscondj?.iniciarAutomacaoSiscondj?.();
+            } else if (isPaginaSif()) {
+                Alv.dockSiscondj?.iniciarPainelSiscondj?.();
+            } else {
+                const host =
+                    document.getElementById(BUTTON_HOST_ID);
+
+                if (host) {
+                    removerElementosDaPagina();
+                }
+            }
+        });
+
+        const iniciarObserver = () => {
+            if (!document.documentElement) {
+                setTimeout(iniciarObserver, 250);
+                return;
+            }
+
+            observer.observe(document.documentElement, {
+                childList: true,
+                subtree: true
+            });
+
+            logDiagnostico(
+                'MutationObserver ativo.',
+                'pathname:',
+                location.pathname,
+                'hash:',
+                location.hash
+            );
+        };
+
+        iniciarObserver();
+
+        let ultimaUrl =
+            location.href;
+
+        setInterval(() => {
+            if (location.href === ultimaUrl) {
+                return;
+            }
+
+            ultimaUrl = location.href;
+
+            logDiagnostico(
+                'mudança de URL detectada:',
+                location.href
+            );
+
+            if (isPaginaDetalhe()) {
+                criarBotao();
+            } else if (isPaginaSiscondj()) {
+                Alv.siscondj?.iniciarPainelSiscondj?.();
+                Alv.siscondj?.iniciarAutomacaoSiscondj?.();
+            } else if (isPaginaSif()) {
+                Alv.dockSiscondj?.iniciarPainelSiscondj?.();
+            } else {
+                removerElementosDaPagina();
+            }
+        }, 500);
+    }
+
+    iniciar();
+
+
+    window.PjeAlvara = {
+        abrir: analisarDecisao,
+        extrairValores: Alv.extracao.extrairValores,
+        salvarEstado: Alv.estado.salvarEstado,
+        carregarEstado: Alv.estado.carregarEstado,
+        criarItemManual: Alv.estado.criarItemManual,
+        criarEstado: Alv.estado.criarEstado,
+        obterProcessoId: Alv.dados.obterProcessoId,
+        isPaginaDetalhe: isPaginaDetalhe,
+        criarBotao: criarBotao,
+        obterTextoDecisao: Alv.extracao.obterTextoDecisao,
+        extrairDocumentoAtualLocal: Alv.extracao.extrairDocumentoAtualLocal,
+        obterTextoDocumentoAtual: Alv.extracao.obterTextoDocumentoAtual,
+        buscarDadosProcesso: Alv.dados.buscarDadosProcesso,
+        minuta: Alv.minuta,
+        siscon: Alv.siscon,
+        siscondj: Alv.siscondj,
+        dockSiscondj: Alv.dockSiscondj,
+        preenchimentoSiscondj: Alv.preenchimentoSiscondj,
+        preenchimentoSif: Alv.preenchimentoSif,
+        sif: Alv.sif
+    };
+
+    window.PjeAlvara.extrairReferenciaDeposito = Alv.extracao.extrairReferenciaDeposito;
+    window.PjeAlvara.REGEX = Alv.extracao.REGEX;
 })();
 ;
 

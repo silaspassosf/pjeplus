@@ -107,7 +107,8 @@
         const host = (window.location.hostname || '').toLowerCase();
         const href = (window.location.href || '').toLowerCase();
         const ehSiscon = ['siscondj', 'alvaraeletronico', 'portaltrtsp'].some(d => host.includes(d) || href.includes(d));
-        if (!ehSiscon) return;
+        const ehSif = href.includes('.jus.br/sif') || window.location.pathname.toLowerCase().startsWith('/sif');
+        if (!ehSiscon && !ehSif) return;
 
         if (document.getElementById('pje-alvara-siscondj-dock')) return;
 
@@ -153,18 +154,20 @@
         `;
 
         const numProc = (estado.processo && estado.processo.numero) || estado.processoId || '';
+        const rotuloSistema = ehSif ? 'SIF' : 'SISCONDJ';
+        const corHeader = ehSif ? '#0f766e' : '#0284c7';
 
         dock.innerHTML = `
-            <div style="background:#0284c7;color:#ffffff;padding:8px 12px;display:flex;justify-content:space-between;align-items:center;cursor:move;">
+            <div style="background:${corHeader};color:#ffffff;padding:8px 12px;display:flex;justify-content:space-between;align-items:center;cursor:move;">
                 <div>
-                    <strong style="font-size:13px;display:block;">PJe Alvará — Verbas</strong>
+                    <strong style="font-size:13px;display:block;">PJe Alvará — Verbas (${rotuloSistema})</strong>
                     <span style="font-size:11px;opacity:0.9;">Processo: ${_escape(numProc)}</span>
                 </div>
                 <button type="button" id="pje-siscondj-btn-toggle" style="background:transparent;border:none;color:#fff;font-size:16px;cursor:pointer;padding:0 4px;" title="Minimizar / Expandir">−</button>
             </div>
             <div id="pje-siscondj-status-bar" style="background:#e0f2fe;border-bottom:1px solid #bae6fd;padding:6px 10px;font-size:11px;font-weight:600;display:flex;align-items:center;gap:6px;">
                 <span>⚡</span>
-                <span id="pje-siscondj-status-msg" style="color:#0369a1;">PJe Alvará ativo</span>
+                <span id="pje-siscondj-status-msg" style="color:#0369a1;">PJe Alvará (${rotuloSistema}) ativo</span>
             </div>
             <div id="pje-siscondj-body" style="padding:10px;overflow-y:auto;display:flex;flex-direction:column;gap:10px;max-height:calc(90vh - 85px);">
                 ${estado.itens.map(renderizarCardSiscondj).join('')}
@@ -224,7 +227,15 @@
                     });
                 }
 
-                if (Alv.preenchimentoSiscondj && typeof Alv.preenchimentoSiscondj.executarPreenchimento === 'function') {
+                if (ehSif) {
+                    if (Alv.preenchimentoSif && typeof Alv.preenchimentoSif.executarPreenchimento === 'function') {
+                        Alv.preenchimentoSif.executarPreenchimento(tipo, itemFinal);
+                    } else if (Alv.sif && typeof Alv.sif.executarPreenchimento === 'function') {
+                        Alv.sif.executarPreenchimento(tipo, itemFinal);
+                    } else {
+                        alert('Módulo de preenchimento SIF não carregado.');
+                    }
+                } else if (Alv.preenchimentoSiscondj && typeof Alv.preenchimentoSiscondj.executarPreenchimento === 'function') {
                     Alv.preenchimentoSiscondj.executarPreenchimento(tipo, itemFinal);
                 } else if (Alv.siscondj && typeof Alv.siscondj.executarPreenchimento === 'function') {
                     Alv.siscondj.executarPreenchimento(tipo, itemFinal);
@@ -234,13 +245,15 @@
             }
         });
 
-        console.log('[PjeAlvara][dock] Painel de verbas injetado:', estado.itens.length, 'verba(s).');
+        console.log('[PjeAlvara][dock] Painel de verbas injetado (' + rotuloSistema + '):', estado.itens.length, 'verba(s).');
 
-        // Dispara a automação de navegação/seleção de contas
-        if (Alv.preenchimentoSiscondj?.iniciarAutomacaoSiscondj) {
-            Alv.preenchimentoSiscondj.iniciarAutomacaoSiscondj();
-        } else if (Alv.siscondj?.iniciarAutomacaoSiscondj) {
-            Alv.siscondj.iniciarAutomacaoSiscondj();
+        // Dispara a automação de navegação/seleção de contas apenas no SISCONDJ
+        if (ehSiscon) {
+            if (Alv.preenchimentoSiscondj?.iniciarAutomacaoSiscondj) {
+                Alv.preenchimentoSiscondj.iniciarAutomacaoSiscondj();
+            } else if (Alv.siscondj?.iniciarAutomacaoSiscondj) {
+                Alv.siscondj.iniciarAutomacaoSiscondj();
+            }
         }
     }
 

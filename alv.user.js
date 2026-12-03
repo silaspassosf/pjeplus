@@ -1,13 +1,14 @@
 // ==UserScript==
 // @name         PJeTools — Elaboração de Alvará
 // @namespace    pjetools
-// @version      1.0.3
+// @version      1.0.4
 // @description  Analisa decisão ativa e prepara dados para elaboração de alvarás
 // @author       PJeTools
 // @match        https://pje.trt2.jus.br/pjekz/processo/*/detalhe
 // @match        https://pje.trt2.jus.br/pjekz/processo/*/detalhe#*
 // @match        https://pje.trt*.jus.br/pjekz/processo/*/detalhe
 // @match        https://pje.trt*.jus.br/pjekz/processo/*/detalhe#*
+// @match        https://pje.trt*.jus.br/sif/*
 // @match        https://alvaraeletronico.trt2.jus.br/portaltrtsp/*
 // @match        https://siscondj.trt*.jus.br/*
 // @match        https://pje.trt*.jus.br/siscondj/*
@@ -22,12 +23,13 @@
 // @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/alvara/dados_processo.js?v=1.0.1
 // @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/alvara/estado.js?v=1.0.1
 // @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/alvara/estilos.js?v=1.0.1
-// @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/alvara/overlay.js?v=1.0.1
+// @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/alvara/overlay.js?v=1.0.4
 // @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/alvara/siscon_consulta.js?v=1.0.1
 // @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/alvara/extracao_siscondj.js?v=1.0.3
-// @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/alvara/dock_siscondj.js?v=1.0.3
+// @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/alvara/dock_siscondj.js?v=1.0.4
 // @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/alvara/preenchimento_siscondj.js?v=1.0.3
-// @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/alvara/minuta.js?v=1.0.1
+// @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/alvara/preenchimento_sif.js?v=1.0.4
+// @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/alvara/minuta.js?v=1.0.4
 // ==/UserScript==
 
 (function () {
@@ -60,6 +62,12 @@
         const host = (location.hostname || '').toLowerCase();
         const path = (location.pathname || '').toLowerCase();
         return host.includes('alvaraeletronico') || host.includes('siscondj') || path.includes('/portaltrt');
+    }
+
+    function isPaginaSif() {
+        const href = (location.href || '').toLowerCase();
+        const path = (location.pathname || '').toLowerCase();
+        return href.includes('.jus.br/sif') || path.startsWith('/sif');
     }
 
     const Alv = (window.Alv = window.Alv || {});
@@ -361,9 +369,11 @@
             } else if (isPaginaSiscondj()) {
                 Alv.siscondj?.iniciarPainelSiscondj?.();
                 Alv.siscondj?.iniciarAutomacaoSiscondj?.();
+            } else if (isPaginaSif()) {
+                Alv.dockSiscondj?.iniciarPainelSiscondj?.();
             } else {
                 logDiagnostico(
-                    'aguardando rota de detalhe ou siscondj:',
+                    'aguardando rota de detalhe, siscondj ou sif:',
                     location.pathname
                 );
             }
@@ -381,6 +391,8 @@
             } else if (isPaginaSiscondj()) {
                 Alv.siscondj?.iniciarPainelSiscondj?.();
                 Alv.siscondj?.iniciarAutomacaoSiscondj?.();
+            } else if (isPaginaSif()) {
+                Alv.dockSiscondj?.iniciarPainelSiscondj?.();
             } else {
                 const host =
                     document.getElementById(BUTTON_HOST_ID);
@@ -433,6 +445,8 @@
             } else if (isPaginaSiscondj()) {
                 Alv.siscondj?.iniciarPainelSiscondj?.();
                 Alv.siscondj?.iniciarAutomacaoSiscondj?.();
+            } else if (isPaginaSif()) {
+                Alv.dockSiscondj?.iniciarPainelSiscondj?.();
             } else {
                 removerElementosDaPagina();
             }
@@ -460,7 +474,9 @@
         siscon: Alv.siscon,
         siscondj: Alv.siscondj,
         dockSiscondj: Alv.dockSiscondj,
-        preenchimentoSiscondj: Alv.preenchimentoSiscondj
+        preenchimentoSiscondj: Alv.preenchimentoSiscondj,
+        preenchimentoSif: Alv.preenchimentoSif,
+        sif: Alv.sif
     };
 
     window.PjeAlvara.extrairReferenciaDeposito = Alv.extracao.extrairReferenciaDeposito;

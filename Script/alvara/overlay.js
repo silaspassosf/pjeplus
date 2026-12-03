@@ -546,13 +546,23 @@
                         </button>
                     </div>
 
-                    <button
-                        type="button"
-                        class="pje-alvara-primary"
-                        data-criar-alvaras
-                    >
-                        Criar alvarás
-                    </button>
+                    <div style="display:flex;gap:8px;align-items:center;">
+                        <button
+                            type="button"
+                            class="pje-alvara-primary"
+                            data-criar-alvaras
+                        >
+                            Criar alvarás (SISCONDJ)
+                        </button>
+                        <button
+                            type="button"
+                            class="pje-alvara-primary"
+                            style="background:#0f766e;border-color:#115e59;"
+                            data-criar-alvaras-sif
+                        >
+                            Criar alvarás (SIF)
+                        </button>
+                    </div>
                 </footer>
             </div>
         `;
@@ -877,6 +887,22 @@
                 if (!resultado || resultado.iniciado !== true) {
                     alert(
                         'Estrutura preparada. A criação efetiva dos alvarás será implementada na próxima etapa.' +
+                        (resultado && resultado.motivo ? '\n\n' + resultado.motivo : '')
+                    );
+                }
+            });
+
+        overlay.querySelector('[data-criar-alvaras-sif]')
+            ?.addEventListener('click', async () => {
+                atualizarEstadoPeloOverlay();
+
+                // Fase 2: gancho do processo seguinte (SIF/CEF) — ver minuta.js.
+                const estado = carregarEstado();
+                const resultado = await window.Alv.minuta.iniciarFluxoSif(estado);
+
+                if (!resultado || resultado.iniciado !== true) {
+                    alert(
+                        'Não foi possível abrir o SIF.' +
                         (resultado && resultado.motivo ? '\n\n' + resultado.motivo : '')
                     );
                 }

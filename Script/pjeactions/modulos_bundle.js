@@ -2580,10 +2580,19 @@
 
         if (set.has('timeline')) {
             try {
+                if (typeof _tlCache !== 'undefined' && _tlCache && typeof _tlCache.delete === 'function' && idProc) {
+                    _tlCache.delete(String(idProc));
+                }
+            } catch (_) {}
+            try {
                 const btnTl =
                     document.querySelector('button[aria-label*="Recarregar linha do tempo" i]') ||
-                    document.querySelector('button[mattooltip*="Recarregar linha do tempo" i]');
-                if (btnTl) { btnTl.click(); feitos.push('timeline'); }
+                    document.querySelector('button[mattooltip*="Recarregar linha do tempo" i]') ||
+                    document.querySelector('button[title*="Recarregar linha do tempo" i]');
+                if (btnTl) {
+                    btnTl.click();
+                    feitos.push('timeline');
+                }
             } catch (_) {}
         }
 
@@ -3252,6 +3261,22 @@
             await atualizarDomParcial([...escoposRefresh], idProc);
         }
         if (!temFecharPagina && urlConferenciaFinal) {
+            const escoposRetorno = escoposRefresh.size > 0 ? [...escoposRefresh] : ['timeline'];
+            if (!escoposRetorno.includes('timeline')) escoposRetorno.push('timeline');
+            let jaAtualizouRetorno = false;
+            const onVoltarAba = () => {
+                if (jaAtualizouRetorno) return;
+                if (document.visibilityState && document.visibilityState !== 'visible') return;
+                jaAtualizouRetorno = true;
+                window.removeEventListener('focus', onVoltarAba);
+                document.removeEventListener('visibilitychange', onVoltarAba);
+                setTimeout(() => { atualizarDomParcial(escoposRetorno, idProc).catch(() => {}); }, 350);
+            };
+            // Arma a atualização para quando o usuário voltar à aba do processo após conferir/assinar
+            setTimeout(() => {
+                window.addEventListener('focus', onVoltarAba);
+                document.addEventListener('visibilitychange', onVoltarAba);
+            }, 600);
             try {
                 window.open(urlConferenciaFinal, '_blank');
             } catch (_) {}

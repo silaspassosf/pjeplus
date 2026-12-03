@@ -347,25 +347,32 @@
 
   function sanitizarObj(obj, depth) {
     depth = depth || 0;
-    if (depth > 3) return '...';
     if (obj === null || obj === undefined) return obj;
     if (Array.isArray(obj)) {
       if (!obj.length) return [];
+      if (depth >= 4) return '<Array[' + obj.length + ']>';
       var arr = [sanitizarObj(obj[0], depth + 1)];
       if (obj.length > 1) arr.push('...(' + obj.length + ' itens)');
       return arr;
     }
     if (typeof obj === 'object') {
-      var out = {};
       var keys = Object.keys(obj);
-      for (var i = 0; i < Math.min(keys.length, 20); i++) {
+      if (depth >= 4) return '<Obj{' + keys.slice(0, 10).join(',') + (keys.length > 10 ? ',+' + (keys.length - 10) : '') + '}>';
+      var out = {};
+      var lim = depth === 0 ? 60 : 30;
+      for (var i = 0; i < Math.min(keys.length, lim); i++) {
         var k = keys[i];
         out[k] = SENSIVEIS_RE.test(k) ? '<redacted>' : sanitizarObj(obj[k], depth + 1);
       }
-      if (keys.length > 20) out['...'] = '+' + (keys.length - 20) + ' chaves';
+      if (keys.length > lim) out['...'] = '+' + (keys.length - lim) + ' chaves';
       return out;
     }
-    if (typeof obj === 'string' && obj.length > 120) return obj.slice(0, 120) + '...';
+    if (typeof obj === 'string') {
+      if (obj.length > 120 && /^[A-Za-z0-9+/=]{100,}$/.test(obj.slice(0, 120))) {
+        return '<base64 ' + obj.length + ' chars>';
+      }
+      if (obj.length > 80) return obj.slice(0, 60) + '...(' + obj.length + ' chars)';
+    }
     return obj;
   }
 
@@ -427,7 +434,12 @@
     if (rawBody === null || rawBody === undefined || rawBody === '') return null;
     if (typeof rawBody === 'string') {
       var j = tryJson(rawBody);
-      if (j !== null) return JSON.stringify(sanitizarObj(j, 0)).slice(0, 500);
+      if (j !== null) {
+        var serialized = JSON.stringify(sanitizarObj(j, 0));
+        if (serialized.length <= 2400) return serialized;
+        var topoKeys = (j && typeof j === 'object' && !Array.isArray(j)) ? Object.keys(j) : [];
+        return serialized.slice(0, 2200) + '... [chaves:' + topoKeys.join(',') + ']';
+      }
       if (rawBody.indexOf('=') > 0 && rawBody.indexOf('<') !== 0) {
         try {
           var usp = new URLSearchParams(rawBody);

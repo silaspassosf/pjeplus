@@ -1434,6 +1434,7 @@
             }
 
             dbg('btn-abrir-homologacao clicked - intent: restaurar rascunho (sem abrir seletor)');
+            mostrarCardProgressoHcalc('Preparando homologação...', 15);
 
             // Valida se o sistema tem dados extraídos ou um rascunho salvo COM dados reais antes de prosseguir
             const raw = overlayDraftApi && typeof overlayDraftApi.loadRaw === 'function' ? overlayDraftApi.loadRaw(warn) : null;
@@ -1449,6 +1450,7 @@
             if (!hasDraft && !hasPlanilha) {
                 const uidAtivo = (typeof window.hcalcDetectarIdDocumento === 'function') ? window.hcalcDetectarIdDocumento() : null;
                 if (!uidAtivo) {
+                    fecharCardProgressoHcalc();
                     if (typeof window.hcalcAbrirDialogCarregarPlanilha === 'function') {
                         window.hcalcAbrirDialogCarregarPlanilha('Nenhum documento ativo foi detectado na tela.');
                     } else {
@@ -1459,6 +1461,7 @@
 
                 btn.textContent = `⏳ Lendo Id ${uidAtivo}...`;
                 btn.disabled = true;
+                mostrarCardProgressoHcalc(`Lendo planilha ativa (Id ${uidAtivo}) via API...`, 35);
                 try {
                     const dados = await window.carregarPlanilhaPorUidBotao(uidAtivo);
                     const valida = (typeof window.hcalcEhPlanilhaValida === 'function') ? window.hcalcEhPlanilhaValida(dados) : Boolean(dados && dados.sucesso);
@@ -1474,6 +1477,7 @@
                     dbg('Planilha ativa extraída via API com sucesso; seguindo direto para FASE 3:', uidAtivo);
                 } catch (errAuto) {
                     dbg('Leitura automática do documento ativo falhou ou não é planilha:', errAuto && errAuto.message);
+                    fecharCardProgressoHcalc();
                     window.hcalcState.planilhaCarregada = false;
                     btn.textContent = '🧮 Homologação de Cálculos';
                     btn.disabled = false;
@@ -1498,10 +1502,12 @@
             // e o draft será restaurado adequadamente depois que a UI estiver montada.
 
             dbg('FASE 3: Clique em Gerar Homologação');
+            mostrarCardProgressoHcalc('Consultando partes, timeline, sentença e acórdãos...', 60);
             try {
                 const peritosConh = window.hcalcPeritosConhecimentoDetectados || [];
                 const partesData = window.hcalcPartesData || {};
                 const prep = await executarPrep(partesData, peritosConh);
+                mostrarCardProgressoHcalc('Preenchendo campos do painel de homologação...', 88);
 
                 window.hcalcLastPrepResult = prep;
                 console.log('[INICIALIZAÇÃO] executarPrep retornou prep:', {
@@ -1869,6 +1875,7 @@
                     ovEl.style.alignItems = 'flex-start';
                     ovEl.style.display = 'flex';
                 }
+                fecharCardProgressoHcalc();
                 const modalEl = $('homologacao-modal');
                 try { window.pjeActionsDockAcoplarOverlay?.((modalEl && modalEl.offsetWidth) || 630); } catch (_) {}
                 if (btn) { btn.textContent = '🧮 Homologação de Cálculos'; btn.disabled = false; }
@@ -1876,6 +1883,7 @@
 
                 updateHighlight();
             } catch (e) {
+                fecharCardProgressoHcalc();
                 err('Erro no handler do botao Gerar Homologacao:', e);
                 alert('Erro ao abrir assistente. Verifique o console (F12).');
                 return;
@@ -2799,9 +2807,66 @@
         dbg('initializeOverlay finalizado com sucesso.');
     }
 
+    // Card inferior de progresso até o overlay aparecer
+    function mostrarCardProgressoHcalc(etapa, pct = 20) {
+        try {
+            if (!document.getElementById('hcalc-progress-style')) {
+                const st = document.createElement('style');
+                st.id = 'hcalc-progress-style';
+                st.textContent = '@keyframes hcalcSpin{to{transform:rotate(360deg)}}';
+                document.head.appendChild(st);
+            }
+            let card = document.getElementById('hcalc-progress-card');
+            if (!card) {
+                card = document.createElement('div');
+                card.id = 'hcalc-progress-card';
+                card.style.cssText = [
+                    'position:fixed', 'bottom:18px', 'right:18px', 'z-index:2147483645',
+                    'width:320px', 'max-width:calc(100vw - 36px)',
+                    'background:#0f172a', 'color:#f8fafc',
+                    'border:1px solid #334155', 'border-radius:10px',
+                    'box-shadow:0 12px 32px rgba(15,23,42,.45)',
+                    'padding:12px 14px', 'font-family:system-ui,-apple-system,sans-serif',
+                    'pointer-events:none'
+                ].join(';');
+                card.innerHTML = `
+                    <div style="display:flex;align-items:center;gap:9px;margin-bottom:7px;">
+                        <span style="width:15px;height:15px;border:2px solid #38bdf8;border-top-color:transparent;border-radius:50%;display:inline-block;flex:0 0 auto;animation:hcalcSpin .75s linear infinite;"></span>
+                        <span style="font-size:12px;font-weight:700;letter-spacing:.2px;flex:1;">🧮 Homologação de Cálculos</span>
+                        <span id="hcalc-progress-pct" style="font-size:11px;font-weight:700;color:#38bdf8;">0%</span>
+                    </div>
+                    <div id="hcalc-progress-msg" style="font-size:11.5px;color:#cbd5e1;line-height:1.35;margin-bottom:8px;">Iniciando...</div>
+                    <div style="width:100%;height:5px;background:#1e293b;border-radius:999px;overflow:hidden;">
+                        <div id="hcalc-progress-bar" style="height:100%;width:0%;background:linear-gradient(90deg,#0284c7,#38bdf8);transition:width .25s ease;"></div>
+                    </div>
+                `;
+                document.body.appendChild(card);
+            }
+            const p = Math.max(5, Math.min(100, Number(pct) || 0));
+            const msgEl = card.querySelector('#hcalc-progress-msg');
+            const pctEl = card.querySelector('#hcalc-progress-pct');
+            const barEl = card.querySelector('#hcalc-progress-bar');
+            if (msgEl && etapa) msgEl.textContent = etapa;
+            if (pctEl) pctEl.textContent = p + '%';
+            if (barEl) barEl.style.width = p + '%';
+            card.style.display = 'block';
+        } catch (_) {}
+    }
+
+    function fecharCardProgressoHcalc() {
+        try {
+            const card = document.getElementById('hcalc-progress-card');
+            if (card) card.remove();
+        } catch (_) {}
+    }
+
+    window.hcalcMostrarProgresso = mostrarCardProgressoHcalc;
+    window.hcalcFecharProgresso = fecharCardProgressoHcalc;
+
     // Expor API pública para o userscript loader
     window.hcalcInitBotao = initializeBotao;
     window.hcalcExecutarIntegrado = function (opts = {}) {
+        mostrarCardProgressoHcalc('Inicializando módulo de homologação...', 12);
         if (!window.__hcalcBotaoInitialized || !document.getElementById('btn-abrir-homologacao')) {
             window.__hcalcBotaoInitialized = false;
             initializeBotao();

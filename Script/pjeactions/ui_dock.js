@@ -2085,6 +2085,8 @@
                 }
                 btnUidApi.disabled = true;
                 btnUidApi.textContent = '⏳';
+                window.pjeActionsDockAcoplarOverlay?.(650);
+                window.hcalcMostrarProgresso?.(`Lendo planilha (Id ${uid}) via API...`, 30);
                 try {
                     const dados = await window.carregarPlanilhaPorUidBotao(uid);
                     if (!dados || !dados.sucesso) throw new Error(dados && dados.erro ? dados.erro : 'Falha na extração');
@@ -2092,9 +2094,9 @@
                     window.hcalcState.planilhaExtracaoData = dados;
                     window.hcalcState.planilhaCarregada = true;
                     inpUid.value = '';
-                    window.pjeActionsDockAcoplarOverlay?.(650);
                     window.hcalcExecutarIntegrado?.({ ocultarFlutuante: true });
                 } catch (e) {
+                    window.hcalcFecharProgresso?.();
                     mostrarToast('❌ HCalc API: ' + (e && e.message ? e.message : e), '#b91c1c', 4500);
                 } finally {
                     btnUidApi.disabled = false;

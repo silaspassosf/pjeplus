@@ -26751,7 +26751,11 @@ window.SisbRelatorios = {
     var BASE_V2 = 'https://sisbajud.pdpj.jus.br/v2';
     var CHAVE_TOKEN = 'pjetools_sisbajud_token';
     var CHAVE_JUIZ = 'pjetools_sisbajud_juiz_cpf';
+    var CHAVE_SENHA = 'pjeplus_sisb_senha';
     var CHAVE_PROT = 'pjetools_sisbajud_chave_prot';
+    var BRIDGE_SENHA_URL = 'http://127.0.0.1:8765/cred/sisb-senha';
+    var JUIZ_PADRAO_TERMO = 'otavio augusto';
+    var CODIGO_ORGAO_PADRAO = '30006';
     var P_STYLE = 'class="corpo" style="font-size:12pt;line-height:1.5;margin-left:0 !important;text-align:justify !important;text-indent:4.5cm;"';
 
     function log() {
@@ -26903,19 +26907,59 @@ window.SisbRelatorios = {
         };
     }
 
+    function _normTxt(s) {
+        return String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+    }
+
+    function _obterSenhaBridge() {
+        return new Promise(function (resolve) {
+            if (typeof GM_xmlhttpRequest !== 'function') { resolve(''); return; }
+            GM_xmlhttpRequest({
+                method: 'GET',
+                url: BRIDGE_SENHA_URL,
+                timeout: 1500,
+                onload: function (r) {
+                    try {
+                        var j = JSON.parse(r.responseText || '{}');
+                        if (r.status === 200 && j && j.ok && j.senha) {
+                            resolve(String(j.senha));
+                            return;
+                        }
+                    } catch (_) {}
+                    resolve('');
+                },
+                onerror: function () { resolve(''); },
+                ontimeout: function () { resolve(''); },
+            });
+        });
+    }
+
+    async function _obterSenhaSisbajud() {
+        var viaBridge = await _obterSenhaBridge();
+        if (viaBridge) return { senha: viaBridge, origem: 'bridge/env' };
+        var salva = String(
+            _gmGet(CHAVE_SENHA, '') ||
+            _gmGet('BP_PASS', '') ||
+            _gmGet('sisbajud_senha', '') ||
+            _gmGet(CHAVE_PROT, '') ||
+            ''
+        ).trim();
+        if (salva) return { senha: salva, origem: 'tampermonkey' };
+        return { senha: '', origem: '' };
+    }
+
     async function _obterJuizesEOrgao(token) {
-        var [rJuiz, rVara] = await Promise.all([
-            _reqSisb('GET', BASE_V1 + '/juiz', token).catch(function () { return { ok: false, data: [] }; }),
-            _reqSisb('GET', BASE_V1 + '/vara-juizo', token).catch(function () { return { ok: false, data: [] }; }),
-        ]);
+        var jwt = _decodeJwtPayload(token) || {};
+        var cpfOp = digitos(jwt.preferred_username || jwt.cpf || jwt.sub || '');
+        var urlJuiz = BASE_V1 + '/delegacao-protocolizacao/ativa/juiz' + (cpfOp ? '?cpfAssessor=' + cpfOp : '');
+        var rJuiz = await _reqSisb('GET', urlJuiz, token).catch(function () { return { ok: false, data: [] }; });
         var juizes = Array.isArray(rJuiz.data) ? rJuiz.data : (rJuiz.data && Array.isArray(rJuiz.data.content) ? rJuiz.data.content : []);
-        var varas = Array.isArray(rVara.data) ? rVara.data : (rVara.data && Array.isArray(rVara.data.content) ? rVara.data.content : []);
-        var codigoOrgao = '';
-        if (varas.length) {
-            var v703 = varas.find(function (v) { return JSON.stringify(v).includes('703') || /zona sul/i.test(JSON.stringify(v)); }) || varas[0];
-            codigoOrgao = String(v703.codigoOrgaoCnj || v703.codigo || v703.id || '').trim();
-        }
-        return { juizes: juizes, codigoOrgao: codigoOrgao };
+        var juizOtavio = juizes.find(function (j) { return _normTxt(j && j.nome).includes(JUIZ_PADRAO_TERMO); }) || juizes[0] || null;
+        return {
+            juizes: juizes,
+            juizPadrao: juizOtavio,
+            codigoOrgao: CODIGO_ORGAO_PADRAO,
+        };
     }
 
     async function _copiarHtmlTexto(html, textoPlano) {
@@ -27136,10 +27180,14 @@ window.SisbRelatorios = {
             return;
         }
 
-        var metaSisb = await _obterJuizesEOrgao(token);
+        var [metaSisb, credSenha] = await Promise.all([
+            _obterJuizesEOrgao(token),
+            _obterSenhaSisbajud(),
+        ]);
         var juizes = metaSisb.juizes || [];
-        var juizSalvo = String(_gmGet(CHAVE_JUIZ, '') || '');
-        var chaveSalva = String(_gmGet(CHAVE_PROT, '') || '');
+        var juizPadrao = metaSisb.juizPadrao || null;
+        var chaveSalva = credSenha.senha || '';
+        var origemSenha = credSenha.origem || '';
 
         var overlay = document.createElement('div');
         overlay.id = ID_MOD;
@@ -27231,18 +27279,20 @@ window.SisbRelatorios = {
             var o = document.createElement('option');
             o.value = digitos(j.cpf || '');
             o.textContent = j.nome || j.cpf || 'Juiz';
-            if (juizSalvo && digitos(j.cpf || '') === digitos(juizSalvo)) o.selected = true;
+            if (juizPadrao && digitos(j.cpf || '') === digitos(juizPadrao.cpf || '')) o.selected = true;
             selJuiz.appendChild(o);
         });
         wJuiz.appendChild(selJuiz);
 
         var wChave = document.createElement('label');
         wChave.style.cssText = 'display:flex;flex-direction:column;gap:4px;font-size:11.5px;font-weight:600;color:#334155;';
-        wChave.textContent = 'Senha SISBAJUD (protocolar)';
+        wChave.textContent = origemSenha
+            ? 'Senha SISBAJUD (✓ carregada via ' + origemSenha + ')'
+            : 'Senha SISBAJUD (protocolar)';
         var inpChave = document.createElement('input');
         inpChave.type = 'password';
         inpChave.value = chaveSalva;
-        inpChave.placeholder = 'Vazio = apenas salvar minuta';
+        inpChave.placeholder = origemSenha ? 'Carregada automaticamente' : 'Digite 1x (salva no Tampermonkey)';
         inpChave.style.cssText = 'padding:6px 8px;border:1px solid #cbd5e1;border-radius:6px;font-size:12px;';
         wChave.appendChild(inpChave);
         secAuth.append(wJuiz, wChave);
@@ -27272,7 +27322,10 @@ window.SisbRelatorios = {
             var jNome = optJuiz ? optJuiz.textContent : '';
             var chave = inpChave.value.trim();
             if (jCpf) _gmSet(CHAVE_JUIZ, jCpf);
-            if (chave) _gmSet(CHAVE_PROT, chave);
+            if (chave) {
+                _gmSet(CHAVE_SENHA, chave);
+                _gmSet(CHAVE_PROT, chave);
+            }
 
             btnExec.disabled = true;
             btnExec.style.opacity = '0.6';

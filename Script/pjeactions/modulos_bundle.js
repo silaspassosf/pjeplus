@@ -1487,8 +1487,8 @@
                 }
             }
 
-            if (movs.length) {
-                movBodyEnviado = { idProcessoDocumento: Number(metaRes.id), assinar: true, movimentos: movs };
+            if (movs.length || querAssinar) {
+                movBodyEnviado = { idProcessoDocumento: Number(metaRes.id), assinar: querAssinar, movimentos: movs };
                 const rMov = await pjeFetch(`/pje-comum-api/api/lancadormovimentos/${idProc}`, {
                     method: 'POST',
                     body: movBodyEnviado,
@@ -1502,7 +1502,7 @@
         const ehSentenca = Number(tarefa && tarefa.idTarefa) === 505
             || _norm(cfg && cfg.tipo).includes('sentenc')
             || _norm(tarefa && tarefa.nomeTarefa).includes('sentenc');
-        if (ehSentenca && movBodyEnviado) {
+        if (ehSentenca && movBodyEnviado && movsLancados.length) {
             try {
                 const rMetaRe = await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/documentos/minuta/M/metadados`);
                 const metaRe = (rMetaRe && rMetaRe.data) || {};
@@ -1532,7 +1532,7 @@
             tarefa: tarefa.nomeTarefa,
             modelo: modelo.titulo,
             movimentos: movsLancados,
-            assinarPendente: _sim(cfg.assinar),
+            assinarPendente: querAssinar,
             urlConferencia: `${location.origin}/pjekz/processo/${idProc}/tarefa/${tarefa.idTarefa}/minutar`,
         };
     }
@@ -19200,10 +19200,40 @@ console.log('[WORKER_SCRIPT] atalhos.worker.js obsoleto. Lógica importada em at
                     btn.textContent = '⏳ Consultando';
                     btn.disabled = true;
 
-                    api.copiarSaldoProcesso(numeroProcesso)
+                    // Card inferior de progresso (mesmo das ações longas). Só
+                    // existe quando o PJeActions está presente; no PJeTools puro
+                    // o fluxo segue com os toasts.
+                    const uiApi = window.PjeActionsUI;
+                    const card = (uiApi && typeof uiApi.criarCardProgresso === 'function')
+                        ? uiApi.criarCardProgresso('🏦 Saldo Alvará — ' + numeroProcesso, [
+                            { id: 'sessao', label: 'Sessão do Alvará (SISCONDJ)' },
+                            { id: 'contas', label: 'Buscar contas do processo' },
+                            { id: 'saldos', label: 'Consultar saldo das contas' },
+                            { id: 'parcelas', label: 'Discriminar depósitos (parcelas)' },
+                            { id: 'copia', label: 'Copiar resumo para o editor' },
+                        ])
+                        : null;
+
+                    // Sessão ativa do Alvará é o aviso que faltava: antes o
+                    // caminho feliz rodava calado e o usuário só via o botão
+                    // mudar de texto.
+                    const onProgresso = function (p) {
+                        if (!p) return;
+                        if (p.etapa === 'sessao' && p.status === 'concluido') {
+                            if (card) card.setSubtitulo('🔐 Sessão ativa do Alvará detectada — consultando com a sessão do navegador.');
+                            showToast('🔐 Sessão do Alvará ativa — usando a sessão do navegador', '#0ea5e9', 3000);
+                        } else if (p.etapa === 'sessao' && p.status === 'erro') {
+                            if (card) card.setSubtitulo('⚠️ Sessão do Alvará indisponível — autentique em alvaraeletronico.trt2.jus.br');
+                        }
+                        if (card) card.setEtapa(p.etapa, p.status, p.detalhe);
+                    };
+
+                    api.copiarSaldoProcesso(numeroProcesso, onProgresso)
                         .then(res => {
                             if (res && res.copiado) {
                                 btn.textContent = '✅ Saldo copiado';
+                                if (card) card.finalizar(true, '✅ Saldo copiado — cole no editor com Ctrl+V.');
+                                showToast('✅ Saldo do Alvará copiado para o clipboard', '#1a7f37', 4000);
                                 // Saldo positivo: aciona o SISCON pelo menu do
                                 // Anexar (hover no ícone, clique no botão).
                                 if (window.maisPje && typeof window.maisPje.hover === 'function') {
@@ -19222,6 +19252,8 @@ console.log('[WORKER_SCRIPT] atalhos.worker.js obsoleto. Lógica importada em at
                                 }
                             } else if (res && res.semSaldo) {
                                 btn.textContent = 'Sem saldo';
+                                if (card) card.finalizar(true, 'ℹ️ Nenhuma conta com saldo disponível no Alvará.', 5000);
+                                showToast('ℹ️ Processo sem saldo disponível no Alvará', '#64748b', 4000);
                                 // Saldo negativo / sem saldo: aciona Concluso -> Parcela
                                 if (window.maisPje && typeof window.maisPje.hover === 'function') {
                                     window.maisPje.hover('concluso').clicar('parcela')
@@ -19239,12 +19271,20 @@ console.log('[WORKER_SCRIPT] atalhos.worker.js obsoleto. Lógica importada em at
                                 }
                             } else {
                                 btn.textContent = 'Falha ao copiar';
+                                if (card) card.finalizar(false, '❌ Saldo lido, mas o resumo não foi copiado (clipboard bloqueado?).');
                             }
                         })
                         .catch(err => {
                             console.error('[PjeTools][Saldo] erro:', err);
                             btn.textContent = 'Erro';
-                            showToast('Saldo: ' + (err && err.message ? err.message : err), '#dc3545', 5000);
+                            const expirada = !!err && err.codigo === 'SESSAO_EXPIRADA';
+                            if (card) {
+                                card.finalizar(false, expirada
+                                    ? '⚠️ Sessão do Alvará expirada — autentique em alvaraeletronico.trt2.jus.br e clique de novo.'
+                                    : '❌ Saldo: ' + (err && err.message ? err.message : err));
+                            }
+                            showToast((expirada ? '⚠️ Sessão do Alvará expirada: ' : 'Saldo: ')
+                                + (err && err.message ? err.message : err), '#dc3545', 6000);
                         })
                         .finally(() => {
                             setTimeout(() => {

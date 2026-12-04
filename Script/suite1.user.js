@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PJe Suite1
 // @namespace    pjetools
-// @version      1.0.3
+// @version      1.0.4
 // @description  Orquestrador enxuto: Elaboração de Alvará + Argos + Homologação de Cálculos (hcalc)
 // @author       Silas
 // @updateURL    https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/suite1.user.js
@@ -84,13 +84,13 @@
 // @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/alvara/estilos.js?v=4
 // @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/alvara/overlay.js?v=3
 // @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/alvara/siscon_consulta.js?v=4
-// @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/alvara/extracao_siscondj.js?v=3
+// @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/alvara/extracao_siscondj.js?v=4
 // @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/alvara/minuta.js?v=3
 // ── Alvará Eletrônico: botão "Extrair saldo" (auto-injeta na página de contas)
 //    Autocontido: só registra Alv.saldo / window.PjeAlvaraSaldo e injeta o
 //    próprio botão. Fica aqui (antes do boot) para que TODO o pacote
 //    Script/alvara/* esteja carregado quando alv.user.js rodar.
-// @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/alvara/saldo_extracao.js?v=2.1.1
+// @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/alvara/saldo_extracao.js?v=2.1.2
 
 // ── Boot do Alvará — alv.user.js (fecha o pool acima e traz a API).
 //    Por que ESTE arquivo é exigido, ao contrário do hcalc.user.js:

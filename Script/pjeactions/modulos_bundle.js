@@ -1388,10 +1388,11 @@
             console.warn('[PjeActions][Despacho] Falha ao gravar intimações:', e.message);
         }
 
-        // Movimentos (ex.: "272", "(196),(595)", "(219),(7637),POLO ATIVO", "219 / incidente de desco / polo ativo", "frustrada")
+        // Movimentos e assinatura usam o mesmo endpoint do PJe; a assinatura não depende de haver movimento.
+        const querAssinar = _sim(cfg && cfg.assinar !== undefined ? cfg.assinar : cmd && cmd.assinar);
         let movsLancados = [];
         let movBodyEnviado = null;
-        if (cmd.movimento && _norm(cmd.movimento) !== 'nenhum') {
+        if ((cmd.movimento && _norm(cmd.movimento) !== 'nenhum') || querAssinar) {
             const _MOV_TEXTO = { frustrada: 276, 'execucao frustrada': 276, 'sobrestamento frustrada': 276 };
             const rawMov = String(cmd.movimento).trim();
             const ehMultiEstagio = rawMov.includes('/') || (/\(\d+\)\s*,\s*\(\d+\)\s*,\s*[a-zA-Z]/.test(rawMov)) || (/\(\d+\)\s*,\s*[a-zA-Z]/.test(rawMov));
@@ -5468,21 +5469,66 @@
                         if (!numProc) { toast('Número do processo não encontrado na página', '#dc3545'); return; }
                         const orig = b ? b.textContent : '';
                         if (b) { b.textContent = '⏳ Consultando'; b.disabled = true; }
-                        api.copiarSaldoProcesso(numProc)
+
+                        // Ação longa (1 POST + 1 GET por conta + varredura de
+                        // páginas de parcela): usa o mesmo card inferior de
+                        // progresso da Triagem/DOM em vez de só trocar o texto
+                        // do botão em silêncio.
+                        const uiApi = window.PjeActionsUI;
+                        const card = (uiApi && typeof uiApi.criarCardProgresso === 'function')
+                            ? uiApi.criarCardProgresso('🏦 Saldo Alvará — ' + numProc, [
+                                { id: 'sessao', label: 'Sessão do Alvará (SISCONDJ)' },
+                                { id: 'contas', label: 'Buscar contas do processo' },
+                                { id: 'saldos', label: 'Consultar saldo das contas' },
+                                { id: 'parcelas', label: 'Discriminar depósitos (parcelas)' },
+                                { id: 'copia', label: 'Copiar resumo para o editor' },
+                            ])
+                            : null;
+
+                        // Avisos: sessão ativa/expirada do Alvará é o ponto que
+                        // antes passava em branco na tela.
+                        const onProgresso = (p) => {
+                            if (!p) return;
+                            if (p.etapa === 'sessao' && p.status === 'concluido') {
+                                if (card) card.setSubtitulo('🔐 Sessão ativa do Alvará detectada — consultando com a sessão do navegador.');
+                                toast('🔐 Sessão do Alvará ativa — usando a sessão do navegador', '#0ea5e9', 3000);
+                            } else if (p.etapa === 'sessao' && p.status === 'erro') {
+                                if (card) card.setSubtitulo('⚠️ Sessão do Alvará indisponível — autentique em alvaraeletronico.trt2.jus.br');
+                            }
+                            if (card) card.setEtapa(p.etapa, p.status, p.detalhe);
+                        };
+
+                        api.copiarSaldoProcesso(numProc, onProgresso)
                             .then(res => {
                                 if (res && res.copiado) {
                                     if (b) b.textContent = '✅ Saldo copiado';
+                                    if (card) card.finalizar(true, '✅ Saldo copiado — cole no editor com Ctrl+V.');
+                                    toast('✅ Saldo do Alvará copiado para o clipboard', '#1a7f37', 4000);
                                     if (window.maisPje && typeof window.maisPje.hover === 'function') {
                                         window.maisPje.hover('anexar').clicar('siscon').catch(() => {});
                                     }
                                 } else if (res && res.semSaldo) {
                                     if (b) b.textContent = 'Sem saldo';
+                                    if (card) card.finalizar(true, 'ℹ️ Nenhuma conta com saldo disponível.', 5000);
+                                    toast('ℹ️ Processo sem saldo disponível no Alvará', '#64748b', 4000);
                                     if (window.maisPje && typeof window.maisPje.hover === 'function') {
                                         window.maisPje.hover('concluso').clicar('parcela').catch(() => {});
                                     }
-                                } else if (b) { b.textContent = 'Falha ao copiar'; }
+                                } else {
+                                    if (b) b.textContent = 'Falha ao copiar';
+                                    if (card) card.finalizar(false, '❌ Saldo lido, mas o resumo não foi copiado (clipboard bloqueado?).');
+                                }
                             })
-                            .catch(err => { toast('Saldo: ' + (err && err.message ? err.message : err), '#dc3545', 4500); })
+                            .catch(err => {
+                                const msg = err && err.message ? err.message : String(err);
+                                const expirada = !!err && err.codigo === 'SESSAO_EXPIRADA';
+                                if (card) {
+                                    card.finalizar(false, expirada
+                                        ? '⚠️ Sessão do Alvará expirada — autentique em alvaraeletronico.trt2.jus.br e clique de novo.'
+                                        : '❌ Saldo: ' + msg);
+                                }
+                                toast((expirada ? '⚠️ Sessão do Alvará expirada: ' : 'Saldo: ') + msg, '#dc3545', 6500);
+                            })
                             .finally(() => { setTimeout(() => { if (b) { b.textContent = orig; b.disabled = false; } }, 2500); });
                     },
                 },
@@ -33504,8 +33550,12 @@ window.SisbRelatorios = {
         const doc = new DOMParser().parseFromString(r.responseText, 'text/html');
 
         // Login expirado devolve a tela sem a tabela de contas.
+        // O código no erro permite a UI distinguir "sessão expirada" (aviso
+        // acionável: autenticar no Alvará) de falha genérica de rede/HTTP.
         if (!doc.getElementById('form_movimentacao_conta') && !doc.getElementById('table_contas')) {
-            throw new Error('resposta sem o formulário de contas — sessão do Alvará expirada?');
+            const err = new Error('resposta sem o formulário de contas — sessão do Alvará expirada?');
+            err.codigo = 'SESSAO_EXPIRADA';
+            throw err;
         }
 
         return { html: r.responseText, doc, msReq };
@@ -33667,8 +33717,37 @@ window.SisbRelatorios = {
     //
     // As parcelas servem só para a discriminação dos depósitos na saída —
     // nunca para descobrir se há saldo.
-    async function saldosCompletos(numeroProcesso) {
-        const { doc, msReq } = await buscarContas(numeroProcesso);
+    // `onProgresso` é opcional: recebe { etapa, status, detalhe } a cada passo
+    // (sessao / contas / saldos / parcelas) para alimentar o card de progresso.
+    // Receber o formulário de contas é a evidência de que a sessão do Alvará
+    // está ativa — é isso que a etapa 'sessao' reporta para o usuário.
+    async function saldosCompletos(numeroProcesso, onProgresso) {
+        const emitir = typeof onProgresso === 'function' ? onProgresso : function () {};
+
+        emitir({ etapa: 'sessao', status: 'andamento', detalhe: 'verificando a sessão no Alvará…' });
+
+        let resposta;
+        try {
+            resposta = await buscarContas(numeroProcesso);
+        } catch (err) {
+            const expirada = !!err && err.codigo === 'SESSAO_EXPIRADA';
+            emitir({
+                etapa: 'sessao',
+                status: 'erro',
+                detalhe: expirada
+                    ? 'expirada — autentique em alvaraeletronico.trt2.jus.br'
+                    : 'falha ao consultar o Alvará: ' + (err && err.message ? err.message : err)
+            });
+            throw err;
+        }
+
+        const { doc, msReq } = resposta;
+        emitir({
+            etapa: 'sessao',
+            status: 'concluido',
+            detalhe: 'ativa — usando a sessão do navegador (' + msReq + 'ms)'
+        });
+
         const contas = extrairContasDoHtml(doc);
 
         contas.forEach(c => {
@@ -33677,8 +33756,44 @@ window.SisbRelatorios = {
 
         logSiscondj(contas.length, 'conta(s) | rede', msReq + 'ms');
 
+        emitir({
+            etapa: 'contas',
+            status: 'concluido',
+            detalhe: contas.length
+                ? contas.length + ' conta(s) judicial(is)'
+                : 'nenhuma conta judicial encontrada para o processo'
+        });
+
+        let i = 0;
         for (const conta of contas) {
+            i++;
+            emitir({
+                etapa: 'saldos',
+                status: 'andamento',
+                detalhe: 'conta ' + i + '/' + contas.length + ' — ' + (conta.numeroConta || 'sem número')
+            });
             await completarConta(conta);
+            emitir({
+                etapa: 'parcelas',
+                status: 'andamento',
+                detalhe: (conta.numeroConta || 'conta') + ': ' + conta.totalDisponivelTexto
+                    + (conta.paginasLidas ? ' | ' + conta.paginasLidas + ' página(s) de parcela' : '')
+            });
+        }
+
+        if (contas.length) {
+            const comSaldo = contas.filter(c => c.totalDisponivelValor > 0).length;
+            emitir({ etapa: 'saldos', status: 'concluido', detalhe: contas.length + ' conta(s) consultada(s)' });
+            emitir({
+                etapa: 'parcelas',
+                status: comSaldo ? 'concluido' : 'pulado',
+                detalhe: comSaldo
+                    ? 'discriminação de depósitos pronta'
+                    : 'sem saldo — nada a discriminar'
+            });
+        } else {
+            emitir({ etapa: 'saldos', status: 'pulado', detalhe: 'sem contas' });
+            emitir({ etapa: 'parcelas', status: 'pulado', detalhe: 'sem contas' });
         }
 
         return contas;
@@ -33940,9 +34055,10 @@ window.SisbRelatorios = {
 
     // Ação do botão no painel (roda na tela /detalhe do PJe).
     // Devolve { copiado: bool, semSaldo: bool, contas, ms, chamadas }.
-    async function copiarSaldoProcesso(numeroProcesso) {
+    async function copiarSaldoProcesso(numeroProcesso, onProgresso) {
+        const emitir = typeof onProgresso === 'function' ? onProgresso : function () {};
         const t0 = performance.now();
-        const contas = await saldosCompletos(numeroProcesso);
+        const contas = await saldosCompletos(numeroProcesso, onProgresso);
         const ms = Math.round(performance.now() - t0);
 
         const html = montarSaidaHtml(contas);
@@ -33954,12 +34070,19 @@ window.SisbRelatorios = {
 
         if (!html) {
             logSiscondj('sem saldo disponível |', ms + 'ms');
-            return { copiado: false, semSaldo: true, contas, ms, chamadas };
+            emitir({ etapa: 'copia', status: 'pulado', detalhe: 'nenhuma conta com valor disponível' });
+            return { copiado: false, semSaldo: true, contas, ms, chamadas, sessao: 'ativa' };
         }
 
+        emitir({ etapa: 'copia', status: 'andamento', detalhe: 'copiando o resumo…' });
         const ok = copiarHtml(html);
+        emitir({
+            etapa: 'copia',
+            status: ok ? 'concluido' : 'erro',
+            detalhe: ok ? 'resumo copiado para o clipboard' : 'clipboard bloqueado — resumo não copiado'
+        });
         logSiscondj('saldo copiado:', ok, '|', ms + 'ms |', chamadas, 'chamada(s)');
-        return { copiado: ok, semSaldo: false, contas, ms, chamadas };
+        return { copiado: ok, semSaldo: false, contas, ms, chamadas, sessao: 'ativa' };
     }
 
     Alv.siscondj = Alv.siscondj || {};
@@ -35785,14 +35908,29 @@ window.SisbRelatorios = {
     }
 
     // ── Feedback visual ──
-    function showNotification() {
+    function showNotification(texto, cor) {
         const notification = document.createElement('div');
-        notification.textContent = 'Conteúdo copiado!';
-        notification.style.cssText = 'position:fixed;bottom:20px;right:20px;background:#4CAF50;color:white;padding:10px 20px;border-radius:5px;font-size:14px;font-weight:bold;z-index:99999;box-shadow:0 2px 10px rgba(0,0,0,0.3);';
+        notification.textContent = texto || 'Conteúdo copiado!';
+        notification.style.cssText = 'position:fixed;bottom:20px;right:20px;background:' + (cor || '#4CAF50') + ';color:white;padding:10px 20px;border-radius:5px;font-size:14px;font-weight:bold;z-index:99999;box-shadow:0 2px 10px rgba(0,0,0,0.3);';
         document.body.appendChild(notification);
         setTimeout(() => {
-            document.body.removeChild(notification);
-        }, 2000);
+            if (notification.parentNode) notification.parentNode.removeChild(notification);
+        }, 2600);
+    }
+
+    // ── Card inferior de progresso (mesmo componente das ações longas do PJeActions) ──
+    // A extração nesta página expande contas, percorre parcelas e copia o
+    // bloco — é ação longa o bastante para merecer o card, e não só o texto
+    // do botão. Se o bundle do PJeActions não estiver disponível, segue sem ele.
+    function criarCardProgresso() {
+        const ui = window.PjeActionsUI;
+        if (!ui || typeof ui.criarCardProgresso !== 'function') return null;
+        return ui.criarCardProgresso('🏦 Extrair saldo — Alvará Eletrônico', [
+            { id: 'sessao', label: 'Sessão do Alvará (SISCONDJ)' },
+            { id: 'expandir', label: 'Expandir contas com saldo' },
+            { id: 'ler', label: 'Ler saldos e depósitos' },
+            { id: 'copiar', label: 'Copiar bloco para o editor' },
+        ]);
     }
 
     // ── Cópia do HTML para o clipboard (execCommand, como no bookmarklet) ──
@@ -35828,10 +35966,11 @@ window.SisbRelatorios = {
     }
 
     // ── Extração dos dados (idêntica ao bookmarklet) ──
-    function extrairDados() {
+    function extrairDados(card) {
         const tabelaContas = document.getElementById('table_contas');
         if (!tabelaContas) {
             alert('Tabela de contas não encontrada!');
+            if (card) card.finalizar(false, '❌ Tabela de contas não encontrada na página.');
             return;
         }
         const linhasContas = tabelaContas.querySelectorAll('tr[id^="linhaConta_"]');
@@ -35899,11 +36038,26 @@ window.SisbRelatorios = {
             });
         }
 
+        if (card) {
+            card.setEtapa('ler', 'concluido', resultados.length
+                ? resultados.length + ' conta(s) com saldo disponível'
+                : 'nenhuma conta com saldo disponível');
+            card.setEtapa('copiar', 'andamento', 'copiando o bloco…');
+        }
+
         const success = copyToClipboard(htmlFinal);
         if (success) {
             console.log('✅ Dados extraídos e copiados!');
             console.log(`• Contas com valor: ${resultados.length}`);
+            if (card) {
+                card.setEtapa('copiar', 'concluido', 'bloco copiado para o clipboard');
+                card.finalizar(true, '✅ Bloco copiado — cole no editor com Ctrl+V.');
+            }
         } else {
+            if (card) {
+                card.setEtapa('copiar', 'erro', 'clipboard bloqueado');
+                card.finalizar(false, '❌ Não foi possível copiar — dados exibidos no console.');
+            }
             const textoSimples = htmlFinal.replace(/<[^>]*>/g, '').replace(/&nbsp;/g, ' ');
             console.log('DADOS EXTRAÍDOS:');
             console.log(textoSimples);
@@ -35930,14 +36084,40 @@ window.SisbRelatorios = {
     }
 
     // ── Ação do botão (mesma sequência do bookmarklet) ──
-    function extrairSaldo() {
+    // `aoFinalizar` devolve o controle ao botão quando o card termina — a ação
+    // é assíncrona (expansão + 2s de espera), então não dá para restaurar o
+    // rótulo do botão logo depois de chamar.
+    function extrairSaldo(aoFinalizar) {
+        const terminar = typeof aoFinalizar === 'function' ? aoFinalizar : function () {};
+        const card = criarCardProgresso();
+
+        // Esta página (/movimentacao/conta/buscar) só carrega autenticada: se o
+        // botão está aqui, a sessão do Alvará está ativa — avisa em vez de
+        // extrair em silêncio.
+        if (card) {
+            card.setEtapa('sessao', 'concluido', 'ativa — página autenticada do Alvará (SISCONDJ)');
+            card.setSubtitulo('🔐 Sessão ativa do Alvará detectada — extraindo com a sessão do navegador.');
+        }
+        showNotification('🔐 Sessão do Alvará ativa — extraindo saldo…', '#0ea5e9');
+
         const contasExpandidas = expandirContasComValor();
+        if (card) {
+            card.setEtapa(
+                'expandir',
+                contasExpandidas > 0 ? 'concluido' : 'pulado',
+                contasExpandidas > 0
+                    ? contasExpandidas + ' conta(s) expandida(s)'
+                    : 'nenhuma conta com saldo para expandir'
+            );
+        }
+
+        const executar = () => {
+            try { extrairDados(card); } finally { terminar(); }
+        };
         if (contasExpandidas > 0) {
-            setTimeout(() => {
-                extrairDados();
-            }, 2000);
+            setTimeout(executar, 2000);
         } else {
-            extrairDados();
+            executar();
         }
     }
 
@@ -35973,16 +36153,20 @@ window.SisbRelatorios = {
         btn.onclick = function (e) {
             e.preventDefault();
             e.stopPropagation();
+            if (btn.disabled) return;
             btn.disabled = true;
             btn.textContent = 'Extraindo...';
             try {
-                extrairSaldo();
+                extrairSaldo(function () {
+                    btn.textContent = 'Extrair saldo';
+                    btn.disabled = false;
+                });
             } catch (err) {
                 console.error('[AlvSaldo] Erro ao extrair saldo:', err);
                 alert('Erro ao extrair saldo: ' + (err && err.message ? err.message : err));
+                btn.textContent = 'Extrair saldo';
+                btn.disabled = false;
             }
-            btn.textContent = 'Extrair saldo';
-            btn.disabled = false;
         };
 
         document.body.appendChild(btn);

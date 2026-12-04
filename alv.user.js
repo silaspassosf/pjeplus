@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PJeTools — Elaboração de Alvará
 // @namespace    pjetools
-// @version      1.0.4
+// @version      1.0.5
 // @description  Analisa decisão ativa e prepara dados para elaboração de alvarás
 // @author       PJeTools
 // @match        https://pje.trt2.jus.br/pjekz/processo/*/detalhe
@@ -25,7 +25,7 @@
 // @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/alvara/estilos.js?v=1.0.1
 // @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/alvara/overlay.js?v=1.0.4
 // @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/alvara/siscon_consulta.js?v=1.0.1
-// @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/alvara/extracao_siscondj.js?v=1.0.3
+// @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/alvara/extracao_siscondj.js?v=1.0.4
 // @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/alvara/dock_siscondj.js?v=1.0.4
 // @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/alvara/preenchimento_siscondj.js?v=1.0.3
 // @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/alvara/preenchimento_sif.js?v=1.0.4

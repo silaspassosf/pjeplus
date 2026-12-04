@@ -32,14 +32,29 @@
     }
 
     // ── Feedback visual ──
-    function showNotification() {
+    function showNotification(texto, cor) {
         const notification = document.createElement('div');
-        notification.textContent = 'Conteúdo copiado!';
-        notification.style.cssText = 'position:fixed;bottom:20px;right:20px;background:#4CAF50;color:white;padding:10px 20px;border-radius:5px;font-size:14px;font-weight:bold;z-index:99999;box-shadow:0 2px 10px rgba(0,0,0,0.3);';
+        notification.textContent = texto || 'Conteúdo copiado!';
+        notification.style.cssText = 'position:fixed;bottom:20px;right:20px;background:' + (cor || '#4CAF50') + ';color:white;padding:10px 20px;border-radius:5px;font-size:14px;font-weight:bold;z-index:99999;box-shadow:0 2px 10px rgba(0,0,0,0.3);';
         document.body.appendChild(notification);
         setTimeout(() => {
-            document.body.removeChild(notification);
-        }, 2000);
+            if (notification.parentNode) notification.parentNode.removeChild(notification);
+        }, 2600);
+    }
+
+    // ── Card inferior de progresso (mesmo componente das ações longas do PJeActions) ──
+    // A extração nesta página expande contas, percorre parcelas e copia o
+    // bloco — é ação longa o bastante para merecer o card, e não só o texto
+    // do botão. Se o bundle do PJeActions não estiver disponível, segue sem ele.
+    function criarCardProgresso() {
+        const ui = window.PjeActionsUI;
+        if (!ui || typeof ui.criarCardProgresso !== 'function') return null;
+        return ui.criarCardProgresso('🏦 Extrair saldo — Alvará Eletrônico', [
+            { id: 'sessao', label: 'Sessão do Alvará (SISCONDJ)' },
+            { id: 'expandir', label: 'Expandir contas com saldo' },
+            { id: 'ler', label: 'Ler saldos e depósitos' },
+            { id: 'copiar', label: 'Copiar bloco para o editor' },
+        ]);
     }
 
     // ── Cópia do HTML para o clipboard (execCommand, como no bookmarklet) ──
@@ -75,10 +90,11 @@
     }
 
     // ── Extração dos dados (idêntica ao bookmarklet) ──
-    function extrairDados() {
+    function extrairDados(card) {
         const tabelaContas = document.getElementById('table_contas');
         if (!tabelaContas) {
             alert('Tabela de contas não encontrada!');
+            if (card) card.finalizar(false, '❌ Tabela de contas não encontrada na página.');
             return;
         }
         const linhasContas = tabelaContas.querySelectorAll('tr[id^="linhaConta_"]');
@@ -146,11 +162,26 @@
             });
         }
 
+        if (card) {
+            card.setEtapa('ler', 'concluido', resultados.length
+                ? resultados.length + ' conta(s) com saldo disponível'
+                : 'nenhuma conta com saldo disponível');
+            card.setEtapa('copiar', 'andamento', 'copiando o bloco…');
+        }
+
         const success = copyToClipboard(htmlFinal);
         if (success) {
             console.log('✅ Dados extraídos e copiados!');
             console.log(`• Contas com valor: ${resultados.length}`);
+            if (card) {
+                card.setEtapa('copiar', 'concluido', 'bloco copiado para o clipboard');
+                card.finalizar(true, '✅ Bloco copiado — cole no editor com Ctrl+V.');
+            }
         } else {
+            if (card) {
+                card.setEtapa('copiar', 'erro', 'clipboard bloqueado');
+                card.finalizar(false, '❌ Não foi possível copiar — dados exibidos no console.');
+            }
             const textoSimples = htmlFinal.replace(/<[^>]*>/g, '').replace(/&nbsp;/g, ' ');
             console.log('DADOS EXTRAÍDOS:');
             console.log(textoSimples);
@@ -177,14 +208,40 @@
     }
 
     // ── Ação do botão (mesma sequência do bookmarklet) ──
-    function extrairSaldo() {
+    // `aoFinalizar` devolve o controle ao botão quando o card termina — a ação
+    // é assíncrona (expansão + 2s de espera), então não dá para restaurar o
+    // rótulo do botão logo depois de chamar.
+    function extrairSaldo(aoFinalizar) {
+        const terminar = typeof aoFinalizar === 'function' ? aoFinalizar : function () {};
+        const card = criarCardProgresso();
+
+        // Esta página (/movimentacao/conta/buscar) só carrega autenticada: se o
+        // botão está aqui, a sessão do Alvará está ativa — avisa em vez de
+        // extrair em silêncio.
+        if (card) {
+            card.setEtapa('sessao', 'concluido', 'ativa — página autenticada do Alvará (SISCONDJ)');
+            card.setSubtitulo('🔐 Sessão ativa do Alvará detectada — extraindo com a sessão do navegador.');
+        }
+        showNotification('🔐 Sessão do Alvará ativa — extraindo saldo…', '#0ea5e9');
+
         const contasExpandidas = expandirContasComValor();
+        if (card) {
+            card.setEtapa(
+                'expandir',
+                contasExpandidas > 0 ? 'concluido' : 'pulado',
+                contasExpandidas > 0
+                    ? contasExpandidas + ' conta(s) expandida(s)'
+                    : 'nenhuma conta com saldo para expandir'
+            );
+        }
+
+        const executar = () => {
+            try { extrairDados(card); } finally { terminar(); }
+        };
         if (contasExpandidas > 0) {
-            setTimeout(() => {
-                extrairDados();
-            }, 2000);
+            setTimeout(executar, 2000);
         } else {
-            extrairDados();
+            executar();
         }
     }
 
@@ -220,16 +277,20 @@
         btn.onclick = function (e) {
             e.preventDefault();
             e.stopPropagation();
+            if (btn.disabled) return;
             btn.disabled = true;
             btn.textContent = 'Extraindo...';
             try {
-                extrairSaldo();
+                extrairSaldo(function () {
+                    btn.textContent = 'Extrair saldo';
+                    btn.disabled = false;
+                });
             } catch (err) {
                 console.error('[AlvSaldo] Erro ao extrair saldo:', err);
                 alert('Erro ao extrair saldo: ' + (err && err.message ? err.message : err));
+                btn.textContent = 'Extrair saldo';
+                btn.disabled = false;
             }
-            btn.textContent = 'Extrair saldo';
-            btn.disabled = false;
         };
 
         document.body.appendChild(btn);

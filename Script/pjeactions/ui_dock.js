@@ -1658,21 +1658,66 @@
                         if (!numProc) { toast('Número do processo não encontrado na página', '#dc3545'); return; }
                         const orig = b ? b.textContent : '';
                         if (b) { b.textContent = '⏳ Consultando'; b.disabled = true; }
-                        api.copiarSaldoProcesso(numProc)
+
+                        // Ação longa (1 POST + 1 GET por conta + varredura de
+                        // páginas de parcela): usa o mesmo card inferior de
+                        // progresso da Triagem/DOM em vez de só trocar o texto
+                        // do botão em silêncio.
+                        const uiApi = window.PjeActionsUI;
+                        const card = (uiApi && typeof uiApi.criarCardProgresso === 'function')
+                            ? uiApi.criarCardProgresso('🏦 Saldo Alvará — ' + numProc, [
+                                { id: 'sessao', label: 'Sessão do Alvará (SISCONDJ)' },
+                                { id: 'contas', label: 'Buscar contas do processo' },
+                                { id: 'saldos', label: 'Consultar saldo das contas' },
+                                { id: 'parcelas', label: 'Discriminar depósitos (parcelas)' },
+                                { id: 'copia', label: 'Copiar resumo para o editor' },
+                            ])
+                            : null;
+
+                        // Avisos: sessão ativa/expirada do Alvará é o ponto que
+                        // antes passava em branco na tela.
+                        const onProgresso = (p) => {
+                            if (!p) return;
+                            if (p.etapa === 'sessao' && p.status === 'concluido') {
+                                if (card) card.setSubtitulo('🔐 Sessão ativa do Alvará detectada — consultando com a sessão do navegador.');
+                                toast('🔐 Sessão do Alvará ativa — usando a sessão do navegador', '#0ea5e9', 3000);
+                            } else if (p.etapa === 'sessao' && p.status === 'erro') {
+                                if (card) card.setSubtitulo('⚠️ Sessão do Alvará indisponível — autentique em alvaraeletronico.trt2.jus.br');
+                            }
+                            if (card) card.setEtapa(p.etapa, p.status, p.detalhe);
+                        };
+
+                        api.copiarSaldoProcesso(numProc, onProgresso)
                             .then(res => {
                                 if (res && res.copiado) {
                                     if (b) b.textContent = '✅ Saldo copiado';
+                                    if (card) card.finalizar(true, '✅ Saldo copiado — cole no editor com Ctrl+V.');
+                                    toast('✅ Saldo do Alvará copiado para o clipboard', '#1a7f37', 4000);
                                     if (window.maisPje && typeof window.maisPje.hover === 'function') {
                                         window.maisPje.hover('anexar').clicar('siscon').catch(() => {});
                                     }
                                 } else if (res && res.semSaldo) {
                                     if (b) b.textContent = 'Sem saldo';
+                                    if (card) card.finalizar(true, 'ℹ️ Nenhuma conta com saldo disponível.', 5000);
+                                    toast('ℹ️ Processo sem saldo disponível no Alvará', '#64748b', 4000);
                                     if (window.maisPje && typeof window.maisPje.hover === 'function') {
                                         window.maisPje.hover('concluso').clicar('parcela').catch(() => {});
                                     }
-                                } else if (b) { b.textContent = 'Falha ao copiar'; }
+                                } else {
+                                    if (b) b.textContent = 'Falha ao copiar';
+                                    if (card) card.finalizar(false, '❌ Saldo lido, mas o resumo não foi copiado (clipboard bloqueado?).');
+                                }
                             })
-                            .catch(err => { toast('Saldo: ' + (err && err.message ? err.message : err), '#dc3545', 4500); })
+                            .catch(err => {
+                                const msg = err && err.message ? err.message : String(err);
+                                const expirada = !!err && err.codigo === 'SESSAO_EXPIRADA';
+                                if (card) {
+                                    card.finalizar(false, expirada
+                                        ? '⚠️ Sessão do Alvará expirada — autentique em alvaraeletronico.trt2.jus.br e clique de novo.'
+                                        : '❌ Saldo: ' + msg);
+                                }
+                                toast((expirada ? '⚠️ Sessão do Alvará expirada: ' : 'Saldo: ') + msg, '#dc3545', 6500);
+                            })
                             .finally(() => { setTimeout(() => { if (b) { b.textContent = orig; b.disabled = false; } }, 2500); });
                     },
                 },

@@ -1682,13 +1682,17 @@
         }
     }
 
-    function construirMioloHtmlCertidao(itens) {
+    function construirMioloHtmlCertidao(itens, opts = {}) {
+        const incluirCabecalho = opts.incluirCabecalho !== false;
         const styleTitulo = 'font-size:12pt;line-height:1.5;margin-left:0 !important;text-align:center;text-indent:4.5cm;';
         const styleCorpo  = 'font-size:12pt;line-height:1.5;margin-left:0 !important;text-align:justify;text-indent:4.5cm;';
         const styleSocio  = 'font-size:12pt;line-height:1.5;margin-left:1cm;text-align:justify;text-indent:4.5cm;';
 
-        let inner = `<p style="${styleTitulo}" class="corpo"><strong>JUNTADA - pesquisa INFOJUD</strong></p>`;
-        inner += `<p class="corpo" style="${styleCorpo}">Nessa data, procedo à juntada de pesquisa INFOJUD de endereços:</p>`;
+        let inner = '';
+        if (incluirCabecalho) {
+            inner += `<p style="${styleTitulo}" class="corpo"><strong>JUNTADA - pesquisa INFOJUD</strong></p>`;
+            inner += `<p class="corpo" style="${styleCorpo}">Nessa data, procedo à juntada de pesquisa INFOJUD de endereços:</p>`;
+        }
 
         const blocos = itens || [];
         for (let i = 0; i < blocos.length; i++) {
@@ -1785,9 +1789,10 @@
         if (!idProc) return { ok: false, erro: 'ID do processo não identificado' };
         if (!itens || !itens.length) return { ok: false, erro: 'Sem itens para certidão' };
 
-        const htmlMiolo = construirMioloHtmlCertidao(itens);
-        const descricao = _construirDescricaoCertidaoInfojud(itens);
         const cfgBase = _obterConfigBotaoJuntadaInfojud();
+        const temModelo = Boolean(cfgBase && cfgBase.modelo && String(cfgBase.modelo).trim());
+        const htmlMiolo = construirMioloHtmlCertidao(itens, { incluirCabecalho: !temModelo });
+        const descricao = _construirDescricaoCertidaoInfojud(itens);
         const cfg = Object.assign({}, cfgBase, {
             acaoTipo: 'anexar',
             tipo: cfgBase.tipo || 'Certidão',
@@ -1797,11 +1802,67 @@
         });
 
         const res = await api.executarAnexar(cfg, idProc);
-        if (typeof api.atualizarDomParcial === 'function') {
-            api.atualizarDomParcial(['timeline'], idProc).catch(() => {});
+        if (res && res.ok) {
+            // Dispara assinatura automática da certidão em aba em segundo plano (/documento/anexar)
+            try {
+                localStorage.setItem(
+                    'pjeactions_auto_assinar_anexar_' + idProc,
+                    JSON.stringify({ idDoc: res.idDoc, ts: Date.now() })
+                );
+                const urlAnexar = `${window.location.origin}/pjekz/processo/${idProc}/documento/anexar`;
+                if (typeof GM_openInTab === 'function') {
+                    GM_openInTab(urlAnexar, { active: false, insert: true });
+                } else {
+                    window.open(urlAnexar, '_blank');
+                }
+            } catch (eAss) {
+                console.warn('[Infojud] Não foi possível abrir aba de assinatura automática:', eAss);
+            }
+            if (typeof api.atualizarDomParcial === 'function') {
+                api.atualizarDomParcial(['timeline'], idProc).catch(() => {});
+                setTimeout(() => api.atualizarDomParcial(['timeline'], idProc).catch(() => {}), 5500);
+            }
         }
         return { ok: Boolean(res && res.ok), idDoc: res && res.idDoc, descricao };
     }
+
+    // Watcher automático na rota /pjekz/processo/{id}/documento/anexar para assinar e fechar
+    (function _iniciarAutoAssinarAnexarInfojud() {
+        const mAnex = window.location.pathname.match(/\/processo\/(\d+)\/documento\/anexar\b/);
+        if (!mAnex) return;
+        const idProc = mAnex[1];
+        const key = 'pjeactions_auto_assinar_anexar_' + idProc;
+        let payload = null;
+        try {
+            const raw = localStorage.getItem(key);
+            if (!raw) return;
+            payload = JSON.parse(raw);
+            localStorage.removeItem(key);
+        } catch (_) {
+            return;
+        }
+        if (!payload || !payload.ts || (Date.now() - Number(payload.ts)) > 60000) return;
+
+        (async () => {
+            const seletorBtn = 'button[aria-label="Assinar documento e juntar ao processo"], button[aria-label*="Assinar documento"]';
+            let btn = null;
+            for (let i = 0; i < 60; i++) {
+                btn = document.querySelector(seletorBtn);
+                if (btn && !btn.disabled && btn.offsetParent !== null) break;
+                btn = null;
+                await new Promise(r => setTimeout(r, 250));
+            }
+            if (!btn) {
+                console.warn('[Infojud][AutoAssinar] Botão de assinar não localizado em /documento/anexar.');
+                return;
+            }
+            console.log('[Infojud][AutoAssinar] Clicando em Assinar documento e juntar ao processo...');
+            btn.click();
+            // Aguarda concluir a assinatura (botão sumir ou desabilitar e depois limpar) antes de fechar
+            await new Promise(r => setTimeout(r, 3500));
+            try { window.close(); } catch (_) {}
+        })();
+    })();
 
     function construirTextoCertidao(itens) {
         let txt = 'JUNTADA - pesquisa INFOJUD\n\n';

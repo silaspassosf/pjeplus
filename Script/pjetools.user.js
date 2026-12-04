@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PJe Tools Pro
 // @namespace    http://tampermonkey.net/
-// @version      2.6.117
+// @version      2.6.118
 // @description  Suite de ferramentas para PJe
 // @author       Silas
 // @updateURL    https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/pjetools.user.js
@@ -104,7 +104,7 @@
 // @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/modules/sisbajud/detalhes.js?v=2.6.2
 // @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/modules/sisbajud/minuta.js?v=2.6.2
 // @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/modules/sisbajud/sisbajud.js?v=2.6.6
-// @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/3b159100123e/Script/modules/sisbajud/sisbpje.js?v=2.6.7
+// @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/e0a1d1eb1e03/Script/modules/sisbajud/sisbpje.js?v=2.6.8
 // @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/modules/sisbajud/dados.js?v=2.6.16
 // @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/552e9bc44895/Script/modules/sisbajud/protocolos.js?v=1.3.1
 // @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/879015c0933a/Script/modules/sisbajud/abrir_minutas.js?v=1.6.0

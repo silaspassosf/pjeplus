@@ -5399,6 +5399,18 @@
             }
         });
 
+        // Recolhe o painel do Actions e posiciona o botão colado no topo à esquerda de um overlay lateral direito (ex.: HCalc)
+        window.pjeActionsDockAcoplarOverlay = function (larguraOverlayPx = 630) {
+            try {
+                aberto = false;
+                panel.style.display = 'none';
+                const w = Number(larguraOverlayPx) > 0 ? Number(larguraOverlayPx) : 630;
+                root.style.top = '8px';
+                root.style.left = 'auto';
+                root.style.right = (w + 8) + 'px';
+            } catch (_) {}
+        };
+
         const MODULOS_TAB_ID = '__modulos_integrados__';
 
         function _obterAcoesModulosIntegrados() {
@@ -5571,8 +5583,10 @@
                     titulo: 'Lê a planilha ativa na tela via API e abre a homologação (ou dialog para carregar PDF)',
                     fn: () => {
                         if (typeof window.hcalcExecutarIntegrado === 'function') {
+                            window.pjeActionsDockAcoplarOverlay?.(650);
                             window.hcalcExecutarIntegrado({ ocultarFlutuante: true });
                         } else if (typeof window.hcalcInitBotao === 'function') {
+                            window.pjeActionsDockAcoplarOverlay?.(650);
                             window.hcalcInitBotao();
                             document.getElementById('btn-abrir-homologacao')?.click();
                         } else {
@@ -5889,6 +5903,7 @@
                     window.hcalcState.planilhaExtracaoData = dados;
                     window.hcalcState.planilhaCarregada = true;
                     inpUid.value = '';
+                    window.pjeActionsDockAcoplarOverlay?.(650);
                     window.hcalcExecutarIntegrado?.({ ocultarFlutuante: true });
                 } catch (e) {
                     mostrarToast('❌ HCalc API: ' + (e && e.message ? e.message : e), '#b91c1c', 4500);
@@ -46439,6 +46454,8 @@ var diaDaSemana = new Date().getDay(); // 0 = Dom, 1 = Seg, 2 = Ter, 3 = Qua, 4 
 
                     if (ehPerito) {
                         console.log(`hcalc: "${peritoNome}" confirmado como PERITO (match detectado)`);
+                    } else if (honAutor && !/\b(PATRONO|ADVOGAD|RECLAMANT|RECLAMAD)/i.test(peritoNome)) {
+                        console.log(`hcalc: "${peritoNome}" tratado como PERITO (honAutor já extraído: ${honAutor})`);
                     } else {
                         console.log(`hcalc: "${peritoNome}" → DEFAULT: honorário advogado autor (legado)`);
                         if (!honAutor) {
@@ -52771,16 +52788,23 @@ var diaDaSemana = new Date().getDay(); // 0 = Dom, 1 = Seg, 2 = Ter, 3 = Qua, 4 
                     modal.style.pointerEvents = 'all';
                     modal.dataset.ghost = 'false';
                 }
+                try { window.pjeActionsDockAcoplarOverlay?.((modal && modal.offsetWidth) || 630); } catch (_) {}
                 dbg('Overlay restaurado a partir do estado minimizado.');
                 return;
             }
 
             dbg('btn-abrir-homologacao clicked - intent: restaurar rascunho (sem abrir seletor)');
 
-            // Valida se o sistema tem dados extraídos ou um rascunho salvo antes de prosseguir
+            // Valida se o sistema tem dados extraídos ou um rascunho salvo COM dados reais antes de prosseguir
             const raw = overlayDraftApi && typeof overlayDraftApi.loadRaw === 'function' ? overlayDraftApi.loadRaw(warn) : null;
-            const hasDraft = raw && raw.state;
-            const hasPlanilha = window.hcalcState && window.hcalcState.planilhaCarregada;
+            const sf = raw && raw.staticFields ? raw.staticFields : {};
+            const draftTemDadosPlanilha = !!(
+                (raw && raw.state && raw.state.planilhaCarregada && raw.state.planilhaExtracaoData && (raw.state.planilhaExtracaoData.verbas || raw.state.planilhaExtracaoData.idPlanilha)) ||
+                (sf['val-credito'] && String(sf['val-credito'].value || '').trim()) ||
+                (sf['val-id'] && String(sf['val-id'].value || '').trim())
+            );
+            const hasDraft = draftTemDadosPlanilha;
+            const hasPlanilha = window.hcalcState && window.hcalcState.planilhaCarregada && window.hcalcState.planilhaExtracaoData;
 
             if (!hasDraft && !hasPlanilha) {
                 const uidAtivo = (typeof window.hcalcDetectarIdDocumento === 'function') ? window.hcalcDetectarIdDocumento() : null;
@@ -53199,7 +53223,14 @@ var diaDaSemana = new Date().getDay(); // 0 = Dom, 1 = Seg, 2 = Ter, 3 = Qua, 4 
                     pjcElFinal.checked = !!prep.temCalculoPje;
                 }
 
-                $('homologacao-overlay').style.display = 'flex';
+                const ovEl = $('homologacao-overlay');
+                if (ovEl) {
+                    ovEl.style.justifyContent = 'flex-end';
+                    ovEl.style.alignItems = 'flex-start';
+                    ovEl.style.display = 'flex';
+                }
+                const modalEl = $('homologacao-modal');
+                try { window.pjeActionsDockAcoplarOverlay?.((modalEl && modalEl.offsetWidth) || 630); } catch (_) {}
                 if (btn) { btn.textContent = '🧮 Homologação de Cálculos'; btn.disabled = false; }
                 dbg('Overlay exibido para o usuario.');
 

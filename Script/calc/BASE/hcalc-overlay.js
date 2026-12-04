@@ -1428,16 +1428,23 @@
                     modal.style.pointerEvents = 'all';
                     modal.dataset.ghost = 'false';
                 }
+                try { window.pjeActionsDockAcoplarOverlay?.((modal && modal.offsetWidth) || 630); } catch (_) {}
                 dbg('Overlay restaurado a partir do estado minimizado.');
                 return;
             }
 
             dbg('btn-abrir-homologacao clicked - intent: restaurar rascunho (sem abrir seletor)');
 
-            // Valida se o sistema tem dados extraídos ou um rascunho salvo antes de prosseguir
+            // Valida se o sistema tem dados extraídos ou um rascunho salvo COM dados reais antes de prosseguir
             const raw = overlayDraftApi && typeof overlayDraftApi.loadRaw === 'function' ? overlayDraftApi.loadRaw(warn) : null;
-            const hasDraft = raw && raw.state;
-            const hasPlanilha = window.hcalcState && window.hcalcState.planilhaCarregada;
+            const sf = raw && raw.staticFields ? raw.staticFields : {};
+            const draftTemDadosPlanilha = !!(
+                (raw && raw.state && raw.state.planilhaCarregada && raw.state.planilhaExtracaoData && (raw.state.planilhaExtracaoData.verbas || raw.state.planilhaExtracaoData.idPlanilha)) ||
+                (sf['val-credito'] && String(sf['val-credito'].value || '').trim()) ||
+                (sf['val-id'] && String(sf['val-id'].value || '').trim())
+            );
+            const hasDraft = draftTemDadosPlanilha;
+            const hasPlanilha = window.hcalcState && window.hcalcState.planilhaCarregada && window.hcalcState.planilhaExtracaoData;
 
             if (!hasDraft && !hasPlanilha) {
                 const uidAtivo = (typeof window.hcalcDetectarIdDocumento === 'function') ? window.hcalcDetectarIdDocumento() : null;
@@ -1856,7 +1863,14 @@
                     pjcElFinal.checked = !!prep.temCalculoPje;
                 }
 
-                $('homologacao-overlay').style.display = 'flex';
+                const ovEl = $('homologacao-overlay');
+                if (ovEl) {
+                    ovEl.style.justifyContent = 'flex-end';
+                    ovEl.style.alignItems = 'flex-start';
+                    ovEl.style.display = 'flex';
+                }
+                const modalEl = $('homologacao-modal');
+                try { window.pjeActionsDockAcoplarOverlay?.((modalEl && modalEl.offsetWidth) || 630); } catch (_) {}
                 if (btn) { btn.textContent = '🧮 Homologação de Cálculos'; btn.disabled = false; }
                 dbg('Overlay exibido para o usuario.');
 

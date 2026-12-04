@@ -302,6 +302,8 @@
 
                     if (ehPerito) {
                         console.log(`hcalc: "${peritoNome}" confirmado como PERITO (match detectado)`);
+                    } else if (honAutor && !/\b(PATRONO|ADVOGAD|RECLAMANT|RECLAMAD)/i.test(peritoNome)) {
+                        console.log(`hcalc: "${peritoNome}" tratado como PERITO (honAutor já extraído: ${honAutor})`);
                     } else {
                         console.log(`hcalc: "${peritoNome}" → DEFAULT: honorário advogado autor (legado)`);
                         if (!honAutor) {

@@ -1588,6 +1588,18 @@
             }
         });
 
+        // Recolhe o painel do Actions e posiciona o botão colado no topo à esquerda de um overlay lateral direito (ex.: HCalc)
+        window.pjeActionsDockAcoplarOverlay = function (larguraOverlayPx = 630) {
+            try {
+                aberto = false;
+                panel.style.display = 'none';
+                const w = Number(larguraOverlayPx) > 0 ? Number(larguraOverlayPx) : 630;
+                root.style.top = '8px';
+                root.style.left = 'auto';
+                root.style.right = (w + 8) + 'px';
+            } catch (_) {}
+        };
+
         const MODULOS_TAB_ID = '__modulos_integrados__';
 
         function _obterAcoesModulosIntegrados() {
@@ -1760,8 +1772,10 @@
                     titulo: 'Lê a planilha ativa na tela via API e abre a homologação (ou dialog para carregar PDF)',
                     fn: () => {
                         if (typeof window.hcalcExecutarIntegrado === 'function') {
+                            window.pjeActionsDockAcoplarOverlay?.(650);
                             window.hcalcExecutarIntegrado({ ocultarFlutuante: true });
                         } else if (typeof window.hcalcInitBotao === 'function') {
+                            window.pjeActionsDockAcoplarOverlay?.(650);
                             window.hcalcInitBotao();
                             document.getElementById('btn-abrir-homologacao')?.click();
                         } else {
@@ -2078,6 +2092,7 @@
                     window.hcalcState.planilhaExtracaoData = dados;
                     window.hcalcState.planilhaCarregada = true;
                     inpUid.value = '';
+                    window.pjeActionsDockAcoplarOverlay?.(650);
                     window.hcalcExecutarIntegrado?.({ ocultarFlutuante: true });
                 } catch (e) {
                     mostrarToast('❌ HCalc API: ' + (e && e.message ? e.message : e), '#b91c1c', 4500);

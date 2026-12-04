@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Homologação de Cálculos
 // @namespace    http://tampermonkey.net/
-// @version      3.1.96
+// @version      3.1.97
 // @description  Assistente de homologação PJe-Calc
 // @author       Silas
 // @match        https://pje.trt2.jus.br/pjekz/processo/*/detalhe*
@@ -20,7 +20,7 @@
 // @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/calc/BASE/hcalc-overlay-responsabilidades.js?v=3179&t=202608290040
 // @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/calc/BASE/hcalc-overlay-partes.js?v=3186&t=202610221600
 // @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/calc/BASE/hcalc-overlay-decisao.js?v=3188&t=202611251650
-// @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/dacab5e3bb46/Script/calc/BASE/hcalc-overlay.js?v=3196
+// @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/5f6845d963e8/Script/calc/BASE/hcalc-overlay.js?v=3197
 // @connect      cdnjs.cloudflare.com
 // @connect      raw.githubusercontent.com
 // @connect      unpkg.com

@@ -1867,5 +1867,40 @@
       "Correção: MÓDULO 9: Atalho F2 na planilha do Google funcionando [PJEKZ-126329]"
     ],
     "testes": []
+  },
+  {
+    "date": "16/09/2026",
+    "version": "4.26.0",
+    "package": "maispje-4.26.0-fx.xpi",
+    "changes": [
+      "Correção: Configuração que promove a abertura de novas janelas ou abas está obedecendo a configuração feita pelo usuário [PJEKZ-128372]",
+      "Correção: MÓDULO 8: Seleção automática do magistrado certo quando utilizado o critério de órgão julgador cargo [PJEKZ-128828]",
+      "Correção: MÓDULO 8: Ao salvar expediente, a extensão alterava o magistrado selecionado para assinatura quando diferente da regra criada [PJEKZ-127324]"
+    ],
+    "testes": []
+  },
+  {
+    "date": "09/11/2026",
+    "version": "4.27.0",
+    "package": "maispje-4.27.0-fx.xpi",
+    "changes": [
+      "Correção: MÓDULO 11: Corrigida incompatibilidade na expedição de Certidão de Habilitação de Crédito com o PJe 2.22 [PJEKZ-130589]",
+      "Padronização da nomenclatura da extensão para +PJe [PJEKZ-129661]",
+      "Melhoria: EXTRAS: Configuração para que hints/tooltips desapareçam quando o mouse sair do botão. [PJEKZ-131049]",
+      "Correção: Checklist de execução: O mapeamento com a timeline só é criado se já não houver documento associado no GIGS [PJEKZ-130070]",
+      "Correção: MÓDULO 7: CHECKLIST: corrigido o bug na opção da configuração SALVAR para os casos em que está configurado não salvar [PJEKZ-130592]",
+      "Correção: Corrigida a AA de lançar movimento 'para Contadoria: diligência [PJEKZ-130590]",
+      "Correção: MÓDULO 7: DESPACHOS: corrigido a inclusão dos modelos no campo dispositivo [PJEKZ-130213]"
+    ],
+    "testes": []
+  },
+  {
+    "date": "13/11/2026",
+    "version": "4.27.1",
+    "package": "maispje-4.27.1-fx.xpi",
+    "changes": [
+      "Correção: Corrigido erro que impedia a abertura da tela de configurações do +PJe [PJEKZ-131799]"
+    ],
+    "testes": []
   }
 ]

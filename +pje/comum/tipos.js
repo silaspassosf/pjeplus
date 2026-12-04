@@ -151,6 +151,7 @@
  * @property {number} [anexadoDoctoEmSigilo]
  *
  * @property {PreferenciasTimeline} [timeline] Ex.: ['', []].
+ * @property {boolean} [extrasTooltipSomeLogo] Indica se Hints/tooltips desaparecem logo após o mouse deixar o botão ou item associado
  * @property {string} extrasTiposDocumentoProcuracao
  * @property {string} extrasTiposDocumentoCustas
  * @property {string} extrasTiposDocumentoDepositoRecursal

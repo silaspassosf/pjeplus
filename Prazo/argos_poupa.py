@@ -1248,3 +1248,201 @@ def executar_argos_poupa_p2b(
         logger.error("[ARGOS_POUPA] erro no processo %s: %s", numero_processo or id_processo, e)
         resultado["erro"] = str(e)
         return resultado
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Upload automático de PDFs na minuta de Anexar Documentos (Playwright + API)
+# ─────────────────────────────────────────────────────────────────────────────
+
+_ID_TIPO_DOC_DIVERSO = 115
+_COD_TIPO_DOC_DIVERSO = "80"
+_NOME_TIPO_DOC_DIVERSO = "Documento Diverso"
+
+
+def _eh_anexo_sigiloso_argos(nome_arquivo: str) -> bool:
+    """Verifica se o PDF pertence à lista de anexos sigilosos do tratamento Argos
+    (Mandado/anexos_argos.py::_SIGILO_TYPES)."""
+    from Mandado.anexos_argos import _SIGILO_TYPES
+
+    nome_low = str(nome_arquivo or "").lower()
+    return any(termo.lower() in nome_low for termo in _SIGILO_TYPES)
+
+
+def _obter_page_playwright(driver: Any):
+    if hasattr(driver, "locator") and hasattr(driver, "goto"):
+        return driver
+    page = getattr(driver, "page", None)
+    if page is not None and hasattr(page, "locator"):
+        return page
+    raise TypeError(f"Driver sem Playwright Page disponível: {type(driver).__name__}")
+
+
+def _buscar_minuta_anexar(client: Any, id_processo: str) -> Optional[Dict[str, Any]]:
+    try:
+        r = client.sess.get(
+            client._url(f"/pje-comum-api/api/processos/id/{id_processo}/documentos/minuta/A"),
+            timeout=15,
+        )
+        if r.ok:
+            data = r.json()
+            if isinstance(data, dict) and data.get("id"):
+                return data
+    except Exception as e:
+        logger.warning("[ARGOS_POUPA][UPLOAD] falha ao ler minuta/A do processo %s: %s", id_processo, e)
+    return None
+
+
+def anexar_pdfs_poupa_na_minuta(
+    driver: Any,
+    client: Any,
+    id_processo: str,
+    arquivos_pdf: List[Any],
+    *,
+    tamanho_lote: int = 10,
+    timeout_upload_s: float = 90.0,
+) -> Dict[str, Any]:
+    """Faz upload automático dos PDFs gerados pelo Argos Poupa na aba Anexos da minuta
+    `/documento/anexar` (via Playwright `set_input_files` em `#upload-anexo-0`, sem dialog
+    do SO), configura todos como 'Documento Diverso' (idTipoDocumento=115), marca como
+    sigilosos os que batem com a lista de anexos do tratamento Argos (`_SIGILO_TYPES`)
+    e salva a minuta via API (`PUT /documentos/{id}` + `POST /minuta/A/metadados`).
+    """
+    from Fix import espera
+
+    caminhos = [str(Path(p)) for p in (arquivos_pdf or []) if Path(p).is_file()]
+    res: Dict[str, Any] = {
+        "ok": False,
+        "total_arquivos": len(caminhos),
+        "enviados": 0,
+        "atualizados": 0,
+        "sigilosos": 0,
+        "salvo": False,
+        "erro": None,
+    }
+    if not caminhos:
+        res["ok"] = True
+        return res
+
+    try:
+        page = _obter_page_playwright(driver)
+        id_proc = str(id_processo)
+        url_anexar = client._url(f"/pjekz/processo/{id_proc}/documento/anexar")
+
+        # 1. Garante que estamos na tela /documento/anexar
+        if f"/processo/{id_proc}/documento/anexar" not in (page.url or ""):
+            page.goto(url_anexar, wait_until="domcontentloaded")
+
+        # 2. Abre a aba "Anexos" e aguarda o input file #upload-anexo-0
+        aba_anexos = page.locator('div[role="tab"].mat-ripple', has_text="Anexos").first
+        aba_anexos.wait_for(state="visible", timeout=20_000)
+        aba_anexos.click()
+
+        input_upload = page.locator("#upload-anexo-0")
+        input_upload.wait_for(state="attached", timeout=15_000)
+
+        minuta_antes = _buscar_minuta_anexar(client, id_proc) or {}
+        qtd_inicial = len(minuta_antes.get("anexos") or [])
+
+        # 3. Envia os PDFs em lotes via Playwright set_input_files (sem dialog do SO)
+        enviados_acum = 0
+        for i in range(0, len(caminhos), max(1, tamanho_lote)):
+            lote = caminhos[i : i + max(1, tamanho_lote)]
+            esperado = qtd_inicial + enviados_acum + len(lote)
+            input_upload.set_input_files(lote)
+
+            def _lote_subiu() -> bool:
+                m = _buscar_minuta_anexar(client, id_proc)
+                if not m:
+                    return False
+                return len(m.get("anexos") or []) >= esperado
+
+            ok_lote = espera.ate_condicao(
+                driver,
+                _lote_subiu,
+                timeout=timeout_upload_s,
+                intervalo=0.8,
+                descricao=f"upload lote {i // max(1, tamanho_lote) + 1} ({len(lote)} PDFs)",
+            )
+            enviados_acum += len(lote)
+            if not ok_lote:
+                logger.warning(
+                    "[ARGOS_POUPA][UPLOAD] timeout aguardando %d anexos na minuta/A (seguindo com os já recebidos)",
+                    esperado,
+                )
+
+        # 4. Atualiza todos os anexos via PUT /documentos/{id}:
+        #    Tipo = Documento Diverso (115 / cod 80) + sigiloso conforme _SIGILO_TYPES
+        minuta = _buscar_minuta_anexar(client, id_proc)
+        if not minuta:
+            res["erro"] = "minuta/A não encontrada após upload"
+            return res
+
+        anexos = list(minuta.get("anexos") or [])
+        res["enviados"] = max(0, len(anexos) - qtd_inicial)
+        anexos_atualizados: List[Dict[str, Any]] = []
+
+        for ax in anexos:
+            ax_id = ax.get("id")
+            if not ax_id:
+                continue
+            nome_arq = ax.get("nomeArquivo") or ax.get("titulo") or ""
+            eh_sig = _eh_anexo_sigiloso_argos(nome_arq)
+
+            payload_ax = dict(ax)
+            payload_ax["idTipoDocumento"] = _ID_TIPO_DOC_DIVERSO
+            payload_ax["idTipo"] = _ID_TIPO_DOC_DIVERSO
+            payload_ax["tipo"] = _NOME_TIPO_DOC_DIVERSO
+            payload_ax["codigoTipoDocumento"] = _COD_TIPO_DOC_DIVERSO
+            payload_ax["sigiloso"] = eh_sig
+
+            r_put = client.sess.put(
+                client._url(f"/pje-comum-api/api/processos/id/{id_proc}/documentos/{ax_id}"),
+                json=payload_ax,
+                timeout=20,
+            )
+            if r_put.ok:
+                ax_res = r_put.json() if r_put.content else payload_ax
+                anexos_atualizados.append(ax_res)
+                res["atualizados"] += 1
+                if eh_sig:
+                    res["sigilosos"] += 1
+            else:
+                logger.warning(
+                    "[ARGOS_POUPA][UPLOAD] PUT anexo %s (%s) falhou: HTTP %s",
+                    ax_id,
+                    nome_arq,
+                    r_put.status_code,
+                )
+                anexos_atualizados.append(payload_ax)
+
+        # 5. Salva os metadados da minuta A com a lista de anexos atualizada
+        minuta_atual = _buscar_minuta_anexar(client, id_proc) or minuta
+        meta_payload = dict(minuta_atual)
+        meta_payload["anexos"] = anexos_atualizados
+        r_meta = client.sess.post(
+            client._url(f"/pje-comum-api/api/processos/id/{id_proc}/documentos/minuta/A/metadados"),
+            json=meta_payload,
+            timeout=25,
+        )
+        res["salvo"] = bool(r_meta.ok)
+        if not r_meta.ok:
+            logger.warning(
+                "[ARGOS_POUPA][UPLOAD] POST minuta/A/metadados falhou: HTTP %s",
+                r_meta.status_code,
+            )
+
+        res["ok"] = res["atualizados"] > 0 and res["salvo"]
+        logger.info(
+            "[ARGOS_POUPA][UPLOAD] proc=%s | arquivos=%d | enviados=%d | atualizados=%d | sigilosos=%d | salvo=%s",
+            id_proc,
+            res["total_arquivos"],
+            res["enviados"],
+            res["atualizados"],
+            res["sigilosos"],
+            res["salvo"],
+        )
+        return res
+    except Exception as e:
+        logger.error("[ARGOS_POUPA][UPLOAD] erro ao anexar PDFs no processo %s: %s", id_processo, e)
+        res["erro"] = str(e)
+        return res

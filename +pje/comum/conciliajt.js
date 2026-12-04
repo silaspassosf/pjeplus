@@ -233,7 +233,7 @@ async function obterUrlsConciliaJT(trt, forcar = false) {
 				.then(data=> data[trt] || null)
 				.catch(function (err) {
 					console.error('configUrl error', err, trt)
-					alert(`maisPJE: erro ao acessar  ${url}`);
+					alert(`+PJe: erro ao acessar  ${url}`);
 					return resolve(undefined);
 				});
 

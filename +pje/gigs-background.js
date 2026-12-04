@@ -327,16 +327,22 @@ function posicionarJanela(id, pai, left, top, width, height) {
 }
 
 async function criarJanela(url, posx, posy, largura, altura, tabs=false) {
-    try {
-        if (!tabs) { tabs = await getLocalStorage('pesquisaRapidaDeProcessoEmAba') }
-    } catch (e) {
-        console.error(`Erro no getLocalStorage('pesquisaRapidaDeProcessoEmAba')`, e);
-    }
-	if (!tabs) { tabs = true } //se retornar undefined
+	try {
+		if (!tabs) {
+			tabs = await getLocalStorage('pesquisaRapidaDeProcessoEmAba');
+		}
+	} catch (e) {
+		console.error(`Erro no getLocalStorage('pesquisaRapidaDeProcessoEmAba')`, e);
+	}
+	
+	if (tabs === undefined) {
+		tabs = true;
+	} 
+
 	if (tabs) {
 		return await browser.tabs.create({
 			url: url
-		  });
+		});
 	} else {
 		return await browser.windows.create({
 			url: url,
@@ -388,7 +394,7 @@ async function Alerta(mensagem, imagem, id='maisPjeNotificacao', tempo=5000) {
 	return browser.notifications.create(id, {
 		type: 'basic',
 		iconUrl: icone,
-		title: 'maisPJe',
+		title: '+PJe',
 		message: mensagem.trim()
 	}).then( () => {
 		if (mensagem.includes("Aviso Legal.")) {
@@ -905,7 +911,7 @@ async function pjeApiObterValorExecucaoGigs(trt, id, timeout){
 
 		resolve({id: '(GIGS)',valor: dados.valor, data: (dia + '/' + mes + '/' + ano)});
 	  } catch (err) {
-		alert("maisPje: Algo deu errado ao recuperar o valor da dívida no GIGS. (cd-124)");
+		alert("+PJe: Algo deu errado ao recuperar o valor da dívida no GIGS. (cd-124)");
 		console.error(err);
 		resolve(semValor);
 	  }
@@ -1042,14 +1048,14 @@ async function pjeApiObterMovimentosPelosCodigos(trt, id, codigosMovimentos) {
 		// clearTimeout(timeoutId);
 		// console.info(resposta)
 		if (!resposta.ok) {
-			alert("maisPje: Algo deu errado ao recuperar os movimentos. (cd-125)");
+			alert("+PJe: Algo deu errado ao recuperar os movimentos. (cd-125)");
 			return semValor;
 		}
 		const movimentos = await resposta.json();
 		// console.info(movimentos)
 		return movimentos;
 	} catch (err) {
-		alert("maisPje: Algo deu errado ao recuperar os movimentos. (cd-126)");
+		alert("+PJe: Algo deu errado ao recuperar os movimentos. (cd-126)");
 		return semValor;
 	}
 }
@@ -1062,20 +1068,20 @@ async function pjeApiObterMovimentos(trt, id, timeout) {
 		const resposta = await fetch(url);
 		// clearTimeout(timeoutId);
 		if (!resposta.ok) {
-			alert("maisPje: Algo deu errado ao recuperar os movimentos. (cd-127)");
+			alert("+PJe: Algo deu errado ao recuperar os movimentos. (cd-127)");
 			return semValor;
 		}
 		const movimentos = await resposta.json();
 		return movimentos;
 	} catch (err) {
-		alert("maisPje: Algo deu errado ao recuperar os movimentos. (cd-128)");
+		alert("+PJe: Algo deu errado ao recuperar os movimentos. (cd-128)");
 		return semValor;
 	}
 }
 
 function criarTimeoutParaApi(resolve, timeout, semValor, api = '') {
 	return setTimeout(() => {
-		alert("maisPje: a API " + api + " demorou demais.");
+		alert("+PJe: a API " + api + " demorou demais.");
 		resolve(semValor);
 	}, timeout);
 }
@@ -1091,7 +1097,7 @@ async function obterProcessoViaApi(trt, idProcesso, timeout) {
 			const processo = await resposta.json();
 			return resolve(processo);
 		} catch (err) {
-			alert("maisPje: Algo deu errado ao recuperar os dados do processo. (cd-129)");
+			alert("+PJe: Algo deu errado ao recuperar os dados do processo. (cd-129)");
 			// console.error(err);
 			resolve(semValor);
 		}

@@ -730,8 +730,12 @@ def _obter_identidade_e_juiz_api(token, log=True):
         if r.status_code == 200:
             juizes = r.json() or []
             if juizes and isinstance(juizes, list):
-                juiz_cpf = str(juizes[0].get('cpf') or '').strip()
-                juiz_nome = str(juizes[0].get('nome') or '').strip()
+                juiz_esc = next(
+                    (j for j in juizes if isinstance(j, dict) and 'otavio augusto' in str(j.get('nome') or '').lower()),
+                    juizes[0],
+                )
+                juiz_cpf = str(juiz_esc.get('cpf') or '').strip()
+                juiz_nome = str(juiz_esc.get('nome') or '').strip()
     except Exception as e:
         if log:
             logger.info('[SISBAJUD][API] Falha ao consultar delegação de juiz: %s', e)
@@ -1297,8 +1301,10 @@ def interpretar_observacao_teimosinha(observacao):
             'resto': '', 'motivo': 'regra_direta',
         }
 
+    # Tudo o que vier antes de teimosinha/t2 (ex.: "SILAS - Teimosinha", "xs - ...") não conta como parâmetro extra.
+    m_kw = re.search(r'\b(?:teimosinha|t2)\b', obs_norm)
+    resto = obs_norm[m_kw.start():] if m_kw else obs_norm
     # Remove tokens estritamente da regra direta (teimosinha/t2 + prazo 30/60 e suas variações).
-    resto = obs_norm
     for pad in (
         r'\b(?:xs\s+)?(?:teimosinha|t2)\b',
         r'\b(?:sessenta|trinta|60|30)\s*(?:dias?|d)\b',
@@ -1319,7 +1325,8 @@ def interpretar_observacao_teimosinha(observacao):
     # Qualquer texto extra desliga protocolo automático (vai até salvamento + certidão).
     indices_incluir = None
     indices_excluir = []
-    motivo = 'parametro_extra_generico'
+    alvo_autor = bool(re.search(r'\b(?:autor|autora|reclamante)\b', resto))
+    motivo = 'alvo_autor' if alvo_autor else 'parametro_extra_generico'
 
     eh_exclusao = bool(re.search(
         r'\b(?:menos|exceto|excluir|excluindo|sem|fora|retirar|nao\s+(?:contra|incluir))\b'
@@ -1328,7 +1335,9 @@ def interpretar_observacao_teimosinha(observacao):
     ))
     eh_inclusao = bool(re.search(r'\b(?:apenas|somente|so|contra)\b', resto))
 
-    if eh_exclusao:
+    if alvo_autor:
+        motivo = 'alvo_autor'
+    elif eh_exclusao:
         indices_excluir = _extrair_indices_reclamadas(resto)
         motivo = f'excluir_reclamadas:{indices_excluir}' if indices_excluir else 'exclusao_sem_indice'
     elif eh_inclusao:
@@ -1352,6 +1361,7 @@ def interpretar_observacao_teimosinha(observacao):
     return {
         'regra_direta': False,
         'protocolar': False,
+        'alvo_autor': alvo_autor,
         'indices_incluir': indices_incluir,
         'indices_excluir': indices_excluir,
         'resto': resto,
@@ -1698,8 +1708,21 @@ def minuta_bloqueio_via_api(driver=None, dados_processo=None, driver_pje=None, l
     from SISB.processamento.minutas_campos import calcular_data_protocolo, calcular_prazo_gigs_dias_corridos
     offset_m1 = 0
     data_limite_repeticao = _epoch_ms_br(datetime.now() + timedelta(days=(60 if prazo_dias == 60 else 30) + 1))
-    _, data_protocolo_1 = calcular_prazo_gigs_dias_corridos(prazo_dias, offset_primeiro_protocolo=offset_m1)
+    gigs_dias, data_protocolo_1 = calcular_prazo_gigs_dias_corridos(prazo_dias, offset_primeiro_protocolo=offset_m1)
     data_protocolo_2 = calcular_data_protocolo(datetime.now(), agendar_offset=offset_m1 + 1)
+
+    docs_exec_set = {''.join(ch for ch in str(ex.get('cpfCnpjExecutado') or '') if ch.isdigit()) for ex in lista_executados}
+    if cpf_cnpj_autor and cpf_cnpj_autor in docs_exec_set:
+        reus_pool = list(dados_processo.get('_reus_orig') or dados_processo.get('reu') or [])
+        rec_subst = next(
+            (r for r in reus_pool if ''.join(ch for ch in str((r or {}).get('cpfcnpj') or '') if ch.isdigit()) not in docs_exec_set),
+            reus_pool[0] if reus_pool else None,
+        )
+        if isinstance(rec_subst, dict):
+            doc_s = ''.join(ch for ch in str(rec_subst.get('cpfcnpj') or '') if ch.isdigit())
+            if doc_s:
+                cpf_cnpj_autor = doc_s
+                nome_autor = str(rec_subst.get('nome') or '').strip()
 
     base_payload = {
         'ordemSigilosa': False,
@@ -1796,37 +1819,62 @@ def minuta_bloqueio_via_api(driver=None, dados_processo=None, driver_pje=None, l
                 if log:
                     logger.info('[SISBAJUD][API] Erro ao protocolar minutas: %s', e_prot)
 
+    def _fmt_doc_rel(doc_str):
+        nums = ''.join(ch for ch in str(doc_str or '') if ch.isdigit())
+        if len(nums) == 11:
+            return f'{nums[:3]}.{nums[3:6]}.{nums[6:9]}-{nums[9:]}'
+        if len(nums) == 14:
+            return f'{nums[:2]}.{nums[2:5]}.{nums[5:8]}/{nums[8:12]}-{nums[12:]}'
+        return str(doc_str or '').strip()
+
+    def _fmt_brl_rel(val):
+        try:
+            s = f'{float(val):,.2f}'
+            return 'R$ ' + s.replace(',', 'X').replace('.', ',').replace('X', '.')
+        except Exception:
+            return 'R$ %.2f' % val
+
     data_limite_txt = datetime.fromtimestamp(int(data_limite_repeticao) / 1000).strftime('%d/%m/%Y')
-    valor_exibicao = '(ver planilha mais recente)' if valor_bloqueio == 33.33 else 'R$ %.2f' % valor_bloqueio
+    valor_exibicao = '(ver planilha mais recente)' if valor_bloqueio == 33.33 else _fmt_brl_rel(valor_bloqueio)
     protocolo_campo = protocolos.get('minuta_1') or ''
     if protocolos.get('minuta_1') and protocolos.get('minuta_2'):
-        protocolo_campo = 'Protocolos: %s e %s' % (protocolos['minuta_1'], protocolos['minuta_2'])
+        protocolo_campo = '%s e %s' % (protocolos['minuta_1'], protocolos['minuta_2'])
+
+    pStyle = 'class="corpo" style="font-size:12pt;line-height:1.5;margin-left:0 !important;text-align:justify !important;text-indent:4.5cm;"'
     titulo_relatorio = (
         'Dados da Teimosinha protocolada:'
         if protocolar
         else 'Dados da Teimosinha salva (sem protocolo/assinatura — conferência manual):'
     )
-    linhas = [
-        titulo_relatorio,
-        'Número do processo: %s' % numero_processo,
-        'Protocolo: %s' % (protocolo_campo or ('(não protocolado — salvo para conferência)' if not protocolar else '')),
-        'Data limite da repetição: %s' % data_limite_txt,
-        'Valor do bloqueio: %s' % valor_exibicao,
+    linhas_html = [
+        f'<p {pStyle}><strong>{titulo_relatorio}</strong></p>',
+        f'<p {pStyle}>Número do processo: <strong>{numero_processo}</strong></p>',
+        f'<p {pStyle}>Protocolo: <strong>{protocolo_campo}</strong></p>',
+        f'<p {pStyle}>Data limite da repetição: <strong>{data_limite_txt}</strong></p>',
+        f'<p {pStyle}>Valor do bloqueio: <strong>{valor_exibicao}</strong></p>',
+        f'<p {pStyle}><strong>Partes alvo do bloqueio:</strong></p>',
     ]
-    if nomes_sem_relacionamento:
-        linhas.append('Partes sem relacionamento bancário: %s' % ', '.join(nomes_sem_relacionamento))
-    linhas.append('Partes alvo do bloqueio:')
     for ex in lista_executados:
-        nome = ex.get('nomeExecutado') or ''
-        doc = ex.get('cpfCnpjFormatado') or ex.get('cpfCnpjExecutado') or ''
+        nome = (ex.get('nomeExecutado') or '').strip()
+        doc_fmt = _fmt_doc_rel(ex.get('cpfCnpjFormatado') or ex.get('cpfCnpjExecutado') or '')
         if nome:
-            linhas.append('%s - %s' % (nome, doc) if doc else nome)
-    linhas.append('Notas:')
-    linhas.append('-Por padrão é consultado CNPJ raiz.')
-    linhas.append('-Partes sem relacionamento bancário são automaticamente removidas pelo sistema (0 contas/recuperação judicial).')
-    if observacao and not protocolar:
-        linhas.append('-Observação GIGS com parâmetro extra (%s): minuta salva sem protocolar.' % str(observacao).strip())
-    consolidado = '\n'.join(linhas)
+            if doc_fmt:
+                linhas_html.append(f'<p {pStyle}><strong>{nome} - {doc_fmt}</strong></p>')
+            else:
+                linhas_html.append(f'<p {pStyle}><strong>{nome}</strong></p>')
+
+    linhas_html.append(f'<p {pStyle}>Notas:</p>')
+    linhas_html.append(f'<p {pStyle}>-Por padrão é consultado CNPJ raiz.</p>')
+    if nomes_sem_relacionamento:
+        linhas_html.append(
+            f'<p {pStyle}>-Excluída(s) da ordem por não ter relacionamento bancário: {", ".join(nomes_sem_relacionamento)}</p>'
+        )
+    if nomes_falencia:
+        linhas_html.append(
+            f'<p {pStyle}>-Excluída(s) da ordem por falência/recuperação judicial: {", ".join(nomes_falencia)}</p>'
+        )
+
+    consolidado = ''.join(linhas_html)
     resultado['relatorio_consolidado'] = consolidado
     resultado['protocolos'] = protocolos
     try:
@@ -1851,6 +1899,45 @@ def minuta_bloqueio_via_api(driver=None, dados_processo=None, driver_pje=None, l
                         executar_visibilidade_sigilosos_se_necessario(driver_pje, True, debug=log))
                 except Exception:
                     pass
+
+                pendencia = dados_processo.get('pendencia') or ('sem_calculo' if valor_bloqueio == 33.33 else None)
+                obs_gigs = 'xs resultado CALC' if pendencia in ('calculo_antigo', 'sem_calculo') else 'xs resultado'
+                gigs_str = f'{gigs_dias}/{obs_gigs}'
+                resultado['gigs_resultado'] = gigs_str
+                try:
+                    if log:
+                        logger.info(
+                            '[SISBAJUD][API] Criando GIGS %s (dias corridos; 1º protocolo=%s)...',
+                            gigs_str, data_protocolo_1.strftime('%d/%m/%Y'),
+                        )
+                    ok_gigs = False
+                    try:
+                        from api.gigs import criar_gigs_api
+                        res_gigs_api = criar_gigs_api(
+                            driver_pje, int(gigs_dias), '', obs_gigs,
+                            id_processo=numero_processo, dias_corridos=True, log=log,
+                        )
+                        ok_gigs = bool(res_gigs_api and res_gigs_api.get('ok'))
+                    except Exception as e_gapi:
+                        if log:
+                            logger.info('[SISBAJUD][API] criar_gigs_api falhou (%s) — usando fallback criar_gigs', e_gapi)
+                    if not ok_gigs:
+                        from Fix.extracao import criar_gigs
+                        ok_gigs = bool(criar_gigs(driver_pje, gigs_str, log=log, dias_corridos=True))
+                    resultado['gigs_criado'] = bool(ok_gigs)
+                    if pendencia == 'sem_calculo':
+                        try:
+                            from Fix.extracao import criar_comentario
+                            if log:
+                                logger.info('[SISBAJUD][API] Criando comentário "Bruna - Atualizar"...')
+                            criar_comentario(driver_pje, 'Bruna - Atualizar', log=log)
+                        except Exception as e_com:
+                            if log:
+                                logger.info('[SISBAJUD][API] Erro ao criar comentário "Bruna - Atualizar": %s', e_com)
+                except Exception as e_gigs:
+                    resultado['erros'].append('Erro ao criar GIGS %s: %s' % (gigs_str, e_gigs))
+                    if log:
+                        logger.info('[SISBAJUD][API] Erro ao criar GIGS %s: %s', gigs_str, e_gigs)
         except Exception as e_junt:
             resultado['erros'].append('Erro na juntada PJE (minuta): %s' % e_junt)
             if log:
@@ -1863,12 +1950,343 @@ def minuta_bloqueio_via_api(driver=None, dados_processo=None, driver_pje=None, l
     return resultado
 
 
+def minuta_requisicao_informacoes_via_api(
+    driver=None,
+    dados_processo=None,
+    driver_pje=None,
+    *,
+    solicita_endereco=True,
+    solicita_saldo=False,
+    solicita_saldo_consolidado=True,
+    valor_limite_saldo=None,
+    solicita_relacao=False,
+    solicita_conta_encerrada=False,
+    partes=None,
+    protocolar=False,
+    token=None,
+    http_get=None,
+    http_post=None,
+    log=True,
+):
+    """Cria minuta de Requisição de Informações (tipoOrdem=2) via API SISBAJUD.
+
+    Padrão Python:
+      - Apenas Endereços (`solicita_endereco=True`, saldo/relação=False)
+      - Todo o polo passivo (`dados_processo['reu']`, ou `partes` se informado)
+      - Vai até apenas o salvamento (`protocolar=False`), sem protocolar/assinar
+      - Gera rascunho de relatório HTML formatado linha por linha para juntada no processo.
+    """
+    resultado = {
+        'status': 'sucesso',
+        'tipo_ordem': 2,
+        'protocolar': bool(protocolar),
+        'minuta': None,
+        'protocolo': None,
+        'juntada_executada': False,
+        'relatorio_consolidado': '',
+        'erros': [],
+    }
+
+    if dados_processo is None:
+        try:
+            if driver_pje:
+                from Fix.extracao import extrair_dados_processo
+                dados_processo = extrair_dados_processo(driver_pje)
+            else:
+                from SISB.core import carregar_dados_processo
+                dados_processo = carregar_dados_processo()
+        except Exception as e:
+            resultado['status'] = 'erro'
+            resultado['erros'].append('Erro ao extrair/carregar dados do processo: %s' % e)
+            return resultado
+
+    if not dados_processo:
+        resultado['status'] = 'erro'
+        resultado['erros'].append('Dados do processo inválidos ou insuficientes')
+        return resultado
+
+    numero_processo = _numero_processo(dados_processo)
+    if not numero_processo:
+        resultado['status'] = 'erro'
+        resultado['erros'].append('Número do processo não identificado')
+        return resultado
+
+    tok = _resolver_token(token, driver=driver, log=log)
+    if not tok:
+        resultado['status'] = 'erro'
+        resultado['erros'].append('Token Bearer SISBAJUD indisponível')
+        return resultado
+
+    sisb = dados_processo.get('sisbajud', {}) if isinstance(dados_processo.get('sisbajud', {}), dict) else {}
+    vara_txt = str(sisb.get('vara', '30006') or '30006')
+    codigo_orgao = ''.join(ch for ch in vara_txt if ch.isdigit())[:5] or '30006'
+    cpf_operador, nome_operador, juiz_cpf, juiz_nome = _identidade_minuta_api(tok, codigo_orgao, http_get=http_get, log=log)
+    _, senha_operador, _, _ = _obter_identidade_e_juiz_api(tok, log=log)
+    if not cpf_operador or not juiz_cpf or not juiz_nome or not codigo_orgao:
+        resultado['status'] = 'erro'
+        resultado['erros'].append(
+            'Dados institucionais ausentes (cpf=%s, juiz=%s, orgao=%s)'
+            % (bool(cpf_operador), bool(juiz_cpf), bool(codigo_orgao))
+        )
+        return resultado
+    if not nome_operador:
+        nome_operador = juiz_nome
+
+    autores = dados_processo.get('autor') or []
+    primeiro_autor = autores[0] if isinstance(autores, list) and autores else {}
+    nome_autor = str(primeiro_autor.get('nome') or '').strip()
+    cpf_cnpj_autor = ''.join(ch for ch in str(primeiro_autor.get('cpfcnpj') or '') if ch.isdigit())
+
+    reus = list(partes) if partes is not None else list(dados_processo.get('reu') or [])
+    if not reus:
+        resultado['status'] = 'erro'
+        resultado['erros'].append('Nenhum réu informado no processo')
+        return resultado
+
+    lista_executados, descartados = _obter_relacionamentos_api(reus, cpf_operador, tok, http_get=http_get, log=log)
+    resultado['descartados'] = descartados
+    nomes_sem_relacionamento = []
+    for d in (descartados or []):
+        if isinstance(d, dict) and d.get('motivo') == 'sem_relacionamento':
+            nm = str(d.get('nome') or '').strip()
+            if nm and nm not in nomes_sem_relacionamento:
+                nomes_sem_relacionamento.append(nm)
+    resultado['sem_relacionamento'] = nomes_sem_relacionamento
+
+    if not lista_executados:
+        resultado['status'] = 'erro'
+        resultado['erros'].append('Nenhuma parte com relacionamento bancário ativo para requisição de informações')
+        return resultado
+
+    pessoas_pesquisadas = []
+    for ex in lista_executados:
+        doc_limpo = ''.join(ch for ch in str(ex.get('cpfCnpjExecutado') or '') if ch.isdigit())
+        tipo_pessoa = 1 if len(doc_limpo) == 11 else 2
+        contas_fmt = []
+        for c in (ex.get('contas') or []):
+            if not isinstance(c, dict):
+                continue
+            contas_fmt.append({
+                'agencia': c.get('agencia'),
+                'numeroConta': c.get('numeroConta'),
+                'cnpjInstituicaoFinanceira': c.get('cnpjInstituicaoFinanceira'),
+                'nomeInstituicaoFinanceira': c.get('nomeInstituicaoFinanceira'),
+                'relacionamentoCCS': c.get('relacionamentoCCS'),
+                'ativo': c.get('ativo', True),
+            })
+        pessoas_pesquisadas.append({
+            'cpfCnpjPessoaPesquisada': doc_limpo,
+            'nomePessoaPesquisada': (ex.get('nomeExecutado') or '').strip(),
+            'tipoPessoaPesquisada': tipo_pessoa,
+            'contas': contas_fmt,
+        })
+
+    docs_pesq_set = {pp['cpfCnpjPessoaPesquisada'] for pp in pessoas_pesquisadas if pp.get('cpfCnpjPessoaPesquisada')}
+    if cpf_cnpj_autor and cpf_cnpj_autor in docs_pesq_set:
+        reus_pool = list(dados_processo.get('_reus_orig') or dados_processo.get('reu') or [])
+        rec_subst = next(
+            (r for r in reus_pool if ''.join(ch for ch in str((r or {}).get('cpfcnpj') or '') if ch.isdigit()) not in docs_pesq_set),
+            reus_pool[0] if reus_pool else None,
+        )
+        if isinstance(rec_subst, dict):
+            doc_s = ''.join(ch for ch in str(rec_subst.get('cpfcnpj') or '') if ch.isdigit())
+            if doc_s:
+                cpf_cnpj_autor = doc_s
+                nome_autor = str(rec_subst.get('nome') or '').strip()
+
+    tipo_acao = 1
+    try:
+        tipo_acao = int(dados_processo.get('tipoAcao') or 1)
+    except Exception:
+        tipo_acao = 1
+
+    payload = {
+        'ordemSigilosa': False,
+        'cpfUsuarioOperador': cpf_operador,
+        'nomeUsuarioOperador': nome_operador,
+        'tipoOrdem': 2,
+        'nomeTribunal': 'Tribunal Regional do Trabalho da 2ª Região',
+        'codProcesso': numero_processo,
+        'tipoAcao': tipo_acao,
+        'cpfCnpjAutor': cpf_cnpj_autor,
+        'nomeAutor': nome_autor,
+        'codJuiz': juiz_cpf,
+        'nomeJuiz': juiz_nome,
+        'codAssessor': cpf_operador,
+        'nomeAssessor': nome_operador,
+        'codigoOrgaoCnj': codigo_orgao,
+        'solicitaEndereco': bool(solicita_endereco),
+        'solicitaSaldo': bool(solicita_saldo),
+        'solicitaSaldoConsolidado': bool(solicita_saldo and solicita_saldo_consolidado and not valor_limite_saldo),
+        'valorLimiteSaldo': str(valor_limite_saldo).strip() if (solicita_saldo and valor_limite_saldo) else None,
+        'solicitaRelacao': bool(solicita_relacao),
+        'solicitaContaEncerrada': bool(solicita_conta_encerrada),
+        'pessoasPesquisadas': pessoas_pesquisadas,
+    }
+
+    try:
+        resposta = _post_json_api('%s/ordem/minuta' % URL_API_BASE, tok, payload, http_post=http_post, log=log)
+    except Exception as e:
+        resultado['status'] = 'erro'
+        resultado['erros'].append('Erro ao salvar minuta de requisição de informações via API: %s' % e)
+        return resultado
+
+    codigo_minuta = resposta.get('codigoMinuta') if isinstance(resposta, dict) else None
+    hash_entidade = resposta.get('hashControleEntidade') if isinstance(resposta, dict) else None
+    resultado['minuta'] = {
+        'salva': True,
+        'codigo_minuta': codigo_minuta,
+        'hash_controle_entidade': hash_entidade,
+    }
+    if log:
+        logger.info('[SISBAJUD][API] Minuta de Requisição de Informações salva via API (codigo=%s)', codigo_minuta)
+
+    def _extrair_protocolo_resp(obj):
+        if not obj:
+            return ''
+        if isinstance(obj, list):
+            for it in obj:
+                p = _extrair_protocolo_resp(it)
+                if p:
+                    return p
+            return ''
+        if isinstance(obj, dict):
+            for campo in ('protocolo', 'numeroProtocolo', 'codigoProtocolo', 'numero_protocolo', 'protocoloOrdem'):
+                if obj.get(campo):
+                    return str(obj[campo]).strip()
+            for sub in ('content', 'resultado'):
+                if obj.get(sub):
+                    p = _extrair_protocolo_resp(obj[sub])
+                    if p:
+                        return p
+        m_p = re.search(r'\b(20\d{12,20})\b', str(obj))
+        return m_p.group(1) if m_p else ''
+
+    protocolo_campo = ''
+    if protocolar and codigo_minuta:
+        try:
+            itens_protocolo = [{'idMinuta': codigo_minuta, 'hashControleEntidade': hash_entidade}]
+            resp_prot = _patch_json_api(
+                '%s/ordem/protocolo-resposta' % URL_API_V2, tok, itens_protocolo,
+                cpf=cpf_operador, chave=senha_operador, log=log,
+            )
+            resultado['protocolo_resposta'] = resp_prot
+            protocolo_campo = _extrair_protocolo_resp(resp_prot)
+            if not protocolo_campo:
+                detalhe = _get_json_api('%s/ordem/minuta/%s' % (URL_API_BASE, codigo_minuta),
+                                        token=tok, http_get=http_get, log=log) or {}
+                protocolo_campo = _extrair_protocolo_resp(detalhe)
+            if not protocolo_campo:
+                cnj_dig = ''.join(ch for ch in str(numero_processo) if ch.isdigit())
+                ordens_resp = _get_json_api(
+                    '%s/ordem?pageIndex=0&colunaAtiva=dataProtocolo&ordenacaoAsc=false&codProcesso=%s&tipoOrdemInicial=2'
+                    % (URL_API_BASE, cnj_dig),
+                    token=tok, http_get=http_get, log=log,
+                ) or {}
+                protocolo_campo = _extrair_protocolo_resp(ordens_resp)
+            if protocolo_campo:
+                resultado['protocolo'] = protocolo_campo
+                resultado['minuta']['protocolo'] = protocolo_campo
+        except Exception as e_prot:
+            resultado['erros'].append('Erro ao protocolar minuta de requisição via API: %s' % e_prot)
+            if log:
+                logger.info('[SISBAJUD][API] Erro ao protocolar minuta de requisição: %s', e_prot)
+
+    def _fmt_doc_req(doc_str):
+        nums = ''.join(ch for ch in str(doc_str or '') if ch.isdigit())
+        if len(nums) == 11:
+            return f'{nums[:3]}.{nums[3:6]}.{nums[6:9]}-{nums[9:]}'
+        if len(nums) == 14:
+            return f'{nums[:2]}.{nums[2:5]}.{nums[5:8]}/{nums[8:12]}-{nums[12:]}'
+        return str(doc_str or '').strip()
+
+    itens_req = []
+    if solicita_endereco:
+        itens_req.append('Endereços')
+    if solicita_saldo:
+        itens_req.append('Saldo' + (' (consolidado)' if solicita_saldo_consolidado else ''))
+    if solicita_relacao:
+        itens_req.append('Relação de agências e contas' + (' (com encerradas)' if solicita_conta_encerrada else ''))
+    itens_req_txt = ', '.join(itens_req) if itens_req else 'Endereços'
+
+    pStyle = 'class="corpo" style="font-size:12pt;line-height:1.5;margin-left:0 !important;text-align:justify !important;text-indent:4.5cm;"'
+    titulo_rel = 'Dados da Requisição de Informações (SISBAJUD):'
+    linhas_html = [
+        f'<p {pStyle}><strong>{titulo_rel}</strong></p>',
+        f'<p {pStyle}>Número do processo: <strong>{numero_processo}</strong></p>',
+        f'<p {pStyle}>Protocolo: <strong>{protocolo_campo}</strong></p>',
+        f'<p {pStyle}>Informações requisitadas: <strong>{itens_req_txt}</strong></p>',
+        f'<p {pStyle}><strong>Partes pesquisadas:</strong></p>',
+    ]
+    for pp in pessoas_pesquisadas:
+        nome = pp.get('nomePessoaPesquisada') or ''
+        doc_fmt = _fmt_doc_req(pp.get('cpfCnpjPessoaPesquisada') or '')
+        if nome:
+            linhas_html.append(
+                f'<p {pStyle}><strong>{nome} - {doc_fmt}</strong></p>' if doc_fmt else f'<p {pStyle}><strong>{nome}</strong></p>'
+            )
+    linhas_html.append(f'<p {pStyle}>Notas:</p>')
+    linhas_html.append(f'<p {pStyle}>-Por padrão é consultado CNPJ raiz.</p>')
+    if nomes_sem_relacionamento:
+        linhas_html.append(
+            f'<p {pStyle}>-Excluída(s) da ordem por não ter relacionamento bancário: {", ".join(nomes_sem_relacionamento)}</p>'
+        )
+
+    consolidado = ''.join(linhas_html)
+    resultado['relatorio_consolidado'] = consolidado
+    try:
+        from atos.anexos import salvar_conteudo_clipboard
+        salvar_conteudo_clipboard(conteudo=consolidado, numero_processo=numero_processo,
+                                  tipo_conteudo='sisbajud_requisicao_dados', debug=log)
+    except Exception as e_clip:
+        if log:
+            logger.info('[SISBAJUD][API] Aviso: erro ao salvar relatório de requisição no clipboard: %s', e_clip)
+
+    if driver_pje:
+        try:
+            from atos.anexos import anex_sisbconsulta
+            if log:
+                logger.info('[SISBAJUD][API] Executando juntada do rascunho de requisição de informações no PJe...')
+            juntada_ok = anex_sisbconsulta(driver_pje, numero_processo, debug=log, modelo='xteim')
+            resultado['juntada_executada'] = bool(juntada_ok)
+        except Exception as e_junt:
+            resultado['erros'].append('Erro na juntada PJE (requisição dados): %s' % e_junt)
+            if log:
+                logger.info('[SISBAJUD][API] Erro ao executar juntada de requisição: %s', e_junt)
+
+        obs_inff = ('xs inff %s' % protocolo_campo).strip() if protocolo_campo else 'xs inff'
+        resultado['gigs_inff'] = '2,,%s' % obs_inff
+        try:
+            ok_gigs = False
+            try:
+                from api.gigs import criar_gigs_api
+                r_gigs = criar_gigs_api(driver_pje, 2, '', obs_inff, id_processo=numero_processo, log=log)
+                ok_gigs = bool(r_gigs and r_gigs.get('ok'))
+            except Exception as e_gapi:
+                if log:
+                    logger.info('[SISBAJUD][API] criar_gigs_api %s falhou (%s) — fallback criar_gigs', obs_inff, e_gapi)
+            if not ok_gigs:
+                from Fix.extracao import criar_gigs
+                ok_gigs = bool(criar_gigs(driver_pje, '2', '', obs_inff, log=log))
+            resultado['gigs_criado'] = bool(ok_gigs)
+        except Exception as e_gigs:
+            resultado['erros'].append('Erro ao criar GIGS 2,,%s: %s' % (obs_inff, e_gigs))
+            if log:
+                logger.info('[SISBAJUD][API] Erro ao criar GIGS 2,,%s: %s', obs_inff, e_gigs)
+
+    resultado['status'] = 'concluido'
+    return resultado
+
+
+minuta_endereco_via_api = minuta_requisicao_informacoes_via_api
+
+
 def processar_ordem_via_api(driver, dados_processo, driver_pje=None, log=True, fechar_driver=True):
     """Ponto de entrada do fluxo `xs resultado`:
       1) API decide e monta o relatório discriminado
-      2) Executa juntada + despacho no PJe *antes* de tratar as ordens
-      3) Processa (cancela não-respostas + transfere/desbloqueia + protocola) 100% via API;
-         só abre o DOM do SISBAJUD como fallback em caso de falha na API.
+      2) Processa TODAS as ordens no SISBAJUD (cancela não-respostas + transfere/desbloqueia + protocola)
+         100% via API; só abre o DOM do SISBAJUD como fallback em caso de falha na API.
+      3) Depois parte para juntada + despacho no PJe (`_acoes_pje`).
     """
     from SISB.core import processar_ordem_sisbajud
 
@@ -1914,41 +2332,44 @@ def processar_ordem_via_api(driver, dados_processo, driver_pje=None, log=True, f
                 series_precarregadas=series, decisao_precarregada=decisao,
             )
 
+        # 1) Processar TODAS as ordens no SISBAJUD primeiro (bloqueios + não-respostas)
+        if log:
+            logger.info('[SISBAJUD][API] %s: processando todas as ordens no SISBAJUD via API antes de juntada/despacho', tipo_fluxo)
+        processamento = processar_series_via_api(
+            series, decisao, token=token, dados_bloqueios=dados_bloqueios, protocolar=True, log=log,
+        )
+        if processamento.get('status') != 'concluido':
+            if log:
+                logger.info('[SISBAJUD][API] Processamento via API incompleto (%s) — fallback DOM SISBAJUD',
+                            processamento.get('erros'))
+            processamento = processar_ordem_sisbajud(
+                driver, dados_processo, driver_pje, log, fechar_driver,
+                series_precarregadas=series, decisao_precarregada=decisao,
+                pular_acoes_pje=True,
+            )
+
+        # 2) Depois partir para juntada + despacho no PJe
         resultado = _acoes_pje(series, decisao, numero, driver_pje, log, dados_bloqueios=dados_bloqueios)
         if relatorio_api:
             resultado['relatorio_api'] = relatorio_api
-
-        if resultado.get('juntada_executada'):
-            if log:
-                logger.info('[SISBAJUD][API] %s: juntada/despacho concluídos — processando ordens 100%% via API', tipo_fluxo)
-            processamento = processar_series_via_api(
-                series, decisao, token=token, dados_bloqueios=dados_bloqueios, protocolar=True, log=log,
-            )
-            if processamento.get('status') != 'concluido':
-                if log:
-                    logger.info('[SISBAJUD][API] Processamento via API incompleto (%s) — fallback DOM SISBAJUD',
-                                processamento.get('erros'))
-                processamento = processar_ordem_sisbajud(
-                    driver, dados_processo, driver_pje, log, fechar_driver,
-                    series_precarregadas=series, decisao_precarregada=decisao,
-                    pular_acoes_pje=True,
-                )
-            resultado['processamento'] = processamento
-            if isinstance(processamento, dict):
-                resultado['series_processadas'] = processamento.get('series_processadas', 0)
-                resultado['ordens_processadas'] = processamento.get('ordens_processadas', 0)
-                resultado['detalhes'].update(processamento.get('detalhes') or {})
-                if processamento.get('status') == 'erro':
-                    resultado['status'] = 'erro'
-                    resultado['erros'].extend(processamento.get('erros') or [])
+        resultado['processamento'] = processamento
+        if isinstance(processamento, dict):
+            resultado['series_processadas'] = processamento.get('series_processadas', 0)
+            resultado['ordens_processadas'] = processamento.get('ordens_processadas', 0)
+            resultado['detalhes'].update(processamento.get('detalhes') or {})
+            if processamento.get('status') == 'erro':
+                resultado['status'] = 'erro'
+                resultado['erros'].extend(processamento.get('erros') or [])
         return resultado
 
-    # NEGATIVO: _acoes_pje + limpa (98) Não-Respostas em todas as ordens do processo via API
-    resultado = _acoes_pje(series, decisao, numero, driver_pje, log)
+    # NEGATIVO: primeiro limpa (98) Não-Respostas em todas as ordens no SISBAJUD, depois juntada + despacho no PJe
+    nao_resp_canceladas = 0
     try:
         limpeza = processar_series_via_api(series, decisao, token=token, protocolar=True, incluir_nao_respostas=True, log=log)
-        resultado['nao_respostas_canceladas'] = limpeza.get('nao_respostas_canceladas', 0)
+        nao_resp_canceladas = limpeza.get('nao_respostas_canceladas', 0)
     except Exception as e:
         if log:
             logger.info('[SISBAJUD][API] Aviso ao cancelar não-respostas em NEGATIVO: %s', e)
+    resultado = _acoes_pje(series, decisao, numero, driver_pje, log)
+    resultado['nao_respostas_canceladas'] = nao_resp_canceladas
     return resultado

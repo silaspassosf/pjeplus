@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "maisPJe",
-  "version": "4.25.0",
+  "version": "4.27.1",
   "description": "Extens\u00e3o complementar para o PJe (Processo Judicial Eletr\u00f4nico) que permite ao usu\u00e1rio gerenciar o ambiente de trabalho dentro do sistema, automatizando tarefas e eliminando as a\u00e7\u00f5es repetitivas do seu dia-a-dia.",
   "author": "Fernando de Medeiros Marcon",
   "browser_specific_settings": {
@@ -27,6 +27,7 @@
       ],
       "css": [
         "maisPje_icones.css",
+        "maisPje_tooltip.css",
         "maisPje_menu.css"
       ],
       "js": [
@@ -82,7 +83,7 @@
       "32": "icons/ico_32.png",
       "64": "icons/ico_64.png"
     },
-    "default_title": "maisPJe: Atalho r\u00e1pido",
+    "default_title": "+PJe: Atalho r\u00e1pido",
     "default_popup": "icon_options.html",
     "browser_style": true
   }

@@ -115,6 +115,13 @@ def def_presc(driver: Any, numero_processo: str, texto_decisao: str, data_decisa
                     log_msg("Trocado para a nova aba da tarefa após mov_fimsob")
                 except Exception:
                     log_msg("Nenhuma aba nova detectada após mov_fimsob — seguindo na aba atual")
+                try:
+                    from api.gigs import criar_gigs_api
+                    res_gigs = criar_gigs_api(driver, 1, '', 'xs1', id_processo=numero_processo, log=True)
+                    if not (res_gigs and res_gigs.get('ok')):
+                        log_msg(f"Aviso: criar_gigs_api 1,,xs1 não confirmou ok: {res_gigs}")
+                except Exception as e_gigs:
+                    log_msg(f"Aviso: falha ao criar GIGS 1,,xs1 via API: {e_gigs}")
                 if ato_presc(driver, debug=debug):
                     log_msg("ato_presc executado com sucesso")
                     return True

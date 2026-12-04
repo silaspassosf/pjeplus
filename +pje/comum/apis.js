@@ -55,7 +55,7 @@ class ApiWrapper {
       #normalizarDominio(dominio) {
         if (!dominio) {
             if (!document.location.href.includes('popupPainelCopiaECola.html')) {
-                alert('mais PJe: Atenção usuário, a extensão identifica o seu TRT, instância e versão do sistema a partir da tela de login do PJe.\nAcesse a tela de login para normalizar suas congiurações básicas.');
+                alert('+PJe: Atenção usuário, a extensão identifica o seu TRT, instância e versão do sistema a partir da tela de login do PJe.\nAcesse a tela de login para normalizar suas congiurações básicas.');
             }
           return 'ERRO';
         }

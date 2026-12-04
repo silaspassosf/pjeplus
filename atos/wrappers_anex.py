@@ -372,6 +372,17 @@ anex_poupa = make_juntada_wrapper(
     wrapper_name='anex_poupa',
 )
 
+anex_poupb = make_juntada_wrapper(
+    tipo='Certidão',
+    descricao='Sem pesquisas anteriores aproveitáveis',
+    modelo='naopoupa',
+    assinar='sim',
+    sigilo='nao',
+    coleta_conteudo=None,
+    substituir_link=False,
+    wrapper_name='anex_poupb',
+)
+
 def _builder_conteudo_dados(
     driver: Any = None,
     numero_processo: Optional[str] = None,
@@ -420,6 +431,7 @@ __all__ = [
     'anex_retifidpj',
     'anex_devcp',
     'anex_poupa',
+    'anex_poupb',
     'anex_dados',
     'poupa',
 ]

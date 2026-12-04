@@ -16,8 +16,8 @@ function kaizen(nome_janela) {
 		toggle_btn.className = "toggle-btn";
 		toggle_btn.accessKey = "+";
 		let img = document.createElement("img");
-		img.title = 'menu kaizen maisPJE';
-		img.alt = 'menu kaizen maisPJE';
+		img.title = 'menu kaizen +PJe';
+		img.alt = 'menu kaizen +PJe';
 		img.draggable = false;
 		img.className = "maisPje-img";
 		img.src = browser.runtime.getURL("icons/ico_32.png");

@@ -496,7 +496,7 @@ async function configurarTelaPrincipalERec() {
 async function configurarMarcarMeusProcessosERec(container, colunaCheck = 1, colunaNumero = 2) {
     const importarProcessosHtml = `
     <button class="mat-icon-button importar-processos" id="importarMeusProcessos"
-        title="Marcar processos em lote - maisPJE" aria-label="Marcar processos em lote - maisPJE"
+        title="Marcar processos em lote - +PJe" aria-label="Marcar processos em lote - +PJe"
     >
         <i class="fas fa-user-check"></i>
     </button>

@@ -581,6 +581,7 @@ async function mostrarOpcoes(restaurar=false) {
 
 		document.querySelector('#zerarPosicoesKaizen').addEventListener('click', zerarPosicoesKaizen);
 		preencherCampoDasPreferencias('#fecharJanelaExpediente', preferencias.extrasFecharJanelaExpediente);
+		preencherCampoDasPreferencias('#extrasTooltipSomeLogo', preferencias.extrasTooltipSomeLogo);
 		preencherCampoDasPreferencias('#extrasSugerirDescricaoAoAnexar', preferencias.extrasSugerirDescricaoAoAnexar);
 		preencherCampoDasPreferencias('#extrasSugerirTipoAoAnexar', preferencias.extrasSugerirTipoAoAnexar);
 
@@ -858,6 +859,7 @@ async function salvarOpcoes() {
 			extrasERecTipoGigsSemTema: document.querySelector('#extrasERecTipoGigsSemTema')?.value,
 			extrasFecharJanelaExpediente: document.querySelector('#fecharJanelaExpediente').checked,
 			extrasSugerirTipoAoAnexar: document.querySelector('#extrasSugerirTipoAoAnexar').checked,
+			extrasTooltipSomeLogo: document.querySelector('#extrasTooltipSomeLogo').checked,
 			extrasSugerirDescricaoAoAnexar: document.querySelector('#extrasSugerirDescricaoAoAnexar').checked,
 			extrasProcurarExecucao: preferencias.extrasProcurarExecucao,
 			extrasPrazoEmLote: preferencias.extrasPrazoEmLote,
@@ -8552,7 +8554,7 @@ async function abrirJanelaConfigURLs(configBase) {
 		let { value: result2 } = await Swal.fire({
 			title: 'CONFIGURAÇÕES BÁSICAS',
 			html:
-				'<span style="color:lightgray;">As configurações básicas da extensão maisPJe são obtidas automaticamente na tela de login do PJe, sendo desnecessário qualquer registro prévio.<br><br>SEMPRE desconecte do PJe ao instalar/atualizar a extensão.</span><br><br>' +
+				'<span style="color:lightgray;">As configurações básicas da extensão +PJe são obtidas automaticamente na tela de login do PJe, sendo desnecessário qualquer registro prévio.<br><br>SEMPRE desconecte do PJe ao instalar/atualizar a extensão.</span><br><br>' +
 				`<dl style="display: flex; flex-direction: column; gap: 10px; flex-wrap: wrap; height: 20vh; text-align: left;">` +
 				'<div>' +
 				'<dt style="font-weight: normal;">URL padrão</dt>' +
@@ -9109,13 +9111,13 @@ document.body.addEventListener("click", async function (event) {
 				msg = 'Se selecionado, ao clicar no ícone MARTELO, ou qualquer ação automatizada dele decorrente, antes de levar o processo até a conclusão ao magistrado, clica no botão "Apreciar Petições" para você, retirando a petição do escaninho.';
 				break
 			case 'modulo1_5':
-				msg = 'Se selecionado, ao abrir a Janela DETALHES, irá guardar os dados do processo na memória da extensão para uso futuro. É o mesmo efeito de clicar no botão (<i class="maisPje-icone address-card maisPje-t20" style="vertical-align: bottom; cursor: default;"></i>)<br><br>Para visualizar os dados clique com o botão direito do mouse em qualquer lugar da tela e selecione o submenu "maisPje".';
+				msg = 'Se selecionado, ao abrir a Janela DETALHES, irá guardar os dados do processo na memória da extensão para uso futuro. É o mesmo efeito de clicar no botão (<i class="maisPje-icone address-card maisPje-t20" style="vertical-align: bottom; cursor: default;"></i>)<br><br>Para visualizar os dados clique com o botão direito do mouse em qualquer lugar da tela e selecione o submenu "+PJe".';
 				break
 			case 'modulo1_6':
 				msg = 'Se selecionado, ao clicar no ícone MOVIMENTAR PROCESSO, ou qualquer ação automatizada dele decorrente, antes de levar o processo até a tarefa desejada, clica no botão "Apreciar Petições" para você, retirando a petição do escaninho.';
 				break
 			case 'modulo1_7':
-				msg = 'Se selecionado, ao abrir a página DETALHES do processo, irá executar a funcionalidade de "Pesquisa Personalizada" da extensão maisPje. Com ela é possível "filtrar" documentos na timeline do processo.<br><br>Ao definir um padrão de pesquisa (uma palavra), o filtro do Pje será aplicado automaticamente quando do carregamento da página.<br><br>É possível pesquisar mais de uma palavra ao mesmo tempo, bastando separá-las por ponto e vírgula. Contudo, essa pesquisa se limitará apenas à descrição (Título) do documento na timeline não tendo qualquer relação com a ferramenta de pesquisa do próprio PJe. Por exemplo: <br><br><b>Requisição de Pequeno Valor;precatório</b><br><br> esse padrão irá filtrar na timeline do processo os documentos juntados cuja descrição (Título) possua a expressão "Requisição de Pequeno Valor" ou a expressão "precatório".<br><br>Por fim, e não menos importante, também é possível favoritar o(s) tipo(s) de pesquisa utilizados no filtro "oficial" do PJe, "Pesquisar Conteúdo", "Documentos" e/ou "Movimentos", lembrando que essa escolha não terá qualquer influência na pesquisa múltipla (mais de uma palavra separada por ponto e vírgula), apenas na pesquisa simples (uma palavra)';
+				msg = 'Se selecionado, ao abrir a página DETALHES do processo, irá executar a funcionalidade de "Pesquisa Personalizada" da extensão +PJe. Com ela é possível "filtrar" documentos na timeline do processo.<br><br>Ao definir um padrão de pesquisa (uma palavra), o filtro do Pje será aplicado automaticamente quando do carregamento da página.<br><br>É possível pesquisar mais de uma palavra ao mesmo tempo, bastando separá-las por ponto e vírgula. Contudo, essa pesquisa se limitará apenas à descrição (Título) do documento na timeline não tendo qualquer relação com a ferramenta de pesquisa do próprio PJe. Por exemplo: <br><br><b>Requisição de Pequeno Valor;precatório</b><br><br> esse padrão irá filtrar na timeline do processo os documentos juntados cuja descrição (Título) possua a expressão "Requisição de Pequeno Valor" ou a expressão "precatório".<br><br>Por fim, e não menos importante, também é possível favoritar o(s) tipo(s) de pesquisa utilizados no filtro "oficial" do PJe, "Pesquisar Conteúdo", "Documentos" e/ou "Movimentos", lembrando que essa escolha não terá qualquer influência na pesquisa múltipla (mais de uma palavra separada por ponto e vírgula), apenas na pesquisa simples (uma palavra)';
 				break
 			case 'modulo1_8':
 				msg = 'Se selecionado, ativa o mapeamento de IDs no documento visível no processo. O mapeamento funciona apenas nos documentos em que é possível selecionar o texto.';
@@ -9151,7 +9153,7 @@ document.body.addEventListener("click", async function (event) {
 				msg = 'Ao pressionar a sequência de teclas durante o uso do PJe, o atalho correspondente será utilizado.<br><br>Lembre-se que, para o atalho funcionar, você deverá estar navegando na respectiva janela (Página PRINCIPAL ou DETALHES).';
 				break
 			case 'atalhos_2':
-				msg = 'Aqui é possível atribuir um atalho ao menu do maisPJe, acessível ao clicar no ícone da extensão na barra de endereços.<br><br>Para isso você deve escrever em cada linha o nome do atalho, dois pontos (:), o endereço do atalho.<br><br>Por exemplo:<br>&nbsp;&nbsp;&nbsp; Intranet:http://intranet.trt12.jus.br/caslogin<br><br>É possível também agrupá-los por cor, bastando para isso colocar a tag [azul], [verde], [vermelho] ou [amarelo] na frente do atalho.<br><br>Por exemplo:<br>&nbsp;&nbsp;&nbsp; [azul]Intranet:http://intranet.trt12.jus.br/caslogin <br>Experimente! <br><br> <i>Dica: você também usar cores hexadecimais dentro do colchetes ;)</i> <br><br> Para personalizar ainda mais, é possível inserir ícones.. clique no link do Emoji (ao lado), copie o ícone desejado e cole ele no início da linha, antes da cor.';
+				msg = 'Aqui é possível atribuir um atalho ao menu do +PJe, acessível ao clicar no ícone da extensão na barra de endereços.<br><br>Para isso você deve escrever em cada linha o nome do atalho, dois pontos (:), o endereço do atalho.<br><br>Por exemplo:<br>&nbsp;&nbsp;&nbsp; Intranet:http://intranet.trt12.jus.br/caslogin<br><br>É possível também agrupá-los por cor, bastando para isso colocar a tag [azul], [verde], [vermelho] ou [amarelo] na frente do atalho.<br><br>Por exemplo:<br>&nbsp;&nbsp;&nbsp; [azul]Intranet:http://intranet.trt12.jus.br/caslogin <br>Experimente! <br><br> <i>Dica: você também usar cores hexadecimais dentro do colchetes ;)</i> <br><br> Para personalizar ainda mais, é possível inserir ícones.. clique no link do Emoji (ao lado), copie o ícone desejado e cole ele no início da linha, antes da cor.';
 				break
             case 'extras_1':
                 msg = 'Essa funcionalidade foi programada (por enquanto) apenas para a janela principal do PJe.<br><br>Se ativada, na janela principal do PJe, clique no menu Kaizen e depois na opção "Configurar Clique Rápido".<br><br>Na tela serão exibidas marcações sobre os botões que a extensão irá mapear. Clique sobre aqueles botões que deseja mapear e salve.<br><br>A partir deste momento esses botões serão clicados automaticamente apenas repousando o mouse sobre eles. Fique tranquilo que haverá identificação visual quando o botão for mapeado e quando ele estiver sendo ativado.<br><br>Esta funcionalidade atua apenas nestas páginas:<br><br>MEU PAINEL<br>PAINEL GLOBAL<br>RELATORIO GIGS<br>ESCANINHO';

@@ -4,6 +4,14 @@
 	}
 }
 
+/* 
+esse estilo teoricamente e para nao estragar o cabecalho da tela de detalhes quando
+o +pje for usado junto com as extensoes avjt e/ou quinzinho
+ */
+pje-root mat-sidenav-container {
+    position: relative !important;
+}
+
 .textLayer span {
 	opacity: .2 !important;
 }
@@ -413,17 +421,17 @@
 
 .box-open {
 	background-color: #3d3f3f;
-	-webkit-mask: url(icons/svg/box-open.svg) no-repeat center;
+	mask: url(icons/svg/box-open.svg) no-repeat center;
 }
 
 .maisPje-plus {
 	background-color: #3d3f3f;
-	-webkit-mask: url(icons/svg/plus.svg) no-repeat center;
+	mask: url(icons/svg/plus.svg) no-repeat center;
 }
 
 .maisPje-cog {
 	background-color: #3d3f3f;
-	-webkit-mask: url(icons/svg/cog.svg) no-repeat center;
+	mask: url(icons/svg/cog.svg) no-repeat center;
 }
 
 .maisPje-cog2 {
@@ -435,552 +443,552 @@
 
 .maisPje-download {
 	vertical-align: middle;
-	-webkit-mask: url(icons/svg/download.svg) no-repeat center;
+	mask: url(icons/svg/download.svg) no-repeat center;
 }
 
 .file-signature {
 	vertical-align: middle;
-	-webkit-mask: url(icons/svg/file-signature.svg) no-repeat center;
+	mask: url(icons/svg/file-signature.svg) no-repeat center;
 }
 
 .lgpd-off {
 	vertical-align: middle;
-	-webkit-mask: url(icons/svg/lgpd-off.svg) no-repeat center;
+	mask: url(icons/svg/lgpd-off.svg) no-repeat center;
 }
 
 .lgpd-on {
 	vertical-align: middle;
-	-webkit-mask: url(icons/svg/lgpd-on.svg) no-repeat center;
+	mask: url(icons/svg/lgpd-on.svg) no-repeat center;
 }
 
 .modo-noite {
 	vertical-align: middle;
-	-webkit-mask: url(icons/svg/modo-noite.svg) no-repeat center;
+	mask: url(icons/svg/modo-noite.svg) no-repeat center;
 }
 
 .maisPje-history {
 	vertical-align: middle;
-	-webkit-mask: url(icons/svg/history.svg) no-repeat center;
+	mask: url(icons/svg/history.svg) no-repeat center;
 }
 
 .maisPje-video {
 	vertical-align: middle;
 	background-color: red;
-	-webkit-mask: url(icons/svg/youtube.svg) no-repeat center;
+	mask: url(icons/svg/youtube.svg) no-repeat center;
 }
 
 .maisPje-route {
 	vertical-align: middle;
-	-webkit-mask: url(icons/svg/route.svg) no-repeat center;
+	mask: url(icons/svg/route.svg) no-repeat center;
 }
 
 .cadeado {
 	background-color: lightseagreen;
-	-webkit-mask: url(icons/svg/cadeado.svg) no-repeat center;
+	mask: url(icons/svg/cadeado.svg) no-repeat center;
 }
 
 .novidades-list {
 	vertical-align: middle;
 	background-color: red;
-	-webkit-mask: url(icons/svg/fire.svg) no-repeat center;
+	mask: url(icons/svg/fire.svg) no-repeat center;
 }
 
 .circle-notch {
-	-webkit-mask: url(icons/svg/circle-notch.svg) no-repeat center;
+	mask: url(icons/svg/circle-notch.svg) no-repeat center;
 }
 
 .fan-solid {
-	-webkit-mask: url(icons/svg/fan-solid.svg) no-repeat center;
+	mask: url(icons/svg/fan-solid.svg) no-repeat center;
 }
 
 .counter-5 {
-	-webkit-mask: url(icons/svg/5-solid.svg) no-repeat center;
+	mask: url(icons/svg/5-solid.svg) no-repeat center;
 }
 
 .counter-4 {
-	-webkit-mask: url(icons/svg/4-solid.svg) no-repeat center;
+	mask: url(icons/svg/4-solid.svg) no-repeat center;
 }
 
 .counter-3 {
-	-webkit-mask: url(icons/svg/3-solid.svg) no-repeat center;
+	mask: url(icons/svg/3-solid.svg) no-repeat center;
 }
 
 .counter-2 {
-	-webkit-mask: url(icons/svg/2-solid.svg) no-repeat center;
+	mask: url(icons/svg/2-solid.svg) no-repeat center;
 }
 
 .counter-1 {
-	-webkit-mask: url(icons/svg/1-solid.svg) no-repeat center;
+	mask: url(icons/svg/1-solid.svg) no-repeat center;
 }
 
 .counter-0 {
-	-webkit-mask: url(icons/svg/0-solid.svg) no-repeat center;
+	mask: url(icons/svg/0-solid.svg) no-repeat center;
 }
 
 .question-circle {
 	vertical-align: text-bottom;
 	background-color: #333;
-	-webkit-mask: url(icons/svg/question-circle.svg) no-repeat center;
+	mask: url(icons/svg/question-circle.svg) no-repeat center;
 }
 
 .maisPje-star {
 	vertical-align: baseline;
 	background-color: goldenrod	;
-	-webkit-mask: url(icons/svg/star-solid.svg) no-repeat center;
+	mask: url(icons/svg/star-solid.svg) no-repeat center;
 }
 
 .maisPje-gavel {
 	vertical-align: baseline;
 	background-color: rgb(232, 87, 30);
-	-webkit-mask: url(icons/svg/gavel.svg) no-repeat center;
+	mask: url(icons/svg/gavel.svg) no-repeat center;
 }
 
 .hand-paper {
 	vertical-align: baseline;
 	background-color: rgb(232, 87, 30);
-	-webkit-mask: url(icons/svg/hand-paper.svg) no-repeat center;
+	mask: url(icons/svg/hand-paper.svg) no-repeat center;
 }
 
 .address-card {
 	vertical-align: baseline;
 	background-color: rgb(232, 87, 30);
-	-webkit-mask: url(icons/svg/address-card.svg) no-repeat center;
+	mask: url(icons/svg/address-card.svg) no-repeat center;
 }
 
 .maisPje-tag {
 	vertical-align: baseline;
 	background-color: black;
-	-webkit-mask: url(icons/svg/tag.svg) no-repeat center;
+	mask: url(icons/svg/tag.svg) no-repeat center;
 }
 
 .maisPje-check-solid {
 	vertical-align: baseline;
 	background-color: black;
-	-webkit-mask: url(icons/svg/check-solid.svg) no-repeat center;
+	mask: url(icons/svg/check-solid.svg) no-repeat center;
 }
 
 .mouse-pointer-solid {
 	vertical-align: baseline;
 	background-color: black;
-	-webkit-mask: url(icons/svg/mouse-pointer-solid.svg) no-repeat center;
+	mask: url(icons/svg/mouse-pointer-solid.svg) no-repeat center;
 }
 
 .tablets-solid {
 	vertical-align: baseline;
 	background-color: black;
-	-webkit-mask: url(icons/svg/tablets-solid.svg) no-repeat center;
+	mask: url(icons/svg/tablets-solid.svg) no-repeat center;
 }
 
 .street-view {
 	vertical-align: baseline;
 	background-color: black;
-	-webkit-mask: url(icons/svg/street-view.svg) no-repeat center;
+	mask: url(icons/svg/street-view.svg) no-repeat center;
 }
 
 .paperclip {
 	vertical-align: baseline;
 	background-color: black;
-	-webkit-mask: url(icons/svg/paperclip.svg) no-repeat center;
+	mask: url(icons/svg/paperclip.svg) no-repeat center;
 }
 
 .maisPje-users {
 	vertical-align: baseline;
 	background-color: black;
-	-webkit-mask: url(icons/svg/users.svg) no-repeat center;
+	mask: url(icons/svg/users.svg) no-repeat center;
 }
 
 .book-open {
 	vertical-align: baseline;
 	background-color: black;
-	-webkit-mask: url(icons/svg/book-open.svg) no-repeat center;
+	mask: url(icons/svg/book-open.svg) no-repeat center;
 }
 
 .maisPje-calculator {
 	vertical-align: baseline;
 	background-color: black;
-	-webkit-mask: url(icons/svg/calculator.svg) no-repeat center;
+	mask: url(icons/svg/calculator.svg) no-repeat center;
 }
 
 .maisPje-envelope {
 	vertical-align: baseline;
 	background-color: black;
-	-webkit-mask: url(icons/svg/envelope.svg) no-repeat center;
+	mask: url(icons/svg/envelope.svg) no-repeat center;
 }
 
 .file-pdf {
 	vertical-align: baseline;
 	background-color: black;
-	-webkit-mask: url(icons/svg/file-pdf.svg) no-repeat center;
+	mask: url(icons/svg/file-pdf.svg) no-repeat center;
 }
 
 .money-check-alt {
 	vertical-align: baseline;
 	background-color: black;
-	-webkit-mask: url(icons/svg/money-check-alt.svg) no-repeat center;
+	mask: url(icons/svg/money-check-alt.svg) no-repeat center;
 }
 
 .maisPje-clone {
 	vertical-align: baseline;
 	background-color: black;
-	-webkit-mask: url(icons/svg/clone.svg) no-repeat center;
+	mask: url(icons/svg/clone.svg) no-repeat center;
 }
 
 .file-invoice-dollar {
 	vertical-align: baseline;
 	background-color: black;
-	-webkit-mask: url(icons/svg/file-invoice-dollar.svg) no-repeat center;
+	mask: url(icons/svg/file-invoice-dollar.svg) no-repeat center;
 }
 
 .search-dollar {
 	vertical-align: baseline;
 	background-color: black;
-	-webkit-mask: url(icons/svg/search-dollar.svg) no-repeat center;
+	mask: url(icons/svg/search-dollar.svg) no-repeat center;
 }
 
 .search-dollar2 {
 	vertical-align: baseline;
 	background-color: #ffe8a4;
-	-webkit-mask: url(icons/svg/search-dollar.svg) no-repeat center;
+	mask: url(icons/svg/search-dollar.svg) no-repeat center;
 }
 
 .mail-bulk {
 	vertical-align: baseline;
 	background-color: black;
-	-webkit-mask: url(icons/svg/mail-bulk.svg) no-repeat center;
+	mask: url(icons/svg/mail-bulk.svg) no-repeat center;
 }
 
 .thumbtack {
 	vertical-align: baseline;
 	background-color: black;
-	-webkit-mask: url(icons/svg/thumbtack.svg) no-repeat center;
+	mask: url(icons/svg/thumbtack.svg) no-repeat center;
 }
 
 .wpexplorer {
 	vertical-align: baseline;
 	background-color: black;
-	-webkit-mask: url(icons/svg/wpexplorer.svg) no-repeat center;
+	mask: url(icons/svg/wpexplorer.svg) no-repeat center;
 }
 
 .maisPje-history2 {
 	vertical-align: baseline;
 	background-color: black;
-	-webkit-mask: url(icons/svg/history.svg) no-repeat center;
+	mask: url(icons/svg/history.svg) no-repeat center;
 }
 
 .dollar-sign {
 	vertical-align: baseline;
 	background-color: black;
-	-webkit-mask: url(icons/svg/dollar-sign.svg) no-repeat center;
+	mask: url(icons/svg/dollar-sign.svg) no-repeat center;
 }
 
 .money-bill {
 	vertical-align: baseline;
 	background-color: black;
-	-webkit-mask: url(icons/svg/money-bill.svg) no-repeat center;
+	mask: url(icons/svg/money-bill.svg) no-repeat center;
 }
 
 .plus-square {
 	vertical-align: baseline;
 	background-color: black;
-	-webkit-mask: url(icons/svg/plus-square.svg) no-repeat center;
+	mask: url(icons/svg/plus-square.svg) no-repeat center;
 }
 
 .plus-square2 {
 	vertical-align: text-bottom;
 	margin-left: 5px;
 	background-color: #545454;
-	-webkit-mask: url(icons/svg/plus-square.svg) no-repeat center;
+	mask: url(icons/svg/plus-square.svg) no-repeat center;
 }
 
 .importar2 {
 	vertical-align: text-bottom;
 	margin-left: 5px;
 	background-color: #545454;
-	-webkit-mask: url(icons/svg/download.svg) no-repeat center;
+	mask: url(icons/svg/download.svg) no-repeat center;
 }
 
 .exportar2 {
 	vertical-align: text-bottom;
 	margin-left: 5px;
 	background-color: #545454;
-	-webkit-mask: url(icons/svg/upload.svg) no-repeat center;
+	mask: url(icons/svg/upload.svg) no-repeat center;
 }
 
 .maisPje-search2 {
 	vertical-align: text-bottom;
 	margin-left: 5px;
 	background-color: #545454;
-	-webkit-mask: url(icons/svg/search-solid.svg) no-repeat center;
+	mask: url(icons/svg/search-solid.svg) no-repeat center;
 }
 
 .stopwatch {
 	vertical-align: baseline;
 	background-color: black;
-	-webkit-mask: url(icons/svg/stopwatch.svg) no-repeat center;
+	mask: url(icons/svg/stopwatch.svg) no-repeat center;
 }
 
 .user-md {
 	vertical-align: baseline;
 	background-color: black;
-	-webkit-mask: url(icons/svg/user-md.svg) no-repeat center;
+	mask: url(icons/svg/user-md.svg) no-repeat center;
 }
 
 .pencil-alt {
 	vertical-align: baseline;
 	background-color: black;
-	-webkit-mask: url(icons/svg/pencil-alt.svg) no-repeat center;
+	mask: url(icons/svg/pencil-alt.svg) no-repeat center;
 }
 
 .maisPje-sync {
 	vertical-align: baseline;
 	background-color: black;
-	-webkit-mask: url(icons/svg/sync.svg) no-repeat center;
+	mask: url(icons/svg/sync.svg) no-repeat center;
 }
 
 .maisPje-route2 {
 	vertical-align: baseline;
 	background-color: black;
-	-webkit-mask: url(icons/svg/route.svg) no-repeat center;
+	mask: url(icons/svg/route.svg) no-repeat center;
 }
 
 .thumbs-down {
 	vertical-align: baseline;
 	background-color: black;
-	-webkit-mask: url(icons/svg/thumbs-down.svg) no-repeat center;
+	mask: url(icons/svg/thumbs-down.svg) no-repeat center;
 }
 
 .print-solid {
 	vertical-align: baseline;
 	background-color: black;
-	-webkit-mask: url(icons/svg/print-solid.svg) no-repeat center;
+	mask: url(icons/svg/print-solid.svg) no-repeat center;
 }
 
 .first-order {
 	vertical-align: baseline;
 	background-color: black;
-	-webkit-mask: url(icons/svg/first-order.svg) no-repeat center;
+	mask: url(icons/svg/first-order.svg) no-repeat center;
 }
 
 .maisPjeEdit {
 	vertical-align: -moz-middle-with-baseline;
 	background-color: black;
-	-webkit-mask: url(icons/svg/edit.svg) no-repeat center;
+	mask: url(icons/svg/edit.svg) no-repeat center;
 }
 
 .trash-alt {
 	vertical-align: -moz-middle-with-baseline;
 	background-color: black;
-	-webkit-mask: url(icons/svg/trash-alt.svg) no-repeat center;
+	mask: url(icons/svg/trash-alt.svg) no-repeat center;
 }
 
 .arrows-alt-h {
 	vertical-align: middle;
 	background-color: black;
-	-webkit-mask: url(icons/svg/arrows-alt-h.svg) no-repeat center;
+	mask: url(icons/svg/arrows-alt-h.svg) no-repeat center;
 }
 
 .copy-solid {
 	vertical-align: middle;
 	background-color: black;
-	-webkit-mask: url(icons/svg/copy-solid.svg) no-repeat center;
+	mask: url(icons/svg/copy-solid.svg) no-repeat center;
 }
 
 .plus-circle {
 	vertical-align: middle;
 	background-color: black;
-	-webkit-mask: url(icons/svg/plus-circle-solid.svg) no-repeat center;
+	mask: url(icons/svg/plus-circle-solid.svg) no-repeat center;
 }
 
 .filter-solid {
 	vertical-align: middle;
 	background-color: black;
-	-webkit-mask: url(icons/svg/filter-solid.svg) no-repeat center;
+	mask: url(icons/svg/filter-solid.svg) no-repeat center;
 }
 
 .menuConvenio_magic {
 	background-color: white;
-	-webkit-mask: url(icons/svg/wand-magic-sparkles-solid.svg) no-repeat center;
+	mask: url(icons/svg/wand-magic-sparkles-solid.svg) no-repeat center;
 }
 
 .menuConvenio_pagamento {
 	background-color: white;
-	-webkit-mask: url(icons/svg/dollar-sign.svg) no-repeat center;
+	mask: url(icons/svg/dollar-sign.svg) no-repeat center;
 }
 
 .menuConvenio_search {
 	background-color: white;
-	-webkit-mask: url(icons/svg/magnifying-glass-solid.svg) no-repeat center;
+	mask: url(icons/svg/magnifying-glass-solid.svg) no-repeat center;
 }
 
 .menuConvenio_history {
 	background-color: white;
-	-webkit-mask: url(icons/svg/history.svg) no-repeat center;
+	mask: url(icons/svg/history.svg) no-repeat center;
 }
 
 .copiar {
 	background-color: white;
-	-webkit-mask: url(icons/svg/copy-solid.svg) no-repeat center;
+	mask: url(icons/svg/copy-solid.svg) no-repeat center;
 }
 
 .menuConvenio_config {
 	background-color: white;
-	-webkit-mask: url(icons/svg/users-gear-solid.svg) no-repeat center;
+	mask: url(icons/svg/users-gear-solid.svg) no-repeat center;
 }
 
 .menuConvenio_add {
 	background-color: white;
-	-webkit-mask: url(icons/svg/plus.svg) no-repeat center;
+	mask: url(icons/svg/plus.svg) no-repeat center;
 }
 
 .menuConvenio_remove {
 	background-color: white;
-	-webkit-mask: url(icons/svg/trash-alt.svg) no-repeat center;
-	-webkit-mask-size: 60% !important;
+	mask: url(icons/svg/trash-alt.svg) no-repeat center;
+	mask-size: 60% !important;
 }
 
 .menuConvenio_senha {
 	background-color: white;
-	-webkit-mask: url(icons/svg/password.svg) no-repeat center;
+	mask: url(icons/svg/password.svg) no-repeat center;
 }
 
 .maisPje-bolt {
 	background-color: white;
-	-webkit-mask: url(icons/svg/bolt-solid.svg) no-repeat center;
+	mask: url(icons/svg/bolt-solid.svg) no-repeat center;
 }
 
 .search-plus {
 	background-color: white;
-	-webkit-mask: url(icons/svg/search-plus-solid.svg) no-repeat center;
+	mask: url(icons/svg/search-plus-solid.svg) no-repeat center;
 }
 
 .maisPje-archive {
 	background-color: white;
-	-webkit-mask: url(icons/svg/archive-solid.svg) no-repeat center;
+	mask: url(icons/svg/archive-solid.svg) no-repeat center;
 }
 
 .maisPje-calendar {
 	background-color: white;
-	-webkit-mask: url(icons/svg/calendar-alt-solid.svg) no-repeat center;
+	mask: url(icons/svg/calendar-alt-solid.svg) no-repeat center;
 }
 
 .maisPje-comment {
 	background-color: white;
-	-webkit-mask: url(icons/svg/comment-solid.svg) no-repeat center;
+	mask: url(icons/svg/comment-solid.svg) no-repeat center;
 }
 
 .maisPje-file {
 	background-color: white;
-	-webkit-mask: url(icons/svg/file-alt-solid.svg) no-repeat center;
+	mask: url(icons/svg/file-alt-solid.svg) no-repeat center;
 }
 
 .user-tie {
 	background-color: white;
-	-webkit-mask: url(icons/svg/user-tie-solid.svg) no-repeat center;
+	mask: url(icons/svg/user-tie-solid.svg) no-repeat center;
 }
 
 .user-md-solid {
 	background-color: white;
-	-webkit-mask: url(icons/svg/user-md-solid.svg) no-repeat center;
+	mask: url(icons/svg/user-md-solid.svg) no-repeat center;
 }
 
 .maisPje-user {
 	background-color: white;
-	-webkit-mask: url(icons/svg/user-solid.svg) no-repeat center;
+	mask: url(icons/svg/user-solid.svg) no-repeat center;
 }
 
 .search-textual {
 	background-color: white;
-	-webkit-mask: url(icons/svg/searchengin-brands.svg) no-repeat center;
+	mask: url(icons/svg/searchengin-brands.svg) no-repeat center;
 }
 
 .maisPje-search {
 	background-color: white;
-	-webkit-mask: url(icons/svg/search-solid.svg) no-repeat center;
+	mask: url(icons/svg/search-solid.svg) no-repeat center;
 }
 
 .maisPje-download2 {
 	background-color: white;
-	-webkit-mask: url(icons/svg/download.svg) no-repeat center;
+	mask: url(icons/svg/download.svg) no-repeat center;
 }
 
 .maisPje-maximize {
 	background-color: gray;
-	-webkit-mask: url(icons/svg/window-maximize-solid.svg) no-repeat center;
+	mask: url(icons/svg/window-maximize-solid.svg) no-repeat center;
 }
 
 .maisPje-minimize {
 	background-color: gray;
-	-webkit-mask: url(icons/svg/window-minimize-solid.svg) no-repeat center;
+	mask: url(icons/svg/window-minimize-solid.svg) no-repeat center;
 }
 
 .fechar {
 	background-color: gray;
-	-webkit-mask: url(icons/svg/window-close-solid.svg) no-repeat center;
+	mask: url(icons/svg/window-close-solid.svg) no-repeat center;
 }
 
 .maisPje-adicionar {
 	background-color: gray;
-	-webkit-mask: url(icons/svg/plus.svg) no-repeat center;
+	mask: url(icons/svg/plus.svg) no-repeat center;
 }
 
 .lixeira {
 	background-color: gray;
-	-webkit-mask: url(icons/svg/trash-alt.svg) no-repeat center;
+	mask: url(icons/svg/trash-alt.svg) no-repeat center;
 }
 
 .aaLote {
 	background-color: white;
-	-webkit-mask: url(icons/svg/rectangle-list-solid.svg) no-repeat center;
+	mask: url(icons/svg/rectangle-list-solid.svg) no-repeat center;
 }
 
 .clickrapido {
 	background-color: white;
-	-webkit-mask: url(icons/svg/click-rapido.svg) no-repeat center;
+	mask: url(icons/svg/click-rapido.svg) no-repeat center;
 }
 
 .keyboard {
 	background-color: white;
-	-webkit-mask: url(icons/svg/keyboard.svg) no-repeat center;
+	mask: url(icons/svg/keyboard.svg) no-repeat center;
 }
 
 .registrarPagamento {
 	background-color: white;
-	-webkit-mask: url(icons/svg/dollar-sign.svg) no-repeat center;
+	mask: url(icons/svg/dollar-sign.svg) no-repeat center;
 }
 
 .impressora {
 	background-color: gray;
-	-webkit-mask: url(icons/svg/print-solid.svg) no-repeat center;
+	mask: url(icons/svg/print-solid.svg) no-repeat center;
 }
 
 .maisPje_play {
 	background-color: #333 !important;
-	-webkit-mask: url(icons/svg/play.svg) no-repeat center !important;
+	mask: url(icons/svg/play.svg) no-repeat center !important;
 }
 
 .maisPje_pause {
 	background-color: #333 !important;
-	-webkit-mask: url(icons/svg/pause.svg) no-repeat center !important;
+	mask: url(icons/svg/pause.svg) no-repeat center !important;
 }
 
 .maisPje_stop {
 	background-color: #333 !important;
-	-webkit-mask: url(icons/svg/stop.svg) no-repeat center !important;
+	mask: url(icons/svg/stop.svg) no-repeat center !important;
 }
 
 .maisPje-check {
 	background-color: white;
-	-webkit-mask: url(icons/svg/check.svg) no-repeat center;
+	mask: url(icons/svg/check.svg) no-repeat center;
 }
 
 .maisPje-hand-pointer {
 	background-color: white;
-	-webkit-mask: url(icons/svg/hand-pointer.svg) no-repeat center;
+	mask: url(icons/svg/hand-pointer.svg) no-repeat center;
 }
 
 .maisPje-building {
 	background-color: white;
-	-webkit-mask: url(icons/svg/building.svg) no-repeat center;
+	mask: url(icons/svg/building.svg) no-repeat center;
 }
 
 .maisPJe-fase-conhecimento {

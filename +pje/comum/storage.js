@@ -315,6 +315,7 @@ function preencherVariaveisModulo11(preferencias) {
 }
 /** @param {Partial<Preferencias>} preferencias */
 function preencherVariaveisModuloExtras(preferencias) {
+	preferencias.extrasTooltipSomeLogo = typeof(preferencias.extrasTooltipSomeLogo) == "undefined" ? false : preferencias.extrasTooltipSomeLogo;
 	preferencias.zoom_editor = typeof(preferencias.zoom_editor) == "undefined" ? 1 : preferencias.zoom_editor;
 	preferencias.extrasFecharJanelaExpediente = typeof(preferencias.extrasFecharJanelaExpediente) == "undefined" ? true : preferencias.extrasFecharJanelaExpediente;
 	preferencias.extrasSugerirTipoAoAnexar = typeof(preferencias.extrasSugerirTipoAoAnexar) == "undefined" ? true : preferencias.extrasSugerirTipoAoAnexar;

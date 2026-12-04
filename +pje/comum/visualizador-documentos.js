@@ -52,7 +52,7 @@ function criarContainerVisualizadorDocumentos(ajustarJanela) {
     container = document.createElement("section");
     container.id = idVisualizadorDocumentos;
     const titulo = document.createElement("h2");
-    titulo.innerText = "Visualizador de documentos maisPJE";
+    titulo.innerText = "Visualizador de documentos +PJe";
     titulo.classList = "sr-only";
     container.appendChild(titulo);
     // Criar o iframe

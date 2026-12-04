@@ -759,6 +759,7 @@ def inicar_exec(driver, texto_normalizado: Optional[str] = None):
                 _fechar_formulario_gigs('erro em GIGS PJDP')
 
     # 3) Argos Poupa Convênios (Art. 131 CNC) + juntada poupa — após GIGS, antes do ato_*
+    res_poupa: Dict[str, Any] = {}
     if id_processo and client is not None:
         try:
             from Prazo.argos_poupa import executar_argos_poupa_p2b
@@ -779,11 +780,31 @@ def inicar_exec(driver, texto_normalizado: Optional[str] = None):
         except Exception as e:
             logger.error('[FLUXO_PZ] inicar_exec: falha em argos_poupa (seguindo para juntada/ato_*): %s', e)
 
-    poupa_wrapper = m.get('poupa')
+    arquivos_poupa = res_poupa.get('arquivos_gerados') or []
+    poupa_wrapper = m.get('poupa') if arquivos_poupa else (m.get('poupb') or m.get('poupa'))
+    if not arquivos_poupa:
+        logger.info('[FLUXO_PZ] inicar_exec: sem PDFs poupa -> usando anex_poupb (sem pesquisas aproveitaveis)')
     if poupa_wrapper:
         try:
             ok_poupa = poupa_wrapper(driver)
             logger.info('[FLUXO_PZ] inicar_exec: juntada poupa concluida (ok=%s)', ok_poupa)
+            if ok_poupa and id_processo and client is not None and arquivos_poupa:
+                from Prazo.argos_poupa import anexar_pdfs_poupa_na_minuta
+
+                res_up = anexar_pdfs_poupa_na_minuta(
+                    driver,
+                    client=client,
+                    id_processo=str(id_processo),
+                    arquivos_pdf=arquivos_poupa,
+                )
+                logger.info(
+                    '[FLUXO_PZ] inicar_exec: upload PDFs poupa concluido (ok=%s | atualizados=%d/%d | sigilosos=%d | salvo=%s)',
+                    res_up.get('ok'),
+                    res_up.get('atualizados', 0),
+                    res_up.get('total_arquivos', 0),
+                    res_up.get('sigilosos', 0),
+                    res_up.get('salvo'),
+                )
         except Exception as e:
             logger.error('[FLUXO_PZ] inicar_exec: falha na juntada poupa (seguindo para ato_*): %s', e)
 

@@ -323,10 +323,40 @@ def _remover_gigs_xs1(driver: Any, max_tentativas: int = 5) -> bool:
         logger.warning('[FLUXO_PZ][GIGS] falha ao remover xs1 (%s: %s)', type(e).__name__, e)
 
     if removidos:
-        logger.info('[FLUXO_PZ][GIGS] xs1 removido (%d) apos criar xs saldo', removidos)
+        logger.info('[FLUXO_PZ][GIGS] xs1 removido (%d) apos fluxo saldo', removidos)
     else:
         logger.info('[FLUXO_PZ][GIGS] nenhuma atividade xs1 encontrada para remover')
     return True
+
+
+def _executar_saldo_alvara_p2b(driver):
+    """Executa diretamente a rotina de saldo do Alvará (PEC/saldo_alvara.py) no P2B.
+
+    Em caso de falha na consulta/execução, faz fallback criando o GIGS `1//xs saldo`
+    para não deixar o processo sem acompanhamento.
+    """
+    try:
+        from PEC.saldo_alvara import executar_saldo_alvara_api
+        ok = bool(executar_saldo_alvara_api(driver))
+        if ok:
+            logger.info('[FLUXO_PZ][SALDO] executar_saldo_alvara_api concluído com sucesso')
+            return True
+        logger.warning('[FLUXO_PZ][SALDO] executar_saldo_alvara_api retornou False — fallback criar_gigs 1//xs saldo')
+    except Exception as e:
+        logger.warning('[FLUXO_PZ][SALDO] erro em executar_saldo_alvara_api (%s: %s) — fallback criar_gigs 1//xs saldo', type(e).__name__, e)
+
+    try:
+        from api.gigs import criar_gigs_api
+        res = criar_gigs_api(driver, 1, '', 'xs saldo', log=True)
+        if res and res.get('ok'):
+            return True
+    except Exception as e_api:
+        logger.warning('[FLUXO_PZ][SALDO] fallback criar_gigs_api falhou (%s) — tentando criar_gigs DOM', e_api)
+    try:
+        return bool(criar_gigs(driver, '1', '', 'xs saldo'))
+    except Exception as e_dom:
+        logger.error('[FLUXO_PZ][SALDO] fallback criar_gigs DOM falhou: %s', e_dom)
+        return False
 
 
 def _texto_item_timeline_incidente(item: dict) -> str:
@@ -535,9 +565,9 @@ def _definir_regras_processamento() -> List[Tuple[list, tuple]]:
         ([
             'saldo devedor',
             'admito o parcelamento',
-        ], ("criar_gigs[1//xs saldo]", _remover_gigs_xs1)),
+        ], (_executar_saldo_alvara_p2b, _remover_gigs_xs1)),
 
-        (['pagamento da próxima parcela'], ("criar_gigs[5//xs saldo]", _remover_gigs_xs1)),
+        (['pagamento da próxima parcela'], (_executar_saldo_alvara_p2b, _remover_gigs_xs1)),
 
         ([
             'sob pena de bloqueio',

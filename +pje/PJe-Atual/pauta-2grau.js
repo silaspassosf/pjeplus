@@ -58,7 +58,7 @@ async function obterImpedimentosSuspeicoesPautaSegundoGrau() {
                 await sleep(3000); //tempo para a janela nova abrir, carregar a decisão e montar o clone
                 linha.style.backgroundColor = 'revert';
             }
-            alert('maisPje: impressão em Lote finalizada..')
+            alert('+PJe: impressão em Lote finalizada..')
         };
 
 
@@ -388,7 +388,7 @@ async function obterImpedimentosSuspeicoesPautaSegundoGrau() {
 			}
 
             let motivosIesPorMagistrado = [];
-			let mensagem = '---MaisPJe: IMPEDIMENTO E/OU SUSPEIÇÃO---\n\n';
+			let mensagem = '---+PJe: IMPEDIMENTO E/OU SUSPEIÇÃO---\n\n';
 			listaDeIeSPorMagistrados.forEach( item => {
 				// console.log('RegraIeS ( ' + item.nomeMagistrado + '): ' + item.regrasIeS)
 

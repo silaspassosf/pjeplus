@@ -1,0 +1,3 @@
+html.extrasTooltipSomeLogo .mat-tooltip-panel {
+  pointer-events: none !important;
+}

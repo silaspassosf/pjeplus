@@ -54,10 +54,17 @@ Documento de controle da campanha de migração de fluxos DOM → API REST (`pje
   - **O que falta:** avaliar se vale criar a minuta + intimações + movimento via API (1.8s) e abrir a URL `/tarefa/{idTarefa}/minutar` apenas para clicar em **Assinar** (PJeOffice).
 
 ### E. Argos Nova — Expedição Direta 100% API (`Script/modules/argos/argos.js`)
-- [ ] **Probe do `POST` final de criação/expedição de ordem no `/argos`**
-  - **O que já está pronto:** modal próprio de revisão no `/detalhe` (`_abrirModalRevisaoArgos`) já pré-preenchido via API (polo ativo, executados, valor da execução, convênios via `/pje-argos-api/api/convenios` com exclusões do Poupa, sigilo) + finalização 100% API sem F5 (`_finalizarDetalheViaApi`: visibilidade polo ativo + limpeza GIGS).
-  - **O que falta:** ativar o **PJe Probe** na aba `/argos` e gravar 1 expedição real até o clique em **"Confirmar"** na dialog *"Finalizar expedição de ordem de pesquisa(s)"* para capturar a URL exata do `POST` e o payload JSON.
-  - **Onde ligar:** preencher `ARGOS_EXPEDIR_API` (`endpoint`, `method`, `buildPayload`) em `Script/modules/argos/argos.js`, rodar `py tools/build_pjeactions_bundle.py` e publicar.
+- [ ] **Probe completo da expedição + assinatura PJeOffice no `/argos`**
+  - **O que já está pronto:** modal próprio de revisão no `/detalhe` (`_abrirModalRevisaoArgos`) já pré-preenchido via API + finalização 100% API sem F5 (`_finalizarDetalheViaApi`).
+  - **Já capturado no Probe (02/12):**
+    1. `POST /pje-argos-api/api/reaproveitamentos?incluirTarefasProprioProcesso=true` (`200`) — payload `{ numeroProcesso, valorExecucao, exequente: { nome, numeroCpj, pessoaFisica }, executados: [{ numeroCpj, pessoaFisica, nome, tipoPolo }], conveniosSelecionados, apenasImoveisEmNomeDosExecutados, desbloquearValoresExcedentes, inserirRe... }`
+    2. `POST /pje-argos-api/api/integracao-pje` (`200`) — payload `{ numeroProcesso, tipoExportacao: "CRIACAO_ORDEM", deveCriarDocumentosNoPJe: true, documentosSigilosos: true, deveCriarAtividadesGigs: false, novaOrdem: { ... } }` → retorna `{ id, numeroProcesso, codigoTipoExportacao, documentoPrincipalPreAssinatura }`
+    3. `GET /pje-comum-api/api/parametros/PARAMETRO_CODIGO_SEGURANCA_PJEOFFICE` (`200`)
+    4. `POST /pje-seguranca/api/pjeoffice/token` (`200`, UUID 36 chars) — exige assinatura via **PJeOffice local** (`127.0.0.1:8800`).
+  - **O que ainda falta capturar:**
+    1. Os campos finais do JSON `novaOrdem` após `inserirRe...` (truncados no resumo do Probe).
+    2. A chamada pós-assinatura do PJeOffice até aparecer a snackbar `"ordem de pesquisa(s) criada com sucesso"`.
+  - **Onde ligar:** preencher `ARGOS_EXPEDIR_API` em `Script/modules/argos/argos.js` + chamada PJeOffice local (`127.0.0.1:8800`), rodar `py tools/build_pjeactions_bundle.py` e publicar.
 
 ---
 

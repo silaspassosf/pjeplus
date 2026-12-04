@@ -3,7 +3,7 @@ async function obterPartesDoProcesso(idProcesso, comPosicao=true) { //comPosicao
 	return new Promise(async resolve => {
 		
 		if (!idProcesso) {
-			alert("maisPje: " + idProcesso + " não encontrado [ERRO1].");
+			alert("+PJe: " + idProcesso + " não encontrado [ERRO1].");
 			return resolve('ERRO1');
 		}
 

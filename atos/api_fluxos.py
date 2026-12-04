@@ -741,12 +741,31 @@ def ato_judicial_api(
         )
         intimacoes_salvas = bool(res_int_post.get("ok"))
 
-    # 7) Lançar movimento (ex.: '50071' ou '11010')
+    # 7) Lançar movimento (ex.: '50071', '276', 'frustrada', ou multi-estágio '219 / incidente de desco / polo ativo')
     movimento_lancado = None
+    mov_payload_lancado = None
     if movimento:
-        m_cod = re.search(r"(\d+)", str(movimento))
-        if m_cod:
-            cod_mov = int(m_cod.group(1))
+        _MOVIMENTOS_TEXTO = {
+            "frustrada": 276,
+            "execucao frustrada": 276,
+            "sobrestamento frustrada": 276,
+        }
+        mov_str = str(movimento).strip()
+        partes_mov = [p.strip() for p in re.split(r"[/,]", mov_str) if p.strip()]
+        primeiro_tok = partes_mov[0] if partes_mov else mov_str
+        termos_comp = partes_mov[1:] if len(partes_mov) > 1 else []
+
+        m_cod = re.search(r"(\d+)", primeiro_tok)
+        cod_mov = int(m_cod.group(1)) if m_cod else None
+        if cod_mov is None:
+            mov_norm = _norm(primeiro_tok)
+            for chave_txt, cod_txt in _MOVIMENTOS_TEXTO.items():
+                if chave_txt in mov_norm:
+                    cod_mov = cod_txt
+                    break
+        if cod_mov is None:
+            logger.warning("[ATO-API] Movimento %r sem código numérico reconhecido — ignorado", movimento)
+        else:
             res_def = client.request_gateway(
                 "POST",
                 "/pje-comum-api/api/definicaomovimentos",
@@ -757,19 +776,133 @@ def ato_judicial_api(
             id_mov = cod_mov
             if res_def.get("ok") and isinstance(res_def.get("data"), list) and res_def["data"]:
                 id_mov = int(res_def["data"][0].get("id", cod_mov))
+
+            complementos_payload = []
+            if termos_comp:
+                res_comps = client.request_gateway(
+                    "GET",
+                    f"/pje-comum-api/api/lancadormovimentos/{pid}/{id_mov}/complementos",
+                    params={"filtrarLancamentoManual": "true"},
+                )
+                defs_comp = res_comps.get("data") if (res_comps.get("ok") and isinstance(res_comps.get("data"), list)) else []
+                usados_ids = set()
+                excluidos_desc = set()
+                for termo in termos_comp:
+                    t_limpo = re.sub(r"[()]+", "", termo).strip()
+                    if not t_limpo:
+                        continue
+                    t_norm = _norm(t_limpo)
+                    t_dig = re.sub(r"\D+", "", t_limpo)
+                    achou = None
+                    for cdef in defs_comp:
+                        if not isinstance(cdef, dict):
+                            continue
+                        cid = cdef.get("id")
+                        cdesc = _norm(cdef.get("descricao") or cdef.get("nomeParametrizado") or "")
+                        if cid in usados_ids or (cdesc and cdesc in excluidos_desc):
+                            continue
+                        opcoes = cdef.get("opcoes") or []
+                        for op in opcoes:
+                            if not isinstance(op, dict):
+                                continue
+                            op_cod = str(op.get("codigo") or "").strip()
+                            op_id = str(op.get("id") or "").strip()
+                            op_val = _norm(op.get("valor") or "")
+                            if (t_dig and (op_cod == t_dig or op_id == t_dig)) or (t_norm and t_norm in op_val):
+                                achou = (cdef, op)
+                                break
+                        if achou:
+                            break
+                    if achou:
+                        cdef, op = achou
+                        usados_ids.add(cdef.get("id"))
+                        par_exc = _norm(cdef.get("parExcludente") or "")
+                        if par_exc:
+                            excluidos_desc.add(par_exc)
+                        complementos_payload.append({
+                            "id": cdef.get("id"),
+                            "idOpcao": op.get("id"),
+                            "tipoComplemento": cdef.get("tipoComplemento"),
+                        })
+                    else:
+                        # Fallback para complemento de texto livre (LIVRE)
+                        c_livre = next(
+                            (
+                                c for c in defs_comp
+                                if isinstance(c, dict) and c.get("id") not in usados_ids
+                                and str(c.get("tipoComplemento") or "").upper() == "LIVRE"
+                            ),
+                            None,
+                        )
+                        if c_livre:
+                            usados_ids.add(c_livre.get("id"))
+                            complementos_payload.append({
+                                "id": c_livre.get("id"),
+                                "valor": t_limpo,
+                                "tipoComplemento": c_livre.get("tipoComplemento"),
+                            })
+                        else:
+                            logger.warning("[ATO-API] Complemento %r não encontrado para movimento %s", termo, id_mov)
+
+            mov_item = {"id": id_mov}
+            if complementos_payload:
+                mov_item["complementos"] = complementos_payload
+            mov_payload_lancado = {
+                "idProcessoDocumento": int(id_doc),
+                "assinar": True,
+                "movimentos": [mov_item],
+            }
             res_mov = client.request_gateway(
                 "POST",
                 f"/pje-comum-api/api/lancadormovimentos/{pid}",
-                json_data={
-                    "idProcessoDocumento": int(id_doc),
-                    "assinar": True,
-                    "movimentos": [{"id": id_mov}],
-                },
+                json_data=mov_payload_lancado,
                 headers={"Content-Type": "application/json"},
             )
             if not res_mov.get("ok"):
                 raise RuntimeError(f"Erro ao lançar movimento {cod_mov}: {res_mov.get('error')}")
             movimento_lancado = res_mov.get("data")
+
+    # 7b) Sentença (tarefa 505 / conclusão Sentença): após gravar movimento, recarregar (equivalente F5),
+    #     re-gravar o movimento e re-salvar a minuta para garantir persistência no PJe.
+    eh_sentenca = (id_tarefa_final == 505) or ("sentenc" in _norm(conclusao_tipo))
+    if eh_sentenca and mov_payload_lancado:
+        try:
+            url_atual_s = str(getattr(driver, "current_url", "") or "")
+            if "/tarefa/505/" in url_atual_s:
+                try:
+                    driver.refresh()
+                except Exception:
+                    pass
+            res_meta_reload = client.request_gateway(
+                "GET",
+                f"/pje-comum-api/api/processos/id/{pid}/documentos/minuta/M/metadados",
+                headers={"Referer": referer_minutar},
+            )
+            meta_re = res_meta_reload.get("data") if (res_meta_reload.get("ok") and isinstance(res_meta_reload.get("data"), dict)) else {}
+            res_mov2 = client.request_gateway(
+                "POST",
+                f"/pje-comum-api/api/lancadormovimentos/{pid}",
+                json_data=mov_payload_lancado,
+                headers={"Content-Type": "application/json"},
+            )
+            if res_mov2.get("ok"):
+                movimento_lancado = res_mov2.get("data") or movimento_lancado
+            put_resave = {"topicos": topicos}
+            ver_re = meta_re.get("version")
+            md5_re = meta_re.get("md5")
+            if ver_re is not None:
+                put_resave["version"] = ver_re
+            if md5_re:
+                put_resave["md5"] = md5_re
+            client.request_gateway(
+                "PUT",
+                f"/pje-comum-api/api/processos/id/{pid}/documentos/minuta/{id_doc}",
+                json_data=put_resave,
+                headers={"Content-Type": "application/json", "Referer": referer_minutar},
+            )
+            logger.info("[ATO-API] Sentença: recarga + re-gravação de movimento + re-salvamento concluídos (idDoc=%s)", id_doc)
+        except Exception as e_sent:
+            logger.warning("[ATO-API] Aviso no ciclo extra de Sentença (reload+mov+salvar): %s", e_sent)
 
     # 8) Visibilidade ao polo ativo (quando sigiloso + atribuir_visibilidade_autor=True)
     visibilidade_autor_ok = False

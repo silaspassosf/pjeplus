@@ -337,26 +337,40 @@ def _minuta_bloqueio_api_first(driver, atv, prazo_dias):
     def _fn(d, dados_processo, driver_pje, log, fechar_driver):
         dados_alvo = dict(dados_processo or {})
         reus_orig = list(dados_alvo.get('reu') or [])
-        reus_filtrados = filtrar_reus_teimosinha(reus_orig, regra_obs)
-        excluidos_obs = [r for r in reus_orig if r not in reus_filtrados]
-        resto_obs = str((regra_obs or {}).get('resto') or '')
-        if excluidos_obs and re.search(r'\b(?:falid[ao]s?|falencia|massa\s+falida|recuperacao\s+judicial)\b', resto_obs):
-            dados_alvo['_reus_excluidos_falencia'] = excluidos_obs
-        if not regra_obs.get('regra_direta', True):
+        autores_orig = list(dados_alvo.get('autor') or [])
+        dados_alvo['_reus_orig'] = reus_orig
+
+        if regra_obs.get('alvo_autor') and autores_orig:
+            # Quando parâmetro da teimosinha é "autor", o autor vira executado e a 1ª reclamada vira exequente
+            dados_alvo['reu'] = autores_orig
+            if reus_orig:
+                dados_alvo['autor'] = [reus_orig[0]]
             logger.info(
-                '[SISBAJUD][OBS] obs=%r regra_direta=False protocolar=%s motivo=%s reus=%d->%d',
-                obs, protocolar_auto, regra_obs.get('motivo'), len(reus_orig), len(reus_filtrados),
+                '[SISBAJUD][OBS] obs=%r alvo_autor=True -> invertendo polos (executado=autor, exequente=1ª reclamada)',
+                obs,
             )
-            if (
-                (regra_obs.get('indices_incluir') is not None or regra_obs.get('indices_excluir'))
-                and not reus_filtrados
-                and not dados_alvo.get('_reus_excluidos_falencia')
-            ):
-                return {
-                    'status': 'erro',
-                    'erros': [f"Filtro de observação ({regra_obs.get('motivo')}) resultou em 0 réus (total={len(reus_orig)})"],
-                }
-        dados_alvo['reu'] = reus_filtrados
+            reus_filtrados = autores_orig
+        else:
+            reus_filtrados = filtrar_reus_teimosinha(reus_orig, regra_obs)
+            excluidos_obs = [r for r in reus_orig if r not in reus_filtrados]
+            resto_obs = str((regra_obs or {}).get('resto') or '')
+            if excluidos_obs and re.search(r'\b(?:falid[ao]s?|falencia|massa\s+falida|recuperacao\s+judicial)\b', resto_obs):
+                dados_alvo['_reus_excluidos_falencia'] = excluidos_obs
+            if not regra_obs.get('regra_direta', True):
+                logger.info(
+                    '[SISBAJUD][OBS] obs=%r regra_direta=False protocolar=%s motivo=%s reus=%d->%d',
+                    obs, protocolar_auto, regra_obs.get('motivo'), len(reus_orig), len(reus_filtrados),
+                )
+                if (
+                    (regra_obs.get('indices_incluir') is not None or regra_obs.get('indices_excluir'))
+                    and not reus_filtrados
+                    and not dados_alvo.get('_reus_excluidos_falencia')
+                ):
+                    return {
+                        'status': 'erro',
+                        'erros': [f"Filtro de observação ({regra_obs.get('motivo')}) resultou em 0 réus (total={len(reus_orig)})"],
+                    }
+            dados_alvo['reu'] = reus_filtrados
 
         res_api = minuta_bloqueio_via_api(
             driver=d, dados_processo=dados_alvo, driver_pje=driver_pje,
@@ -659,7 +673,7 @@ registry.register(r'(?:teimosinha|t2)[\s\-_/:(]*60|(?:teimosinha|t2)[\s\-_/:(]*s
 registry.register(r'\bteimosinha\b|\bt2\b',                             'sisbajud_teimosinha', _sisbajud_minuta)
 registry.register(r'\b(?:xs\s+)?resultado\b|\bsisbajud\s+resultado\b|\bresultado\s+teimosinha\b', 'sisbajud_resultado', _sisbajud_processar_ordem)
 registry.register(r'\binffo\b', 'sisbajud_resultado', _sisbajud_extrair_dados)
-registry.register(r'\bxs\s+carta\b',                                    'carta',    _carta_exec)
+registry.register(r'\bxs[\s\-–—_:/]+carta\b',                           'carta',    _carta_exec)
 registry.register(r'\bsob\s+chip\b',                                    'xs_sob',   _w(def_chip))
 registry.register(r'\bsobrestamento\s+vencido\b',                       'sobrestamento', _def_sob)
 registry.register(r'\b(?:xs\s+)?sob\s+\d+|\bxs\s+\d+$',                  'xs_sob',   _sob_n)
@@ -1032,6 +1046,16 @@ def def_sob(driver: Any, numero_processo: str, observacao: str, debug: bool = Fa
         except Exception as e:
             logger.debug(f'[DEF_SOB] def_chip falhou (não crítico): {e}')
 
+    def _criar_gigs_xs1_antes_ato():
+        """Cria GIGS 1,,xs1 via API antes de executar ato_* no fluxo def_sob."""
+        try:
+            from api.gigs import criar_gigs_api
+            res = criar_gigs_api(driver, 1, '', 'xs1', id_processo=numero_processo, log=True)
+            if not (res and res.get('ok')):
+                logger.warning(f'[DEF_SOB][GIGS] criar_gigs_api 1,,xs1 não confirmou ok: {res}')
+        except Exception as e:
+            logger.warning(f'[DEF_SOB][GIGS] Falha ao criar GIGS 1,,xs1 via API: {e}')
+
     def executar_retorno_feito():
         try:
             return mov_sob(driver, numero_processo, "sob 4", debug=debug, timeout=timeout)
@@ -1131,6 +1155,7 @@ def def_sob(driver: Any, numero_processo: str, observacao: str, debug: bool = Fa
             return False
         if aba_processo in getattr(driver, 'window_handles', []):
             driver.switch_to.window(aba_processo)
+        _criar_gigs_xs1_antes_ato()
         return bool(ato_fal(driver, debug=debug))
 
     def executar_prescricao():
@@ -1154,6 +1179,7 @@ def def_sob(driver: Any, numero_processo: str, observacao: str, debug: bool = Fa
                 return False
             if aba_processo in getattr(driver, 'window_handles', []):
                 driver.switch_to.window(aba_processo)
+            _criar_gigs_xs1_antes_ato()
             return bool(ato_prov(driver, debug=debug))
         except Exception as e:
             logger.error(f'[DEF_SOB] autos principais falhou: {e}')

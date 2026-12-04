@@ -1429,16 +1429,19 @@
         const modNorm = _norm(cfg.modelo || '');
         const descNorm = _norm(cfg.descricao || '');
 
-        const forcarEscolher = Boolean(cfg && cfg._forcarEscolherDestinatarios);
+        const preSelecionados = Array.isArray(cfg && cfg._destinatariosPreSelecionados) && cfg._destinatariosPreSelecionados.length
+            ? cfg._destinatariosPreSelecionados
+            : null;
+        const forcarEscolher = !preSelecionados && Boolean(cfg && cfg._forcarEscolherDestinatarios);
         const modoDestInit = forcarEscolher ? 'escolher' : _norm(cmd.destinatarios || '');
         const polosAlvo = [];
-        if (!forcarEscolher) {
+        if (!forcarEscolher && !preSelecionados) {
             if (_sim(cmd.ativo)) polosAlvo.push('A');
             if (_sim(cmd.passivo)) polosAlvo.push('P');
             if (_sim(cmd.terceiros)) polosAlvo.push('T');
         }
         if (!polosAlvo.length) {
-            if (modoDestInit === 'escolher') {
+            if (modoDestInit === 'escolher' || preSelecionados) {
                 polosAlvo.push('A', 'P', 'T');
             } else if (nmNorm === 'exeq' || modNorm === 'xsexeq' || descNorm.includes('exequente')) {
                 polosAlvo.push('A');
@@ -1510,7 +1513,7 @@
             _obterTemplateMinuta(idProc, 'P', estP.id, null),
         ]);
 
-        const minutasExistentes = forcarEscolher ? [] : (Array.isArray(minExistRes.data) ? minExistRes.data : []);
+        const minutasExistentes = (forcarEscolher || preSelecionados) ? [] : (Array.isArray(minExistRes.data) ? minExistRes.data : []);
         const tpNorm = _norm(cfg.tipo_prazo || 'Dias Úteis');
         const codPrazoBase = (tpNorm.includes('sem') || String(teObj.codigo).toUpperCase() === 'M')
             ? 'S'
@@ -1530,7 +1533,15 @@
         let alvosComQtd = destLista.map(d => ({ dest: d, qtd: 1, meio: null }));
         let avisoModoDest = '';
 
-        if (modoDest === 'escolher') {
+        if (preSelecionados) {
+            alvosComQtd = preSelecionados.map(s => ({
+                dest: s.dest,
+                qtd: Math.max(1, Math.min(10, Number(s.qtd) || 1)),
+                meio: s.meio || null,
+            }));
+            const totalInt = alvosComQtd.reduce((acc, s) => acc + s.qtd, 0);
+            avisoModoDest = `${alvosComQtd.length} parte(s), ${totalInt} intimação(ões)`;
+        } else if (modoDest === 'escolher') {
             if (typeof window.PjeActionsUiEscolherDestinatarios !== 'function') {
                 throw new Error('Modal de escolha de destinatários indisponível (atualize ui_dock.js).');
             }
@@ -3129,6 +3140,33 @@
         });
     }
 
+    async function listarDestinatariosProcesso(idProc) {
+        const pid = idProc || getIdProcesso();
+        if (!pid) throw new Error('ID do processo não identificado.');
+        const polos = ['A', 'P', 'T'];
+        const MAPA_CHAVE_POLO = { A: 'ATIVO', P: 'PASSIVO', T: 'TERCEIROS' };
+        const resPolos = await Promise.all(
+            polos.map(p =>
+                pjeFetch(`/pje-comum-api/api/comunicacoesprocessuais/${pid}/destinatarios`, {
+                    params: { pagina: 1, tamanhoPagina: 50, polos: p },
+                }).then(r => ({ polo: p, data: r.data })).catch(() => ({ polo: p, data: {} }))
+            )
+        );
+        const destLista = [];
+        const vistos = new Set();
+        for (const itemRes of resPolos) {
+            const chaveP = MAPA_CHAVE_POLO[itemRes.polo] || 'PASSIVO';
+            const listaP = (itemRes.data && itemRes.data[chaveP] && itemRes.data[chaveP].resultado) || [];
+            for (const d of listaP) {
+                const k = `${itemRes.polo}:${d.idPessoa || d.id || d.nome}`;
+                if (vistos.has(k)) continue;
+                vistos.add(k);
+                destLista.push(Object.assign({ _poloOrigem: itemRes.polo }, d));
+            }
+        }
+        return destLista;
+    }
+
     window.PjeActionsApi = {
         getIdProcesso,
         getFaseProcesso,
@@ -3144,6 +3182,7 @@
         atualizarDomParcial,
         hidratarAtoAgrupadoPec,
         limparRascunhosTimeline,
+        listarDestinatariosProcesso,
         resolverDestinatariosPorDocumento,
         executarAcao,
         executarComVinculos,

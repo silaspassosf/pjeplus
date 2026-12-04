@@ -1822,22 +1822,19 @@
 
         async function dispararAcao(item, opts = {}) {
             const ehCtrlCom = Boolean(opts && opts.ctrlComunicacao && (item.acaoTipo || '') === 'comunicacao');
-            if (!ehCtrlCom && executando) {
+            if (ehCtrlCom) {
+                await abrirOuAdicionarCtrlComunicacao(item, fullCfg);
+                return;
+            }
+            if (executando) {
                 mostrarToast('⏳ Aguarde a ação atual terminar...', '#b45309', 2000);
                 return;
             }
-            if (!ehCtrlCom) executando = true;
-            const itemExec = ehCtrlCom
-                ? Object.assign({}, item, { _forcarEscolherDestinatarios: true, _naoBloqueante: true })
-                : item;
+            executando = true;
             const logPassos = [];
             try {
-                if (!ehCtrlCom) {
-                    mostrarToast(`⚡ Executando ${itemExec.nm_botao}...`, '#1d4ed8', 0);
-                } else {
-                    mostrarToast(`👥 Carregando partes para ${itemExec.nm_botao} (Ctrl+Clique)...`, '#0369a1', 2500);
-                }
-                await window.PjeActionsApi.executarComVinculos(itemExec.acaoTipo || 'despacho', itemExec, fullCfg, ev => {
+                mostrarToast(`⚡ Executando ${item.nm_botao}...`, '#1d4ed8', 0);
+                await window.PjeActionsApi.executarComVinculos(item.acaoTipo || 'despacho', item, fullCfg, ev => {
                     if (ev.fase === 'inicio') {
                         mostrarToast(`⚡ [${ev.idx}/${ev.total}] ${ev.passo.categoria}: ${ev.passo.cfg.nm_botao}...`, '#1d4ed8', 0);
                     } else if (ev.fase === 'ok') {
@@ -1848,13 +1845,13 @@
                 mostrarToast('✅ Concluído via API:\n' + logPassos.join('\n'), '#15803d', 5500);
             } catch (err) {
                 if (err && err.cancelado) {
-                    mostrarToast(`ℹ️ ${itemExec.nm_botao}: cancelado.`, '#475569', 2500);
+                    mostrarToast(`ℹ️ ${item.nm_botao}: cancelado.`, '#475569', 2500);
                 } else {
                     console.error('[PjeActions] Erro:', err);
-                    mostrarToast('❌ Erro em ' + itemExec.nm_botao + ':\n' + err.message, '#b91c1c', 7000);
+                    mostrarToast('❌ Erro em ' + item.nm_botao + ':\n' + err.message, '#b91c1c', 7000);
                 }
             } finally {
-                if (!ehCtrlCom) executando = false;
+                executando = false;
             }
         }
 
@@ -2589,7 +2586,7 @@
                         return;
                     }
                     const isCtrl = Boolean(e && (e.ctrlKey || e.metaKey));
-                    const temDialogComAberta = Boolean(document.querySelector('[data-pjeactions-escolher-dest="1"]'));
+                    const temDialogComAberta = Boolean(document.getElementById('pjeactions-ctrl-comunicacao-modal'));
                     if ((isCtrl || temDialogComAberta) && (item.acaoTipo || '') === 'comunicacao') {
                         dispararAcao(item, { ctrlComunicacao: true });
                         return;
@@ -2623,6 +2620,423 @@
                 panel.style.display = 'none';
             }
         });
+    }
+
+    // ═══════════════════════════════════════════════════════════════════════
+    // ═══════════════════════════════════════════════════════════════════════
+    // DIALOG ÚNICA CTRL+CLIQUE — Escolher Destinatário - Comunicação
+    // Não bloqueia o painel; clicar em outra comunicação adiciona-a como opção
+    // em um dropdown na coluna "Ação" (entre Partes e Cópias) para cada parte.
+    // ═══════════════════════════════════════════════════════════════════════
+    let _ctrlComState = null;
+
+    function _acaoEhNotifOuIntim(acao) {
+        const tp = _norm((acao && (acao.tipo || acao.subtipo || acao.nm_botao)) || '');
+        return tp.includes('notifica') || tp.includes('intima');
+    }
+
+    function _acaoForcaCorreios(acao) {
+        const nm = _norm((acao && acao.nm_botao) || '');
+        const mod = _norm((acao && acao.modelo) || '');
+        const desc = _norm((acao && acao.descricao) || '');
+        return nm.includes('-ar') || mod.startsWith('ar-') || mod.startsWith('arv') ||
+            nm === 'exeq' || mod === 'xsexeq' || desc.includes('correio') || desc.includes('pessoal');
+    }
+
+    async function abrirOuAdicionarCtrlComunicacao(item, fullCfg) {
+        const ID_CTRL = 'pjeactions-ctrl-comunicacao-modal';
+        const chaveAcao = a => `${a.nm_botao || ''}|${a.modelo || ''}|${a.tipo || ''}|${a.subtipo || ''}`;
+
+        // Se a dialog única já está aberta, apenas adiciona a nova ação e transforma em dropdown
+        if (_ctrlComState && document.getElementById(ID_CTRL)) {
+            const kNova = chaveAcao(item);
+            let idxExist = _ctrlComState.acoes.findIndex(a => chaveAcao(a) === kNova);
+            if (idxExist === -1) {
+                _ctrlComState.acoes.push(item);
+                idxExist = _ctrlComState.acoes.length - 1;
+                mostrarToast(`➕ Ação "${item.nm_botao}" adicionada à dialog de Comunicação.`, '#0369a1', 2500);
+            } else {
+                mostrarToast(`ℹ️ Ação "${item.nm_botao}" já está disponível no dropdown.`, '#475569', 2000);
+            }
+            _ctrlComState.atualizarAcoes();
+            return;
+        }
+
+        mostrarToast(`👥 Carregando partes para ${item.nm_botao}...`, '#0369a1', 0);
+        let destLista = [];
+        try {
+            destLista = await window.PjeActionsApi.listarDestinatariosProcesso();
+        } catch (err) {
+            mostrarToast('❌ Erro ao carregar partes: ' + (err && err.message || err), '#b91c1c', 5000);
+            return;
+        }
+        if (!destLista.length) {
+            mostrarToast('⚠️ Nenhuma parte encontrada no processo.', '#b45309', 4000);
+            return;
+        }
+        mostrarToast('', '#0369a1', 1);
+
+        const acoes = [item];
+
+        const overlay = document.createElement('div');
+        overlay.id = ID_CTRL;
+        overlay.setAttribute('data-pjeactions-escolher-dest', '1');
+        overlay.style.cssText =
+            'position:fixed;top:56px;left:36px;z-index:2147483645;' +
+            'font-family:system-ui,-apple-system,sans-serif;pointer-events:auto;';
+
+        const dlg = document.createElement('div');
+        dlg.style.cssText =
+            'width:880px;max-width:94vw;max-height:82vh;background:#fff;border-radius:12px;' +
+            'border:1px solid #cbd5e1;box-shadow:0 20px 55px rgba(15,23,42,.38);display:flex;flex-direction:column;overflow:hidden;';
+
+        const hdr = document.createElement('div');
+        hdr.style.cssText =
+            'padding:11px 14px;background:#0f172a;color:#fff;display:flex;align-items:center;' +
+            'justify-content:space-between;gap:8px;cursor:move;user-select:none;';
+        const tit = document.createElement('div');
+        tit.textContent = '👥 Escolher Destinatário - Comunicação';
+        tit.style.cssText = 'font:700 13.5px system-ui;';
+        const btnX = document.createElement('button');
+        btnX.type = 'button';
+        btnX.textContent = '✕';
+        btnX.style.cssText = 'background:transparent;border:none;color:#cbd5e1;font-size:16px;cursor:pointer;padding:2px 6px;';
+        hdr.append(tit, btnX);
+
+        hdr.addEventListener('pointerdown', ev => {
+            if (ev.target === btnX) return;
+            const rect = overlay.getBoundingClientRect();
+            const dx = ev.clientX - rect.left;
+            const dy = ev.clientY - rect.top;
+            const onMove = mv => {
+                overlay.style.left = Math.max(4, mv.clientX - dx) + 'px';
+                overlay.style.top = Math.max(4, mv.clientY - dy) + 'px';
+            };
+            const onUp = () => {
+                window.removeEventListener('pointermove', onMove);
+                window.removeEventListener('pointerup', onUp);
+            };
+            window.addEventListener('pointermove', onMove);
+            window.addEventListener('pointerup', onUp);
+        });
+
+        const banner = document.createElement('div');
+        banner.style.cssText =
+            'padding:7px 14px;background:#eff6ff;border-bottom:1px solid #bfdbfe;' +
+            'color:#1e40af;font:500 11.5px/1.35 system-ui;';
+
+        const tools = document.createElement('div');
+        tools.style.cssText = 'padding:8px 14px;background:#f8fafc;border-bottom:1px solid #e2e8f0;display:flex;align-items:center;gap:8px;';
+        const inpBuscaParte = document.createElement('input');
+        inpBuscaParte.type = 'search';
+        inpBuscaParte.placeholder = 'Filtrar parte por nome, CPF/CNPJ ou polo...';
+        inpBuscaParte.style.cssText = 'flex:1;padding:5px 8px;border:1px solid #cbd5e1;border-radius:6px;font-size:12px;outline:none;';
+        const lblTodos = document.createElement('label');
+        lblTodos.style.cssText = 'display:inline-flex;align-items:center;gap:5px;font:600 11.5px system-ui;color:#334155;cursor:pointer;white-space:nowrap;';
+        const cbTodos = document.createElement('input');
+        cbTodos.type = 'checkbox';
+        lblTodos.append(cbTodos, 'Todos');
+        tools.append(inpBuscaParte, lblTodos);
+
+        const wrap = document.createElement('div');
+        wrap.style.cssText = 'flex:1;overflow-y:auto;';
+        const tbl = document.createElement('table');
+        tbl.style.cssText = 'width:100%;border-collapse:collapse;font:12px system-ui;color:#0f172a;';
+        const thead = document.createElement('thead');
+        thead.innerHTML =
+            '<tr style="background:#f1f5f9;border-bottom:1px solid #e2e8f0;position:sticky;top:0;z-index:1;">' +
+            '<th style="padding:8px 10px;width:36px;text-align:center;">Sel.</th>' +
+            '<th style="padding:8px 8px;text-align:left;">Parte do processo</th>' +
+            '<th style="padding:8px 8px;width:210px;text-align:center;">Ação</th>' +
+            '<th style="padding:8px 6px;width:170px;text-align:center;">Meio</th>' +
+            '<th style="padding:8px 10px;width:90px;text-align:center;">Cópias</th>' +
+            '</tr>';
+        const tbody = document.createElement('tbody');
+        tbl.append(thead, tbody);
+        wrap.appendChild(tbl);
+
+        const BADGE_POLO = {
+            A: { txt: 'Ativo', bg: '#dbeafe', fg: '#1d4ed8' },
+            P: { txt: 'Passivo', bg: '#fee2e2', fg: '#b91c1c' },
+            T: { txt: 'Terceiro', bg: '#fef3c7', fg: '#92400e' },
+        };
+
+        const estado = destLista.map(dest => {
+            const temDom = Boolean(dest && (dest.domicilioEletronico === true || dest.ehDomicilioEletronico === true));
+            const meioInit = (temDom && _acaoEhNotifOuIntim(acoes[0]))
+                ? (_acaoForcaCorreios(acoes[0]) ? 'C' : 'G')
+                : null;
+            return { dest, checked: false, acaoIdx: 0, qtd: 1, temDom, meio: meioInit };
+        });
+
+        const ftr = document.createElement('div');
+        ftr.style.cssText = 'padding:10px 14px;background:#f8fafc;border-top:1px solid #e2e8f0;display:flex;align-items:center;justify-content:space-between;gap:8px;';
+        const resumo = document.createElement('div');
+        resumo.style.cssText = 'font:600 12px system-ui;color:#475569;';
+        const btnsFtr = document.createElement('div');
+        btnsFtr.style.cssText = 'display:flex;gap:8px;';
+        const btnCanc = document.createElement('button');
+        btnCanc.type = 'button';
+        btnCanc.textContent = 'Cancelar';
+        btnCanc.style.cssText = 'padding:7px 14px;border:1px solid #cbd5e1;border-radius:7px;background:#fff;color:#334155;font:600 12px system-ui;cursor:pointer;';
+        const btnConf = document.createElement('button');
+        btnConf.type = 'button';
+        btnConf.textContent = 'Confirmar';
+        btnConf.style.cssText = 'padding:7px 16px;border:none;border-radius:7px;background:#1d4ed8;color:#fff;font:700 12px system-ui;cursor:pointer;';
+        btnsFtr.append(btnCanc, btnConf);
+        ftr.append(resumo, btnsFtr);
+
+        const linhasDom = [];
+
+        function atualizarResumo() {
+            const sels = estado.filter(e => e.checked);
+            const totalInt = sels.reduce((acc, e) => acc + Math.max(1, Number(e.qtd) || 1), 0);
+            const acoesUsadas = new Set(sels.map(e => e.acaoIdx)).size;
+            resumo.textContent = sels.length
+                ? `${sels.length} parte(s) · ${totalInt} intimação(ões) · ${acoesUsadas} comunicação(ões)`
+                : 'Nenhuma parte selecionada';
+            btnConf.disabled = !sels.length;
+            btnConf.style.opacity = sels.length ? '1' : '.5';
+            const visiveis = linhasDom.filter(l => l.tr.style.display !== 'none');
+            cbTodos.checked = visiveis.length > 0 && visiveis.every(l => l.st.checked);
+        }
+
+        function renderMeioCelula(tdMeio, st, idxRow, syncRow) {
+            tdMeio.innerHTML = '';
+            const acaoAtual = acoes[st.acaoIdx] || acoes[0];
+            const permiteMeio = st.temDom && _acaoEhNotifOuIntim(acaoAtual);
+            if (!permiteMeio) {
+                st.meio = null;
+                const sp = document.createElement('span');
+                sp.textContent = st.temDom ? 'Padrão' : 'Correio / Padrão';
+                sp.style.cssText = 'font:11px system-ui;color:#94a3b8;';
+                tdMeio.appendChild(sp);
+                return;
+            }
+            if (st.meio !== 'G' && st.meio !== 'C') {
+                st.meio = _acaoForcaCorreios(acaoAtual) ? 'C' : 'G';
+            }
+            const grpName = `${ID_CTRL}-meio-${idxRow}`;
+            const mkOpt = (val, lbl) => {
+                const lb = document.createElement('label');
+                lb.style.cssText = 'display:inline-flex;align-items:center;gap:3px;font:600 11px system-ui;color:#334155;cursor:pointer;margin:0 4px;';
+                const rd = document.createElement('input');
+                rd.type = 'radio';
+                rd.name = grpName;
+                rd.value = val;
+                rd.checked = st.meio === val;
+                rd.addEventListener('change', () => {
+                    if (rd.checked) {
+                        st.meio = val;
+                        if (!st.checked) syncRow(true);
+                    }
+                });
+                lb.append(rd, lbl);
+                return lb;
+            };
+            tdMeio.append(mkOpt('G', 'Domicílio'), mkOpt('C', 'Correio'));
+        }
+
+        function renderAcaoCelula(tdAcao, tdMeio, st, idxRow, syncRow) {
+            tdAcao.innerHTML = '';
+            if (acoes.length <= 1) {
+                const sp = document.createElement('span');
+                sp.textContent = (acoes[0] && acoes[0].nm_botao) || 'Comunicação';
+                sp.style.cssText =
+                    'display:inline-block;padding:3px 9px;border-radius:6px;background:#f1f5f9;' +
+                    'border:1px solid #cbd5e1;color:#0f172a;font:600 11.5px system-ui;';
+                tdAcao.appendChild(sp);
+            } else {
+                const sel = document.createElement('select');
+                sel.style.cssText =
+                    'width:100%;max-width:200px;padding:4px 6px;border:1px solid #93c5fd;border-radius:6px;' +
+                    'background:#fff;color:#0f172a;font:600 11.5px system-ui;cursor:pointer;';
+                acoes.forEach((a, i) => {
+                    const opt = document.createElement('option');
+                    opt.value = String(i);
+                    opt.textContent = a.nm_botao || `Comunicação ${i + 1}`;
+                    if (i === st.acaoIdx) opt.selected = true;
+                    sel.appendChild(opt);
+                });
+                sel.addEventListener('change', () => {
+                    st.acaoIdx = parseInt(sel.value, 10) || 0;
+                    const acaoNova = acoes[st.acaoIdx] || acoes[0];
+                    st.meio = (st.temDom && _acaoEhNotifOuIntim(acaoNova))
+                        ? (_acaoForcaCorreios(acaoNova) ? 'C' : 'G')
+                        : null;
+                    renderMeioCelula(tdMeio, st, idxRow, syncRow);
+                    if (!st.checked) syncRow(true);
+                    else atualizarResumo();
+                });
+                tdAcao.appendChild(sel);
+            }
+            renderMeioCelula(tdMeio, st, idxRow, syncRow);
+        }
+
+        function atualizarBanner() {
+            if (acoes.length <= 1) {
+                banner.textContent =
+                    'ℹ️ Painel livre: clique em outra ação de comunicação no painel para adicioná-la aqui — ' +
+                    'a coluna "Ação" virará um dropdown para escolher qual comunicação enviar para cada parte.';
+            } else {
+                banner.textContent =
+                    `ℹ️ ${acoes.length} comunicações carregadas (${acoes.map(a => a.nm_botao).join(' · ')}) — ` +
+                    'escolha no dropdown qual ação enviar para cada parte; todas serão executadas ao confirmar.';
+            }
+        }
+
+        estado.forEach((st, idxRow) => {
+            const d = st.dest;
+            const tr = document.createElement('tr');
+            tr.style.cssText = 'border-bottom:1px solid #f1f5f9;';
+
+            const tdCb = document.createElement('td');
+            tdCb.style.cssText = 'padding:8px 10px;text-align:center;';
+            const cb = document.createElement('input');
+            cb.type = 'checkbox';
+            cb.checked = false;
+            cb.style.cssText = 'width:15px;height:15px;cursor:pointer;';
+            tdCb.appendChild(cb);
+
+            const tdNome = document.createElement('td');
+            tdNome.style.cssText = 'padding:8px 8px;cursor:pointer;';
+            const poloKey = d._poloOrigem || 'P';
+            const bp = BADGE_POLO[poloKey] || BADGE_POLO.P;
+            const badge = document.createElement('span');
+            badge.textContent = bp.txt;
+            badge.style.cssText = `display:inline-block;padding:1px 6px;border-radius:999px;font:700 10px system-ui;margin-right:6px;background:${bp.bg};color:${bp.fg};`;
+            const nomeEl = document.createElement('span');
+            nomeEl.textContent = d.nome || '(sem nome)';
+            nomeEl.style.cssText = 'font-weight:600;';
+            tdNome.append(badge, nomeEl);
+            if (d.documento) {
+                const docEl = document.createElement('div');
+                docEl.textContent = d.documento;
+                docEl.style.cssText = 'font:11px system-ui;color:#64748b;margin-top:2px;';
+                tdNome.appendChild(docEl);
+            }
+
+            const tdAcao = document.createElement('td');
+            tdAcao.style.cssText = 'padding:8px 8px;text-align:center;';
+
+            const tdMeio = document.createElement('td');
+            tdMeio.style.cssText = 'padding:8px 6px;text-align:center;white-space:nowrap;';
+
+            const tdQtd = document.createElement('td');
+            tdQtd.style.cssText = 'padding:8px 10px;text-align:center;';
+            const inpQtd = document.createElement('input');
+            inpQtd.type = 'number';
+            inpQtd.min = '1';
+            inpQtd.max = '10';
+            inpQtd.value = '1';
+            inpQtd.style.cssText = 'width:54px;padding:4px 6px;border:1px solid #cbd5e1;border-radius:6px;font:600 12px system-ui;text-align:center;';
+            tdQtd.appendChild(inpQtd);
+
+            const syncRow = (forcarChecked) => {
+                if (typeof forcarChecked === 'boolean') cb.checked = forcarChecked;
+                st.checked = cb.checked;
+                tr.style.background = st.checked ? '#eff6ff' : '';
+                atualizarResumo();
+            };
+
+            cb.addEventListener('change', () => syncRow());
+            tdNome.addEventListener('click', () => syncRow(!cb.checked));
+            inpQtd.addEventListener('input', () => {
+                st.qtd = Math.max(1, Math.min(10, parseInt(inpQtd.value, 10) || 1));
+                if (!cb.checked) syncRow(true);
+                else atualizarResumo();
+            });
+
+            renderAcaoCelula(tdAcao, tdMeio, st, idxRow, syncRow);
+
+            tr.append(tdCb, tdNome, tdAcao, tdMeio, tdQtd);
+            tbody.appendChild(tr);
+            linhasDom.push({ tr, cb, st, tdAcao, tdMeio, idxRow, syncRow, textoBusca: _norm(`${d.nome || ''} ${d.documento || ''} ${bp.txt}`) });
+        });
+
+        function atualizarAcoes() {
+            atualizarBanner();
+            for (const l of linhasDom) {
+                renderAcaoCelula(l.tdAcao, l.tdMeio, l.st, l.idxRow, l.syncRow);
+            }
+            atualizarResumo();
+        }
+
+        inpBuscaParte.addEventListener('input', () => {
+            const q = _norm(inpBuscaParte.value);
+            for (const l of linhasDom) {
+                l.tr.style.display = (!q || l.textoBusca.includes(q)) ? '' : 'none';
+            }
+            atualizarResumo();
+        });
+
+        cbTodos.addEventListener('change', () => {
+            const marcar = cbTodos.checked;
+            for (const l of linhasDom) {
+                if (l.tr.style.display === 'none') continue;
+                l.syncRow(marcar);
+            }
+        });
+
+        function fechar() {
+            overlay.remove();
+            _ctrlComState = null;
+        }
+
+        btnX.onclick = fechar;
+        btnCanc.onclick = fechar;
+
+        btnConf.onclick = async () => {
+            const gruposPorAcao = new Map();
+            for (const st of estado) {
+                if (!st.checked) continue;
+                if (!gruposPorAcao.has(st.acaoIdx)) gruposPorAcao.set(st.acaoIdx, []);
+                gruposPorAcao.get(st.acaoIdx).push({
+                    dest: st.dest,
+                    qtd: Math.max(1, Math.min(10, Number(st.qtd) || 1)),
+                    meio: st.meio || null,
+                });
+            }
+            if (!gruposPorAcao.size) return;
+
+            fechar();
+            const entradas = Array.from(gruposPorAcao.entries());
+            mostrarToast(`⚡ Executando ${entradas.length} comunicação(ões) via API...`, '#1d4ed8', 0);
+
+            const logsOk = [];
+            const erros = [];
+            await Promise.all(entradas.map(async ([aIdx, sels]) => {
+                const acaoBase = acoes[aIdx] || acoes[0];
+                const cfgExec = Object.assign({}, acaoBase, { _destinatariosPreSelecionados: sels });
+                try {
+                    await window.PjeActionsApi.executarComVinculos('comunicacao', cfgExec, fullCfg, ev => {
+                        if (ev.fase === 'ok') {
+                            const extra = ev.res && ev.res.aviso ? ` (${ev.res.aviso})` : '';
+                            logsOk.push(`${ev.passo.cfg.nm_botao} ✓ ${(ev.ms / 1000).toFixed(2)}s${extra}`);
+                        }
+                    });
+                } catch (err) {
+                    console.error('[PjeActions][CtrlCom] Erro em', acaoBase.nm_botao, err);
+                    erros.push(`${acaoBase.nm_botao}: ${err && err.message || err}`);
+                }
+            }));
+
+            if (erros.length && logsOk.length) {
+                mostrarToast(`⚠️ Parcial:\n${logsOk.join('\n')}\n❌ ${erros.join('\n')}`, '#b45309', 7000);
+            } else if (erros.length) {
+                mostrarToast('❌ Erro:\n' + erros.join('\n'), '#b91c1c', 7000);
+            } else {
+                mostrarToast('✅ Concluído via API:\n' + logsOk.join('\n'), '#15803d', 5500);
+            }
+        };
+
+        atualizarBanner();
+        atualizarResumo();
+        dlg.append(hdr, banner, tools, wrap, ftr);
+        overlay.append(dlg);
+        document.body.appendChild(overlay);
+        _ctrlComState = { acoes, atualizarAcoes, fechar };
+        setTimeout(() => inpBuscaParte.focus(), 30);
     }
 
     // ═══════════════════════════════════════════════════════════════════════

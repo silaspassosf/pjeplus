@@ -1589,11 +1589,11 @@
         });
 
         // Recolhe o painel do Actions e posiciona o botão colado no topo à esquerda de um overlay lateral direito (ex.: HCalc)
-        window.pjeActionsDockAcoplarOverlay = function (larguraOverlayPx = 630) {
+        window.pjeActionsDockAcoplarOverlay = function (larguraOverlayPx = 440) {
             try {
                 aberto = false;
                 panel.style.display = 'none';
-                const w = Number(larguraOverlayPx) > 0 ? Number(larguraOverlayPx) : 630;
+                const w = Number(larguraOverlayPx) > 0 ? Number(larguraOverlayPx) : 440;
                 root.style.top = '8px';
                 root.style.left = 'auto';
                 root.style.right = (w + 8) + 'px';
@@ -1772,10 +1772,10 @@
                     titulo: 'Lê a planilha ativa na tela via API e abre a homologação (ou dialog para carregar PDF)',
                     fn: () => {
                         if (typeof window.hcalcExecutarIntegrado === 'function') {
-                            window.pjeActionsDockAcoplarOverlay?.(650);
+                            window.pjeActionsDockAcoplarOverlay?.(440);
                             window.hcalcExecutarIntegrado({ ocultarFlutuante: true });
                         } else if (typeof window.hcalcInitBotao === 'function') {
-                            window.pjeActionsDockAcoplarOverlay?.(650);
+                            window.pjeActionsDockAcoplarOverlay?.(440);
                             window.hcalcInitBotao();
                             document.getElementById('btn-abrir-homologacao')?.click();
                         } else {
@@ -2085,7 +2085,7 @@
                 }
                 btnUidApi.disabled = true;
                 btnUidApi.textContent = '⏳';
-                window.pjeActionsDockAcoplarOverlay?.(650);
+                window.pjeActionsDockAcoplarOverlay?.(440);
                 window.hcalcMostrarProgresso?.(`Lendo planilha (Id ${uid}) via API...`, 30);
                 try {
                     const dados = await window.carregarPlanilhaPorUidBotao(uid);

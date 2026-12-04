@@ -1508,16 +1508,8 @@
             try {
                 const peritoContabil = await _detectarPeritoContabilPlanilha(items);
                 if (peritoContabil) {
-                    const jaPresente = peritosComAjJt.some(function(p) { return p.nome === peritoContabil.nome; });
-                    if (!jaPresente) {
-                        peritosComAjJt.push({
-                            nome: peritoContabil.nome,
-                            trt: true,
-                            idAjJt: peritoContabil.idDoc,
-                            origem: 'planilha_juntada',
-                        });
-                    }
-                    // Garante o efeito de perito contábil no overlay (isNomeRogerio)
+                    // Garante o efeito de perito contábil no overlay (isNomeRogerio),
+                    // SEM poluir peritosComAjJt (reservado apenas a peritos do conhecimento pagos pelo TRT/AJ-JT).
                     const detectados = Array.isArray(window.hcalcPeritosDetectados)
                         ? window.hcalcPeritosDetectados.slice()
                         : [];

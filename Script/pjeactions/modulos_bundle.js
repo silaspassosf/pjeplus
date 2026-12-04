@@ -5400,11 +5400,11 @@
         });
 
         // Recolhe o painel do Actions e posiciona o botão colado no topo à esquerda de um overlay lateral direito (ex.: HCalc)
-        window.pjeActionsDockAcoplarOverlay = function (larguraOverlayPx = 630) {
+        window.pjeActionsDockAcoplarOverlay = function (larguraOverlayPx = 440) {
             try {
                 aberto = false;
                 panel.style.display = 'none';
-                const w = Number(larguraOverlayPx) > 0 ? Number(larguraOverlayPx) : 630;
+                const w = Number(larguraOverlayPx) > 0 ? Number(larguraOverlayPx) : 440;
                 root.style.top = '8px';
                 root.style.left = 'auto';
                 root.style.right = (w + 8) + 'px';
@@ -5583,10 +5583,10 @@
                     titulo: 'Lê a planilha ativa na tela via API e abre a homologação (ou dialog para carregar PDF)',
                     fn: () => {
                         if (typeof window.hcalcExecutarIntegrado === 'function') {
-                            window.pjeActionsDockAcoplarOverlay?.(650);
+                            window.pjeActionsDockAcoplarOverlay?.(440);
                             window.hcalcExecutarIntegrado({ ocultarFlutuante: true });
                         } else if (typeof window.hcalcInitBotao === 'function') {
-                            window.pjeActionsDockAcoplarOverlay?.(650);
+                            window.pjeActionsDockAcoplarOverlay?.(440);
                             window.hcalcInitBotao();
                             document.getElementById('btn-abrir-homologacao')?.click();
                         } else {
@@ -5896,7 +5896,7 @@
                 }
                 btnUidApi.disabled = true;
                 btnUidApi.textContent = '⏳';
-                window.pjeActionsDockAcoplarOverlay?.(650);
+                window.pjeActionsDockAcoplarOverlay?.(440);
                 window.hcalcMostrarProgresso?.(`Lendo planilha (Id ${uid}) via API...`, 30);
                 try {
                     const dados = await window.carregarPlanilhaPorUidBotao(uid);
@@ -48386,16 +48386,8 @@ var diaDaSemana = new Date().getDay(); // 0 = Dom, 1 = Seg, 2 = Ter, 3 = Qua, 4 
             try {
                 const peritoContabil = await _detectarPeritoContabilPlanilha(items);
                 if (peritoContabil) {
-                    const jaPresente = peritosComAjJt.some(function(p) { return p.nome === peritoContabil.nome; });
-                    if (!jaPresente) {
-                        peritosComAjJt.push({
-                            nome: peritoContabil.nome,
-                            trt: true,
-                            idAjJt: peritoContabil.idDoc,
-                            origem: 'planilha_juntada',
-                        });
-                    }
-                    // Garante o efeito de perito contábil no overlay (isNomeRogerio)
+                    // Garante o efeito de perito contábil no overlay (isNomeRogerio),
+                    // SEM poluir peritosComAjJt (reservado apenas a peritos do conhecimento pagos pelo TRT/AJ-JT).
                     const detectados = Array.isArray(window.hcalcPeritosDetectados)
                         ? window.hcalcPeritosDetectados.slice()
                         : [];
@@ -51875,25 +51867,27 @@ var diaDaSemana = new Date().getDay(); // 0 = Dom, 1 = Seg, 2 = Ter, 3 = Qua, 4 
         }
 
         #homologacao-modal {
-            background: #fff; width: 630px; max-width: 630px; height: 100vh; max-height: 100vh; overflow-y: auto;
-            border-radius: 0; box-shadow: -4px 0 20px rgba(0,0,0,0.25); padding: 10px; margin: 0;
-            display: flex; flex-direction: column; gap: 5px; color: #333; pointer-events: all;
+            background: #fff; width: 440px; max-width: 440px; height: 100vh; max-height: 100vh; overflow-y: auto; overflow-x: hidden;
+            box-sizing: border-box;
+            border-radius: 0; box-shadow: -4px 0 20px rgba(0,0,0,0.25); padding: 8px; margin: 0;
+            display: flex; flex-direction: column; gap: 4px; color: #333; pointer-events: all;
         }
+        #homologacao-modal *, #homologacao-modal *::before, #homologacao-modal *::after { box-sizing: border-box; }
 
-        .modal-header { display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #ddd; padding-bottom: 6px; margin-bottom: 3px; }
-        .modal-header h2 { margin: 0; color: #00509e; font-size: 15px; }
-        .btn-close { background: #cc0000; color: white; border: none; padding: 3px 10px; cursor: pointer; border-radius: 3px; font-weight: bold; font-size: 11px; }
+        .modal-header { display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #ddd; padding-bottom: 5px; margin-bottom: 2px; gap: 6px; }
+        .modal-header h2 { margin: 0; color: #00509e; font-size: 14px; }
+        .btn-close { background: #cc0000; color: white; border: none; padding: 3px 8px; cursor: pointer; border-radius: 3px; font-weight: bold; font-size: 11px; }
 
-        fieldset { border: 1px solid #ddd; border-radius: 4px; padding: 6px; margin-bottom: 4px; background: #fff; }
-        legend { background: #00509e; color: white; padding: 2px 6px; border-radius: 3px; font-size: 12px; font-weight: bold; }
+        fieldset { border: 1px solid #ddd; border-radius: 4px; padding: 5px 6px; margin-bottom: 4px; background: #fff; min-width: 0; }
+        legend { background: #00509e; color: white; padding: 2px 6px; border-radius: 3px; font-size: 11px; font-weight: bold; }
 
-        .row { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 4px; align-items: center; }
-        .col { display: flex; flex-direction: column; flex: 1; min-width: 140px; }
+        .row { display: flex; gap: 5px; flex-wrap: wrap; margin-bottom: 4px; align-items: center; min-width: 0; }
+        .col { display: flex; flex-direction: column; flex: 1 1 110px; min-width: 100px; max-width: 100%; }
 
-        label { font-size: 11px; font-weight: bold; margin-bottom: 3px; color: #555; }
-        input[type="text"], input[type="date"] { padding: 6px; border: 1px solid #aaa; border-radius: 3px; font-size: 13px; }
-        textarea { padding: 6px; border: 1px solid #aaa; border-radius: 3px; font-size: 12px; resize: vertical; font-family: Arial, sans-serif; }
-        select { padding: 6px; border: 1px solid #aaa; border-radius: 3px; font-size: 13px; }
+        label { font-size: 11px; font-weight: bold; margin-bottom: 2px; color: #555; }
+        input[type="text"], input[type="date"] { padding: 5px 6px; border: 1px solid #aaa; border-radius: 3px; font-size: 12px; max-width: 100%; min-width: 0; }
+        textarea { padding: 5px 6px; border: 1px solid #aaa; border-radius: 3px; font-size: 11.5px; resize: vertical; font-family: Arial, sans-serif; max-width: 100%; }
+        select { padding: 5px 6px; border: 1px solid #aaa; border-radius: 3px; font-size: 12px; max-width: 100%; min-width: 0; }
 
         .hidden { display: none !important; }
         /* Destaque para o campo atual da coleta */
@@ -52311,14 +52305,14 @@ var diaDaSemana = new Date().getDay(); // 0 = Dom, 1 = Seg, 2 = Ter, 3 = Qua, 4 
                 <div class="row">
                     <div class="col">
                         <label><input type="checkbox" id="chk-perito-conh"> Honorários Periciais (Conhecimento)</label>
-                        <div id="perito-conh-campos" class="hidden" style="margin-top: 5px; display: flex; gap: 10px;">
-                            <input type="text" id="val-perito-nome" placeholder="Nome do Perito">
-                            <select id="perito-tipo-pag">
+                        <div id="perito-conh-campos" class="hidden" style="margin-top: 5px; display: flex; flex-wrap: wrap; gap: 6px;">
+                            <input type="text" id="val-perito-nome" placeholder="Nome do Perito" style="flex: 1 1 180px;">
+                            <select id="perito-tipo-pag" style="flex: 1 1 170px;">
                                 <option value="reclamada" selected>Pago pela Reclamada (Valor)</option>
                                 <option value="trt">Pago pelo TRT (Autor Sucumbente)</option>
                             </select>
-                            <input type="text" id="val-perito-valor" placeholder="R$ Valor ou ID TRT">
-                            <input type="text" id="val-perito-data" placeholder="Data da Sentença">
+                            <input type="text" id="val-perito-valor" placeholder="R$ Valor ou ID TRT" style="flex: 1 1 130px;">
+                            <input type="text" id="val-perito-data" placeholder="Data da Sentença" style="flex: 1 1 120px;">
                         </div>
                     </div>
                 </div>
@@ -53045,9 +53039,10 @@ var diaDaSemana = new Date().getDay(); // 0 = Dom, 1 = Seg, 2 = Ter, 3 = Qua, 4 
                 const peritoTipoEl = $('perito-tipo-pag');
                 const peritoValorEl = $('val-perito-valor');
                 const peritoDataEl = $('val-perito-data');
-                if (prep.pericia.peritosComAjJt.length > 0) {
+                const peritosAjJtReais = (prep.pericia.peritosComAjJt || []).filter(p => p && p.origem !== 'planilha_juntada');
+                if (peritosAjJtReais.length > 0) {
                     // Perito casou com AJ-JT — pago pelo TRT
-                    const match = prep.pericia.peritosComAjJt[0];
+                    const match = peritosAjJtReais[0];
                     if (peritoTipoEl) peritoTipoEl.value = 'trt';
                     if (peritoValorEl) peritoValorEl.value = match.idAjJt || '';
                 } else if (prep.sentenca.honorariosPericiais.length > 0 && (!(window.hcalcPeritosConhecimentoDetectados || []).length)) {
@@ -53182,8 +53177,15 @@ var diaDaSemana = new Date().getDay(); // 0 = Dom, 1 = Seg, 2 = Ter, 3 = Qua, 4 
                     if (dados.dataAtualizacao && $('val-data')) $('val-data').value = dados.dataAtualizacao;
                     if (dados.honAutor && $('val-hon-autor')) $('val-hon-autor').value = dados.honAutor;
 
-                    // Perito: preencher nome + valor quando detectados na planilha
-                    if (dados.peritoValor && $('val-perito-valor')) $('val-perito-valor').value = 'R$' + dados.peritoValor;
+                    // Perito: preencher nome + valor + data da planilha quando detectados na planilha
+                    if (dados.peritoValor) {
+                        if ($('perito-tipo-pag')) {
+                            $('perito-tipo-pag').value = 'reclamada';
+                            $('perito-tipo-pag').dispatchEvent(new Event('change', { bubbles: true }));
+                        }
+                        if ($('val-perito-valor')) $('val-perito-valor').value = 'R$' + dados.peritoValor;
+                        if (dados.dataAtualizacao && $('val-perito-data')) $('val-perito-data').value = dados.dataAtualizacao;
+                    }
                     if (dados.peritoNome && $('val-perito-nome')) $('val-perito-nome').value = dados.peritoNome;
                     if (dados.peritoNome || dados.peritoValor) {
                         const chkPeritoConh = $('chk-perito-conh');

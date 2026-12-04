@@ -1886,11 +1886,14 @@
         const modNorm = _norm(cfg.modelo || '');
         const descNorm = _norm(cfg.descricao || '');
 
-        const modoDestInit = _norm(cmd.destinatarios || '');
+        const forcarEscolher = Boolean(cfg && cfg._forcarEscolherDestinatarios);
+        const modoDestInit = forcarEscolher ? 'escolher' : _norm(cmd.destinatarios || '');
         const polosAlvo = [];
-        if (_sim(cmd.ativo)) polosAlvo.push('A');
-        if (_sim(cmd.passivo)) polosAlvo.push('P');
-        if (_sim(cmd.terceiros)) polosAlvo.push('T');
+        if (!forcarEscolher) {
+            if (_sim(cmd.ativo)) polosAlvo.push('A');
+            if (_sim(cmd.passivo)) polosAlvo.push('P');
+            if (_sim(cmd.terceiros)) polosAlvo.push('T');
+        }
         if (!polosAlvo.length) {
             if (modoDestInit === 'escolher') {
                 polosAlvo.push('A', 'P', 'T');
@@ -1964,7 +1967,7 @@
             _obterTemplateMinuta(idProc, 'P', estP.id, null),
         ]);
 
-        const minutasExistentes = Array.isArray(minExistRes.data) ? minExistRes.data : [];
+        const minutasExistentes = forcarEscolher ? [] : (Array.isArray(minExistRes.data) ? minExistRes.data : []);
         const tpNorm = _norm(cfg.tipo_prazo || 'Dias Úteis');
         const codPrazoBase = (tpNorm.includes('sem') || String(teObj.codigo).toUpperCase() === 'M')
             ? 'S'
@@ -1979,16 +1982,26 @@
         const prazoCfg = Number(cfg.prazo !== undefined && cfg.prazo !== '' ? cfg.prazo : 5);
 
         // Resolução inteligente de destinatários (modos portados do Python + modo padrão por polo + ESCOLHER interativo)
-        const modoDest = _norm(cmd.destinatarios || '');
+        const modoDest = forcarEscolher ? 'escolher' : _norm(cmd.destinatarios || '');
         const proxCustom = (cmd.proximidade || '').trim();
-        let alvosComQtd = destLista.map(d => ({ dest: d, qtd: 1 }));
+        let alvosComQtd = destLista.map(d => ({ dest: d, qtd: 1, meio: null }));
         let avisoModoDest = '';
 
         if (modoDest === 'escolher') {
             if (typeof window.PjeActionsUiEscolherDestinatarios !== 'function') {
                 throw new Error('Modal de escolha de destinatários indisponível (atualize ui_dock.js).');
             }
-            const selecionados = await window.PjeActionsUiEscolherDestinatarios(destLista, cfg.nm_botao || tituloDoc);
+            const tipoExpNorm = _norm(teObj.descricao || cfg.tipo || '');
+            const permitirEscolhaMeio = tipoExpNorm.includes('notifica') || tipoExpNorm.includes('intima');
+            const selecionados = await window.PjeActionsUiEscolherDestinatarios(
+                destLista,
+                cfg.nm_botao || tituloDoc,
+                {
+                    naoBloqueante: Boolean(cfg && cfg._naoBloqueante),
+                    permitirEscolhaMeio,
+                    forcarCorreiosPadrao: forcarCorreios,
+                }
+            );
             if (!selecionados || !selecionados.length) {
                 const errCanc = new Error('Cancelado pelo usuário');
                 errCanc.cancelado = true;
@@ -1997,6 +2010,7 @@
             alvosComQtd = selecionados.map(s => ({
                 dest: s.dest,
                 qtd: Math.max(1, Math.min(10, Number(s.qtd) || 1)),
+                meio: s.meio || null,
             }));
             const totalInt = alvosComQtd.reduce((acc, s) => acc + s.qtd, 0);
             avisoModoDest = `${alvosComQtd.length} parte(s), ${totalInt} intimação(ões)`;
@@ -2059,21 +2073,38 @@
             const poloDest = dest._poloOrigem || polosAlvo[0] || 'P';
             const idTipoDest = (dest.tipoDestinatario && dest.tipoDestinatario.id) || (poloDest === 'P' ? 2 : 1);
             const idPessoa = dest.idPessoa || 0;
-            const meios = (await pjeFetch(`/pje-comum-api/api/expedientesmeioexpedicao/${idTipoDest}/${teObj.codigo}`, {
+            const meioEscolha = String(alvoItem.meio || '').toUpperCase();
+            let meios = (await pjeFetch(`/pje-comum-api/api/expedientesmeioexpedicao/${idTipoDest}/${teObj.codigo}`, {
                 params: {
                     idPessoaDestinatario: idPessoa,
-                    pessoaHabilitadaMeioExpedicao: String(Boolean(dest.domicilioEletronico)),
+                    pessoaHabilitadaMeioExpedicao: meioEscolha === 'C' ? 'false' : String(Boolean(dest.domicilioEletronico)),
                     idProcesso: idProc,
                 },
             })).data || [];
+            if (!meios.length && meioEscolha === 'C') {
+                meios = (await pjeFetch(`/pje-comum-api/api/expedientesmeioexpedicao/${idTipoDest}/${teObj.codigo}`, {
+                    params: {
+                        idPessoaDestinatario: idPessoa,
+                        pessoaHabilitadaMeioExpedicao: String(Boolean(dest.domicilioEletronico)),
+                        idProcesso: idProc,
+                    },
+                })).data || [];
+            }
             if (!meios.length) {
                 puladosSemEnd.push(`${dest.nome || idPessoa} (sem meio)`);
                 continue;
             }
 
-            const meioObj = forcarCorreios
-                ? (meios.find(m => (m.meioExpedicao && m.meioExpedicao.codigo === 'C') || _norm(m.meioExpedicao && m.meioExpedicao.descricao).includes('correio')) || meios[0])
-                : meios[0];
+            let meioObj;
+            if (meioEscolha === 'C') {
+                meioObj = meios.find(m => (m.meioExpedicao && String(m.meioExpedicao.codigo || '').toUpperCase() === 'C') || _norm(m.meioExpedicao && m.meioExpedicao.descricao).includes('correio')) || meios[0];
+            } else if (meioEscolha === 'G') {
+                meioObj = meios.find(m => (m.meioExpedicao && String(m.meioExpedicao.codigo || '').toUpperCase() === 'G') || _norm(m.meioExpedicao && m.meioExpedicao.descricao).includes('domicilio')) || meios[0];
+            } else if (forcarCorreios) {
+                meioObj = meios.find(m => (m.meioExpedicao && m.meioExpedicao.codigo === 'C') || _norm(m.meioExpedicao && m.meioExpedicao.descricao).includes('correio')) || meios[0];
+            } else {
+                meioObj = meios[0];
+            }
 
             const materias = (await pjeFetch(`/pje-comum-api/api/expedientesmateria/${meioObj.id}`, { params: { idTarefa: 0 } })).data || [];
             const materiaObj = materias[0];
@@ -5402,16 +5433,24 @@
             );
         });
 
-        async function dispararAcao(item) {
-            if (executando) {
+        async function dispararAcao(item, opts = {}) {
+            const ehCtrlCom = Boolean(opts && opts.ctrlComunicacao && (item.acaoTipo || '') === 'comunicacao');
+            if (!ehCtrlCom && executando) {
                 mostrarToast('⏳ Aguarde a ação atual terminar...', '#b45309', 2000);
                 return;
             }
-            executando = true;
+            if (!ehCtrlCom) executando = true;
+            const itemExec = ehCtrlCom
+                ? Object.assign({}, item, { _forcarEscolherDestinatarios: true, _naoBloqueante: true })
+                : item;
             const logPassos = [];
             try {
-                mostrarToast(`⚡ Executando ${item.nm_botao}...`, '#1d4ed8', 0);
-                await window.PjeActionsApi.executarComVinculos(item.acaoTipo || 'despacho', item, fullCfg, ev => {
+                if (!ehCtrlCom) {
+                    mostrarToast(`⚡ Executando ${itemExec.nm_botao}...`, '#1d4ed8', 0);
+                } else {
+                    mostrarToast(`👥 Carregando partes para ${itemExec.nm_botao} (Ctrl+Clique)...`, '#0369a1', 2500);
+                }
+                await window.PjeActionsApi.executarComVinculos(itemExec.acaoTipo || 'despacho', itemExec, fullCfg, ev => {
                     if (ev.fase === 'inicio') {
                         mostrarToast(`⚡ [${ev.idx}/${ev.total}] ${ev.passo.categoria}: ${ev.passo.cfg.nm_botao}...`, '#1d4ed8', 0);
                     } else if (ev.fase === 'ok') {
@@ -5422,13 +5461,13 @@
                 mostrarToast('✅ Concluído via API:\n' + logPassos.join('\n'), '#15803d', 5500);
             } catch (err) {
                 if (err && err.cancelado) {
-                    mostrarToast('ℹ️ Ação cancelada.', '#475569', 2500);
+                    mostrarToast(`ℹ️ ${itemExec.nm_botao}: cancelado.`, '#475569', 2500);
                 } else {
                     console.error('[PjeActions] Erro:', err);
-                    mostrarToast('❌ Erro em ' + item.nm_botao + ':\n' + err.message, '#b91c1c', 7000);
+                    mostrarToast('❌ Erro em ' + itemExec.nm_botao + ':\n' + err.message, '#b91c1c', 7000);
                 }
             } finally {
-                executando = false;
+                if (!ehCtrlCom) executando = false;
             }
         }
 
@@ -6156,10 +6195,16 @@
                     window.addEventListener('pointercancel', onUp);
                 });
 
-                btn.onclick = () => {
+                btn.onclick = (e) => {
                     if (dragAtivo || arrastou) {
                         dragAtivo = false;
                         arrastou = false;
+                        return;
+                    }
+                    const isCtrl = Boolean(e && (e.ctrlKey || e.metaKey));
+                    const temDialogComAberta = Boolean(document.querySelector('[data-pjeactions-escolher-dest="1"]'));
+                    if ((isCtrl || temDialogComAberta) && (item.acaoTipo || '') === 'comunicacao') {
+                        dispararAcao(item, { ctrlComunicacao: true });
                         return;
                     }
                     dispararAcao(item);
@@ -6194,25 +6239,48 @@
     }
 
     // ═══════════════════════════════════════════════════════════════════════
-    // MODAL ESCOLHER DESTINATÁRIOS (Checkbox + Quantas intimações por parte?)
+    // MODAL ESCOLHER DESTINATÁRIOS (Checkbox + Cópias + Correio/Domicílio)
+    // Suporta modo não-bloqueante (Ctrl+Clique) com múltiplas diálogos simultâneas.
     // ═══════════════════════════════════════════════════════════════════════
-    function abrirModalEscolherDestinatarios(destLista, tituloAcao) {
+    let _escolherDestSeq = 0;
+
+    function abrirModalEscolherDestinatarios(destLista, tituloAcao, opcoes = {}) {
         return new Promise(resolve => {
-            const ID_ESC = 'pjeactions-escolher-dest-modal';
-            const prev = document.getElementById(ID_ESC);
-            if (prev) prev.remove();
+            const naoBloqueante = Boolean(opcoes && opcoes.naoBloqueante);
+            const permitirEscolhaMeio = Boolean(opcoes && opcoes.permitirEscolhaMeio);
+            const forcarCorreiosPadrao = Boolean(opcoes && opcoes.forcarCorreiosPadrao);
+            const ID_ESC = naoBloqueante
+                ? `pjeactions-escolher-dest-modal-${++_escolherDestSeq}`
+                : 'pjeactions-escolher-dest-modal';
+
+            if (!naoBloqueante) {
+                const prev = document.getElementById(ID_ESC);
+                if (prev) prev.remove();
+            }
+
+            const abertasAntes = document.querySelectorAll('[data-pjeactions-escolher-dest="1"]').length;
+            const offsetPx = (abertasAntes % 5) * 26;
 
             const overlay = document.createElement('div');
             overlay.id = ID_ESC;
-            overlay.style.cssText = 'position:fixed;inset:0;z-index:2147483646;background:rgba(15,23,42,.58);' +
-                'display:flex;align-items:center;justify-content:center;font-family:system-ui,-apple-system,sans-serif;padding:16px;';
+            overlay.setAttribute('data-pjeactions-escolher-dest', '1');
+            if (naoBloqueante) {
+                overlay.style.cssText =
+                    `position:fixed;top:${56 + offsetPx}px;left:${Math.max(16, 40 + offsetPx)}px;` +
+                    'z-index:2147483645;font-family:system-ui,-apple-system,sans-serif;pointer-events:auto;';
+            } else {
+                overlay.style.cssText = 'position:fixed;inset:0;z-index:2147483646;background:rgba(15,23,42,.58);' +
+                    'display:flex;align-items:center;justify-content:center;font-family:system-ui,-apple-system,sans-serif;padding:16px;';
+            }
 
             const dlg = document.createElement('div');
-            dlg.style.cssText = 'width:640px;max-width:95vw;max-height:82vh;background:#fff;border-radius:12px;' +
-                'box-shadow:0 24px 60px rgba(0,0,0,.42);display:flex;flex-direction:column;overflow:hidden;';
+            const larguraDlg = permitirEscolhaMeio ? '760px' : '640px';
+            dlg.style.cssText = `width:${larguraDlg};max-width:92vw;max-height:80vh;background:#fff;border-radius:12px;` +
+                'border:1px solid #cbd5e1;box-shadow:0 20px 55px rgba(15,23,42,.38);display:flex;flex-direction:column;overflow:hidden;';
 
             const hdr = document.createElement('div');
-            hdr.style.cssText = 'padding:11px 14px;background:#0f172a;color:#fff;display:flex;align-items:center;justify-content:space-between;gap:8px;';
+            hdr.style.cssText = 'padding:11px 14px;background:#0f172a;color:#fff;display:flex;align-items:center;justify-content:space-between;gap:8px;' +
+                (naoBloqueante ? 'cursor:move;user-select:none;' : '');
             const tit = document.createElement('div');
             tit.textContent = `👥 Escolher destinatários — ${tituloAcao || 'Comunicação'}`;
             tit.style.cssText = 'font:700 13.5px system-ui;';
@@ -6221,6 +6289,37 @@
             btnX.textContent = '✕';
             btnX.style.cssText = 'background:transparent;border:none;color:#cbd5e1;font-size:16px;cursor:pointer;padding:2px 6px;';
             hdr.append(tit, btnX);
+
+            if (naoBloqueante) {
+                hdr.addEventListener('pointerdown', ev => {
+                    if (ev.target === btnX) return;
+                    const rect = overlay.getBoundingClientRect();
+                    const dx = ev.clientX - rect.left;
+                    const dy = ev.clientY - rect.top;
+                    overlay.style.zIndex = String(2147483645 + (++_escolherDestSeq % 10));
+                    const onMove = mv => {
+                        overlay.style.left = Math.max(4, mv.clientX - dx) + 'px';
+                        overlay.style.top = Math.max(4, mv.clientY - dy) + 'px';
+                    };
+                    const onUp = () => {
+                        window.removeEventListener('pointermove', onMove);
+                        window.removeEventListener('pointerup', onUp);
+                    };
+                    window.addEventListener('pointermove', onMove);
+                    window.addEventListener('pointerup', onUp);
+                });
+            }
+
+            let bannerMulti = null;
+            if (naoBloqueante && abertasAntes === 0) {
+                bannerMulti = document.createElement('div');
+                bannerMulti.style.cssText =
+                    'padding:7px 14px;background:#eff6ff;border-bottom:1px solid #bfdbfe;' +
+                    'color:#1e40af;font:500 11.5px/1.35 system-ui;';
+                bannerMulti.textContent =
+                    'ℹ️ Painel livre: se outra ação de comunicação for clicada agora (Ctrl+Clique ou clique), ' +
+                    'as duas comunicações serão executadas ao mesmo tempo, cada uma com suas seleções respectivas.';
+            }
 
             const tools = document.createElement('div');
             tools.style.cssText = 'padding:8px 14px;background:#f8fafc;border-bottom:1px solid #e2e8f0;display:flex;align-items:center;gap:8px;';
@@ -6244,7 +6343,8 @@
                 '<tr style="background:#f1f5f9;border-bottom:1px solid #e2e8f0;position:sticky;top:0;z-index:1;">' +
                 '<th style="padding:8px 10px;width:36px;text-align:center;">Sel.</th>' +
                 '<th style="padding:8px 8px;text-align:left;">Parte do processo</th>' +
-                '<th style="padding:8px 12px;width:175px;text-align:center;">Quantas intimações por parte?</th>' +
+                (permitirEscolhaMeio ? '<th style="padding:8px 8px;width:185px;text-align:center;">Meio de expedição</th>' : '') +
+                '<th style="padding:8px 10px;width:130px;text-align:center;">Cópias</th>' +
                 '</tr>';
             const tbody = document.createElement('tbody');
             tbl.append(thead, tbody);
@@ -6256,7 +6356,13 @@
                 T: { txt: 'Terceiro', bg: '#fef3c7', fg: '#92400e' },
             };
 
-            const estado = (destLista || []).map(dest => ({ dest, checked: false, qtd: 1 }));
+            const estado = (destLista || []).map(dest => {
+                const temDom = Boolean(dest && (dest.domicilioEletronico === true || dest.ehDomicilioEletronico === true));
+                const meioInicial = (permitirEscolhaMeio && temDom)
+                    ? (forcarCorreiosPadrao ? 'C' : 'G')
+                    : null;
+                return { dest, checked: false, qtd: 1, temDom, meio: meioInicial };
+            });
             const linhasDom = [];
 
             const ftr = document.createElement('div');
@@ -6288,7 +6394,7 @@
                 cbTodos.checked = visiveis.length > 0 && visiveis.every(l => l.st.checked);
             }
 
-            estado.forEach(st => {
+            estado.forEach((st, idxRow) => {
                 const d = st.dest;
                 const tr = document.createElement('tr');
                 tr.style.cssText = 'border-bottom:1px solid #f1f5f9;';
@@ -6319,8 +6425,40 @@
                     tdNome.appendChild(docEl);
                 }
 
+                let tdMeio = null;
+                if (permitirEscolhaMeio) {
+                    tdMeio = document.createElement('td');
+                    tdMeio.style.cssText = 'padding:8px 6px;text-align:center;white-space:nowrap;';
+                    if (st.temDom) {
+                        const grpName = `${ID_ESC}-meio-${idxRow}`;
+                        const mkOpt = (val, lbl) => {
+                            const lb = document.createElement('label');
+                            lb.style.cssText = 'display:inline-flex;align-items:center;gap:3px;font:600 11px system-ui;color:#334155;cursor:pointer;margin:0 4px;';
+                            const rd = document.createElement('input');
+                            rd.type = 'radio';
+                            rd.name = grpName;
+                            rd.value = val;
+                            rd.checked = st.meio === val;
+                            rd.addEventListener('change', () => {
+                                if (rd.checked) {
+                                    st.meio = val;
+                                    if (!cb.checked) { cb.checked = true; syncRow(); }
+                                }
+                            });
+                            lb.append(rd, lbl);
+                            return lb;
+                        };
+                        tdMeio.append(mkOpt('G', 'Domicílio'), mkOpt('C', 'Correio'));
+                    } else {
+                        const sp = document.createElement('span');
+                        sp.textContent = 'Correio / Padrão';
+                        sp.style.cssText = 'font:11px system-ui;color:#94a3b8;';
+                        tdMeio.appendChild(sp);
+                    }
+                }
+
                 const tdQtd = document.createElement('td');
-                tdQtd.style.cssText = 'padding:8px 12px;text-align:center;';
+                tdQtd.style.cssText = 'padding:8px 10px;text-align:center;';
                 const inpQtd = document.createElement('input');
                 inpQtd.type = 'number';
                 inpQtd.min = '1';
@@ -6343,7 +6481,9 @@
                     else atualizarResumo();
                 });
 
-                tr.append(tdCb, tdNome, tdQtd);
+                tr.append(tdCb, tdNome);
+                if (tdMeio) tr.appendChild(tdMeio);
+                tr.appendChild(tdQtd);
                 tbody.appendChild(tr);
                 linhasDom.push({ tr, cb, st, textoBusca: _norm(`${d.nome || ''} ${d.documento || ''} ${bp.txt}`) });
             });
@@ -6373,23 +6513,27 @@
                 resolve(resultado);
             }
             function onKey(e) {
-                if (e.key === 'Escape') fechar(null);
+                if (e.key === 'Escape' && !naoBloqueante) fechar(null);
             }
             document.addEventListener('keydown', onKey);
             btnX.onclick = () => fechar(null);
             btnCanc.onclick = () => fechar(null);
-            overlay.addEventListener('click', e => { if (e.target === overlay) fechar(null); });
+            if (!naoBloqueante) {
+                overlay.addEventListener('click', e => { if (e.target === overlay) fechar(null); });
+            }
             btnConf.onclick = () => {
                 const sels = estado.filter(e => e.checked).map(e => ({
                     dest: e.dest,
                     qtd: Math.max(1, Math.min(10, Number(e.qtd) || 1)),
+                    meio: e.meio || null,
                 }));
                 if (!sels.length) return;
                 fechar(sels);
             };
 
             atualizarResumo();
-            dlg.append(hdr, tools, wrap, ftr);
+            if (bannerMulti) dlg.append(hdr, bannerMulti, tools, wrap, ftr);
+            else dlg.append(hdr, tools, wrap, ftr);
             overlay.append(dlg);
             document.body.appendChild(overlay);
             setTimeout(() => inpBuscaParte.focus(), 30);

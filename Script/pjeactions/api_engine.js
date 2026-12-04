@@ -1429,11 +1429,14 @@
         const modNorm = _norm(cfg.modelo || '');
         const descNorm = _norm(cfg.descricao || '');
 
-        const modoDestInit = _norm(cmd.destinatarios || '');
+        const forcarEscolher = Boolean(cfg && cfg._forcarEscolherDestinatarios);
+        const modoDestInit = forcarEscolher ? 'escolher' : _norm(cmd.destinatarios || '');
         const polosAlvo = [];
-        if (_sim(cmd.ativo)) polosAlvo.push('A');
-        if (_sim(cmd.passivo)) polosAlvo.push('P');
-        if (_sim(cmd.terceiros)) polosAlvo.push('T');
+        if (!forcarEscolher) {
+            if (_sim(cmd.ativo)) polosAlvo.push('A');
+            if (_sim(cmd.passivo)) polosAlvo.push('P');
+            if (_sim(cmd.terceiros)) polosAlvo.push('T');
+        }
         if (!polosAlvo.length) {
             if (modoDestInit === 'escolher') {
                 polosAlvo.push('A', 'P', 'T');
@@ -1507,7 +1510,7 @@
             _obterTemplateMinuta(idProc, 'P', estP.id, null),
         ]);
 
-        const minutasExistentes = Array.isArray(minExistRes.data) ? minExistRes.data : [];
+        const minutasExistentes = forcarEscolher ? [] : (Array.isArray(minExistRes.data) ? minExistRes.data : []);
         const tpNorm = _norm(cfg.tipo_prazo || 'Dias Úteis');
         const codPrazoBase = (tpNorm.includes('sem') || String(teObj.codigo).toUpperCase() === 'M')
             ? 'S'
@@ -1522,16 +1525,26 @@
         const prazoCfg = Number(cfg.prazo !== undefined && cfg.prazo !== '' ? cfg.prazo : 5);
 
         // Resolução inteligente de destinatários (modos portados do Python + modo padrão por polo + ESCOLHER interativo)
-        const modoDest = _norm(cmd.destinatarios || '');
+        const modoDest = forcarEscolher ? 'escolher' : _norm(cmd.destinatarios || '');
         const proxCustom = (cmd.proximidade || '').trim();
-        let alvosComQtd = destLista.map(d => ({ dest: d, qtd: 1 }));
+        let alvosComQtd = destLista.map(d => ({ dest: d, qtd: 1, meio: null }));
         let avisoModoDest = '';
 
         if (modoDest === 'escolher') {
             if (typeof window.PjeActionsUiEscolherDestinatarios !== 'function') {
                 throw new Error('Modal de escolha de destinatários indisponível (atualize ui_dock.js).');
             }
-            const selecionados = await window.PjeActionsUiEscolherDestinatarios(destLista, cfg.nm_botao || tituloDoc);
+            const tipoExpNorm = _norm(teObj.descricao || cfg.tipo || '');
+            const permitirEscolhaMeio = tipoExpNorm.includes('notifica') || tipoExpNorm.includes('intima');
+            const selecionados = await window.PjeActionsUiEscolherDestinatarios(
+                destLista,
+                cfg.nm_botao || tituloDoc,
+                {
+                    naoBloqueante: Boolean(cfg && cfg._naoBloqueante),
+                    permitirEscolhaMeio,
+                    forcarCorreiosPadrao: forcarCorreios,
+                }
+            );
             if (!selecionados || !selecionados.length) {
                 const errCanc = new Error('Cancelado pelo usuário');
                 errCanc.cancelado = true;
@@ -1540,6 +1553,7 @@
             alvosComQtd = selecionados.map(s => ({
                 dest: s.dest,
                 qtd: Math.max(1, Math.min(10, Number(s.qtd) || 1)),
+                meio: s.meio || null,
             }));
             const totalInt = alvosComQtd.reduce((acc, s) => acc + s.qtd, 0);
             avisoModoDest = `${alvosComQtd.length} parte(s), ${totalInt} intimação(ões)`;
@@ -1602,21 +1616,38 @@
             const poloDest = dest._poloOrigem || polosAlvo[0] || 'P';
             const idTipoDest = (dest.tipoDestinatario && dest.tipoDestinatario.id) || (poloDest === 'P' ? 2 : 1);
             const idPessoa = dest.idPessoa || 0;
-            const meios = (await pjeFetch(`/pje-comum-api/api/expedientesmeioexpedicao/${idTipoDest}/${teObj.codigo}`, {
+            const meioEscolha = String(alvoItem.meio || '').toUpperCase();
+            let meios = (await pjeFetch(`/pje-comum-api/api/expedientesmeioexpedicao/${idTipoDest}/${teObj.codigo}`, {
                 params: {
                     idPessoaDestinatario: idPessoa,
-                    pessoaHabilitadaMeioExpedicao: String(Boolean(dest.domicilioEletronico)),
+                    pessoaHabilitadaMeioExpedicao: meioEscolha === 'C' ? 'false' : String(Boolean(dest.domicilioEletronico)),
                     idProcesso: idProc,
                 },
             })).data || [];
+            if (!meios.length && meioEscolha === 'C') {
+                meios = (await pjeFetch(`/pje-comum-api/api/expedientesmeioexpedicao/${idTipoDest}/${teObj.codigo}`, {
+                    params: {
+                        idPessoaDestinatario: idPessoa,
+                        pessoaHabilitadaMeioExpedicao: String(Boolean(dest.domicilioEletronico)),
+                        idProcesso: idProc,
+                    },
+                })).data || [];
+            }
             if (!meios.length) {
                 puladosSemEnd.push(`${dest.nome || idPessoa} (sem meio)`);
                 continue;
             }
 
-            const meioObj = forcarCorreios
-                ? (meios.find(m => (m.meioExpedicao && m.meioExpedicao.codigo === 'C') || _norm(m.meioExpedicao && m.meioExpedicao.descricao).includes('correio')) || meios[0])
-                : meios[0];
+            let meioObj;
+            if (meioEscolha === 'C') {
+                meioObj = meios.find(m => (m.meioExpedicao && String(m.meioExpedicao.codigo || '').toUpperCase() === 'C') || _norm(m.meioExpedicao && m.meioExpedicao.descricao).includes('correio')) || meios[0];
+            } else if (meioEscolha === 'G') {
+                meioObj = meios.find(m => (m.meioExpedicao && String(m.meioExpedicao.codigo || '').toUpperCase() === 'G') || _norm(m.meioExpedicao && m.meioExpedicao.descricao).includes('domicilio')) || meios[0];
+            } else if (forcarCorreios) {
+                meioObj = meios.find(m => (m.meioExpedicao && m.meioExpedicao.codigo === 'C') || _norm(m.meioExpedicao && m.meioExpedicao.descricao).includes('correio')) || meios[0];
+            } else {
+                meioObj = meios[0];
+            }
 
             const materias = (await pjeFetch(`/pje-comum-api/api/expedientesmateria/${meioObj.id}`, { params: { idTarefa: 0 } })).data || [];
             const materiaObj = materias[0];

@@ -24983,47 +24983,109 @@ window.SisbRelatorios = {
             .replace(/\s{2,}/g, ' ')
             .trim();
         console.log('[extrairResumoSisbajud] Texto planificado:', textoFlat);
-        // Um PDF compilado traz varias ordens, cada uma com seu cabecalho
-        // "Número do protocolo:". match() sem /g devolve so a primeira, entao
-        // matchAll recolhe todas.
-        const protocolos = [];
-        for (const achado of textoFlat.matchAll(/N[uú]mero do protocolo\s*:\s*(\d+)/gi)) {
-            if (achado[1] && !protocolos.includes(achado[1])) protocolos.push(achado[1]);
-        }
-        if (protocolos.length === 0) {
+        // Um PDF compilado pode trazer varias ordens, cada uma com seu cabecalho
+        // "Número do protocolo:". Segmentamos por protocolo e, dentro de cada
+        // protocolo, por réu, somando APENAS valores de "Transferência de Valor(es)".
+        // Valores apenas bloqueados ou com "Desbloqueio de Valores" nunca entram.
+        const protoMatches = Array.from(textoFlat.matchAll(/N[uú]mero do protocolo\s*:\s*(\d+)/gi));
+        const segmentos = [];
+        if (protoMatches.length > 0) {
+            for (let i = 0; i < protoMatches.length; i++) {
+                const start = protoMatches[i].index;
+                const end = (i + 1 < protoMatches.length) ? protoMatches[i + 1].index : textoFlat.length;
+                segmentos.push({
+                    protocolo: protoMatches[i][1],
+                    trecho: textoFlat.slice(start, end)
+                });
+            }
+        } else {
             const avulso = textoFlat.match(/protocolo\s*[:#]?\s*(\d{10,20})/i) ||
                 textoFlat.match(/\b(\d{14,16})\b/);
-            if (avulso) protocolos.push(avulso[1] || avulso[0]);
+            segmentos.push({
+                protocolo: avulso ? (avulso[1] || avulso[0]) : '',
+                trecho: textoFlat
+            });
         }
-        const protocolo = protocolos.join(', ');
-        for (const p of protocolos) window._sisbajudState.protocolos.add(p);
-        console.log('[extrairResumoSisbajud] Ordens encontradas:', protocolos.length, protocolos);
+
+        const protocolosEncontrados = [];
+        const protocolosComTransferencia = [];
         // Tolera espaços ou pontuação inseridos pelo OCR/pdf.js no meio do CPF/CNPJ (ex: "39097 135800:")
         const blockRegex = /(\d[\d\s\.\-\/]{9,20}\d)\s*:\s*(.{3,100}?)\s*\|?\s*R\$\s*([\d\.,]+)/gmi;
-        let match;
+        // Captura somente ordens de Transferência de Valor(es) dentro da seção de cada réu,
+        // sem atravessar para outra ordem (Bloqueio/Desbloqueio/Transferência).
+        const transfRegex = /Transfer[eê]ncia\s+de\s+Valor(?:es)?\b(?:(?!(?:Desbloqueio|Bloqueio|Transfer[eê]ncia)\s+de\s+Valor)[\s\S]){0,350}?R\$\s*([\d\.,]+)/gi;
+
         let encontrouBloco = false;
-        while ((match = blockRegex.exec(textoFlat)) !== null) {
-            const docDigitos = match[1].replace(/\D/g, '');
-            if (docDigitos.length !== 11 && docDigitos.length !== 14) {
-                continue;
+        let encontrouTransferencia = false;
+
+        for (const seg of segmentos) {
+            if (seg.protocolo && !protocolosEncontrados.includes(seg.protocolo)) {
+                protocolosEncontrados.push(seg.protocolo);
             }
-            encontrouBloco = true;
-            const nome = match[2]
-                .trim()
-                .replace(/\s+/g, ' ');
-            const valorStr = match[3].trim();
-            if (valorStr === '0' || valorStr === '0,00' || valorStr === '0.00') {
-                continue;
+
+            const reus = [];
+            let match;
+            blockRegex.lastIndex = 0;
+            while ((match = blockRegex.exec(seg.trecho)) !== null) {
+                const docDigitos = match[1].replace(/\D/g, '');
+                if (docDigitos.length !== 11 && docDigitos.length !== 14) {
+                    continue;
+                }
+                encontrouBloco = true;
+                reus.push({
+                    nome: match[2].trim().replace(/\s+/g, ' '),
+                    start: match.index,
+                    contentStart: match.index + match[0].length
+                });
             }
-            const valorNum = parseFloat(valorStr.replace(/\./g, '').replace(',', '.'));
-            if (!Number.isNaN(valorNum)) {
-                window._sisbajudState.bloqueios[nome] = (window._sisbajudState.bloqueios[nome] || 0) + valorNum;
+
+            let segTeveTransferencia = false;
+            for (let i = 0; i < reus.length; i++) {
+                const reu = reus[i];
+                const endIdx = (i + 1 < reus.length) ? reus[i + 1].start : seg.trecho.length;
+                const secaoReu = seg.trecho.slice(reu.contentStart, endIdx);
+
+                let somaReu = 0;
+                let tMatch;
+                transfRegex.lastIndex = 0;
+                while ((tMatch = transfRegex.exec(secaoReu)) !== null) {
+                    const valorStr = tMatch[1].trim();
+                    if (valorStr === '0' || valorStr === '0,00' || valorStr === '0.00') {
+                        continue;
+                    }
+                    const valorNum = parseFloat(valorStr.replace(/\./g, '').replace(',', '.'));
+                    if (!Number.isNaN(valorNum) && valorNum > 0) {
+                        somaReu = Math.round((somaReu + valorNum) * 100) / 100;
+                    }
+                }
+
+                if (somaReu > 0) {
+                    encontrouTransferencia = true;
+                    segTeveTransferencia = true;
+                    const atual = window._sisbajudState.bloqueios[reu.nome] || 0;
+                    window._sisbajudState.bloqueios[reu.nome] = Math.round((atual + somaReu) * 100) / 100;
+                    console.log('[extrairResumoSisbajud] Transferência registrada:', reu.nome, 'R$', somaReu.toFixed(2));
+                } else {
+                    console.log('[extrairResumoSisbajud] Réu sem transferência (ignorado):', reu.nome);
+                }
+            }
+
+            if (segTeveTransferencia && seg.protocolo) {
+                window._sisbajudState.protocolos.add(seg.protocolo);
+                if (!protocolosComTransferencia.includes(seg.protocolo)) {
+                    protocolosComTransferencia.push(seg.protocolo);
+                }
             }
         }
+
+        const protocolo = protocolosComTransferencia.join(', ');
+        console.log('[extrairResumoSisbajud] Ordens encontradas:', protocolosEncontrados.length, protocolosEncontrados, '| Com transferência:', protocolosComTransferencia);
         if (!encontrouBloco) {
             console.warn('[extrairResumoSisbajud] Nenhum bloco de valor reconhecido.');
             console.warn('[extrairResumoSisbajud] Regex utilizada:', blockRegex);
             console.warn('[extrairResumoSisbajud] Texto analisado:', textoFlat);
+        } else if (!encontrouTransferencia) {
+            console.warn('[extrairResumoSisbajud] Réus encontrados, mas nenhum valor transferido (apenas bloqueios sem transferência ou desbloqueios).');
         }
         window._sisbajudState.qtdExtraida++;
         window._sisbajudState.documentosExtraidos = window._sisbajudState.documentosExtraidos || new Set();

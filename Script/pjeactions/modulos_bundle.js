@@ -27730,6 +27730,19 @@ window.SisbRelatorios = {
         }
 
         st('Salvando minuta de Requisição de Informações via API...');
+        var cpfAutorEfetivo = digitos(dadosProc.autor && dadosProc.autor.cpfcnpj);
+        var nomeAutorEfetivo = String((dadosProc.autor && dadosProc.autor.nome) || '').trim();
+        var docsPesquisados = new Set(pessoasPesquisadas.map(function (pp) { return digitos(pp.cpfCnpjPessoaPesquisada); }));
+        if (cpfAutorEfetivo && docsPesquisados.has(cpfAutorEfetivo)) {
+            var passivosDisp = Array.isArray(dadosProc.passivos) ? dadosProc.passivos : [];
+            var recSubst = passivosDisp.find(function (r) { return r && digitos(r.cpfcnpj) && !docsPesquisados.has(digitos(r.cpfcnpj)); })
+                || passivosDisp[0];
+            if (recSubst && digitos(recSubst.cpfcnpj)) {
+                cpfAutorEfetivo = digitos(recSubst.cpfcnpj);
+                nomeAutorEfetivo = String(recSubst.nome || '').trim();
+                log('Autor selecionado como alvo — invertendo exequente para 1ª reclamada:', nomeAutorEfetivo, cpfAutorEfetivo);
+            }
+        }
         var payload = {
             ordemSigilosa: false,
             cpfUsuarioOperador: cpfOperador,
@@ -27738,8 +27751,8 @@ window.SisbRelatorios = {
             nomeTribunal: 'Tribunal Regional do Trabalho da 2ª Região',
             codProcesso: dadosProc.numero,
             tipoAcao: 1,
-            cpfCnpjAutor: dadosProc.autor.cpfcnpj,
-            nomeAutor: dadosProc.autor.nome,
+            cpfCnpjAutor: cpfAutorEfetivo,
+            nomeAutor: nomeAutorEfetivo,
             codJuiz: digitos(juizCpf),
             nomeJuiz: String(juizNome || '').trim(),
             codAssessor: cpfOperador,

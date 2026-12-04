@@ -244,10 +244,36 @@
         return false;
     }
 
+    function _extrairProtocoloDeObj(obj) {
+        if (!obj) return '';
+        if (Array.isArray(obj)) {
+            for (var i = 0; i < obj.length; i++) {
+                var p = _extrairProtocoloDeObj(obj[i]);
+                if (p) return p;
+            }
+            return '';
+        }
+        if (typeof obj === 'object') {
+            var campos = ['protocolo', 'numeroProtocolo', 'codigoProtocolo', 'numero_protocolo', 'protocoloOrdem'];
+            for (var j = 0; j < campos.length; j++) {
+                var v = obj[campos[j]];
+                if (v && String(v).trim()) return String(v).trim();
+            }
+            if (obj.content) {
+                var pc = _extrairProtocoloDeObj(obj.content);
+                if (pc) return pc;
+            }
+            if (obj.resultado) {
+                var pr = _extrairProtocoloDeObj(obj.resultado);
+                if (pr) return pr;
+            }
+        }
+        var m = String(typeof obj === 'string' ? obj : JSON.stringify(obj)).match(/\b(20\d{12,20})\b/);
+        return m ? m[1] : '';
+    }
+
     function _montarRelatorioHtml({ numero, protocolo, itensReq, pesquisadas, semRelacionamento }) {
-        var titulo = protocolo
-            ? 'Dados da Requisição de Informações protocolada (SISBAJUD):'
-            : 'Dados da Requisição de Informações salva (SISBAJUD — sem protocolo):';
+        var titulo = 'Dados da Requisição de Informações (SISBAJUD):';
         var linhas = [
             `<p ${P_STYLE}><strong>${esc(titulo)}</strong></p>`,
             `<p ${P_STYLE}>Número do processo: <strong>${esc(numero)}</strong></p>`,
@@ -385,10 +411,17 @@
             if (!rProt.ok) {
                 throw new Error('Minuta salva (' + codigoMinuta + '), mas falha ao protocolar (HTTP ' + rProt.status + '): ' + String(rProt.text || '').slice(0, 220));
             }
-            st('Consultando protocolo gerado...');
-            var rDet = await _reqSisb('GET', BASE_V1 + '/ordem/minuta/' + codigoMinuta, token);
-            if (rDet.ok && rDet.data && typeof rDet.data === 'object') {
-                protocolo = String(rDet.data.protocolo || rDet.data.numeroProtocolo || rDet.data.numero_protocolo || '').trim();
+            protocolo = _extrairProtocoloDeObj(rProt.data) || _extrairProtocoloDeObj(rProt.text);
+            if (!protocolo) {
+                st('Consultando protocolo gerado...');
+                var rDet = await _reqSisb('GET', BASE_V1 + '/ordem/minuta/' + codigoMinuta, token).catch(function () { return { ok: false }; });
+                if (rDet && rDet.ok) protocolo = _extrairProtocoloDeObj(rDet.data);
+            }
+            if (!protocolo) {
+                var cnjDig = digitos(dadosProc.numero);
+                var urlOrd = BASE_V1 + '/ordem?pageIndex=0&colunaAtiva=dataProtocolo&ordenacaoAsc=false&codProcesso=' + encodeURIComponent(cnjDig) + '&tipoOrdemInicial=2';
+                var rOrd = await _reqSisb('GET', urlOrd, token).catch(function () { return { ok: false }; });
+                if (rOrd && rOrd.ok) protocolo = _extrairProtocoloDeObj(rOrd.data);
             }
         }
 
@@ -406,10 +439,34 @@
         });
         await _copiarHtmlTexto(rel.html, rel.textoPlano);
 
+        var gigsObs = protocolo ? ('xs inff ' + protocolo) : 'xs inff';
+        var gigsOk = false;
+        try {
+            if (window.PjeActionsApi && typeof window.PjeActionsApi.executarAcao === 'function' && dadosProc.idProc) {
+                st('Criando GIGS 2,,' + gigsObs + '...');
+                await window.PjeActionsApi.executarAcao('autogigs', {
+                    tipo: 'prazo',
+                    tipo_atividade: 'Prazo',
+                    prazo: '2',
+                    responsavel: '',
+                    observacao: gigsObs,
+                    salvar: 'sim',
+                }, dadosProc.idProc);
+                gigsOk = true;
+                if (typeof window.PjeActionsApi.atualizarDomParcial === 'function') {
+                    window.PjeActionsApi.atualizarDomParcial(['gigsAtividades'], dadosProc.idProc).catch(function () {});
+                }
+            }
+        } catch (eGigs) {
+            log('Aviso ao criar GIGS', gigsObs, eGigs && eGigs.message || eGigs);
+        }
+
         return {
             ok: true,
             codigoMinuta: codigoMinuta,
             protocolo: protocolo,
+            gigsObs: gigsObs,
+            gigsOk: gigsOk,
             html: rel.html,
             textoPlano: rel.textoPlano,
             pesquisadas: pessoasPesquisadas,
@@ -577,6 +634,15 @@
             var jCpf = optJuiz ? optJuiz.value : '';
             var jNome = optJuiz ? optJuiz.textContent : '';
             var chave = inpChave.value.trim();
+            if (!chave) {
+                statusBox.style.display = 'block';
+                statusBox.style.background = '#fef2f2';
+                statusBox.style.border = '1px solid #fecaca';
+                statusBox.style.color = '#991b1b';
+                statusBox.textContent = '⚠️ Informe a senha do SISBAJUD (1x) para protocolar automaticamente. Ela ficará salva no Tampermonkey.';
+                inpChave.focus();
+                return;
+            }
             if (jCpf) _gmSet(CHAVE_JUIZ, jCpf);
             if (chave) {
                 _gmSet(CHAVE_SENHA, chave);
@@ -610,8 +676,8 @@
                 statusBox.style.border = '1px solid #bbf7d0';
                 statusBox.style.color = '#14532d';
                 statusBox.textContent = (res.protocolo
-                    ? '✅ Protocolada com sucesso! Protocolo: ' + res.protocolo + ' (relatório copiado para a área de transferência)\n\n'
-                    : '✅ Minuta salva (código ' + res.codigoMinuta + '; relatório copiado para a área de transferência)\n\n')
+                    ? '✅ Protocolada! Protocolo: ' + res.protocolo + (res.gigsOk ? ' | GIGS criado: 2,,' + res.gigsObs : '') + ' (relatório copiado)\n\n'
+                    : '✅ Minuta salva (código ' + res.codigoMinuta + (res.gigsOk ? ' | GIGS: 2,,' + res.gigsObs : '') + '; relatório copiado)\n\n')
                     + res.textoPlano;
                 _toast(res.protocolo ? '✅ SISBAJUD DADOS protocolado: ' + res.protocolo : '✅ SISBAJUD DADOS salvo: ' + res.codigoMinuta, '#16a34a', 5500);
             } catch (err) {

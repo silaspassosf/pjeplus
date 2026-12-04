@@ -1123,9 +1123,32 @@
             };
         }
 
-        const modelo = await buscarModelo(cfg.modelo);
-        if (!modelo) throw new Error(`Modelo "${cfg.modelo}" não encontrado`);
-        const html = await obterCorpoModelo(modelo.id, idProc);
+        let html = '';
+        let modeloTitulo = '';
+        const htmlExtra = typeof cfg.htmlConteudo === 'string' ? cfg.htmlConteudo.trim() : '';
+        if (cfg.modelo && String(cfg.modelo).trim()) {
+            const modelo = await buscarModelo(cfg.modelo);
+            if (!modelo) throw new Error(`Modelo "${cfg.modelo}" não encontrado`);
+            modeloTitulo = modelo.titulo || cfg.modelo;
+            const htmlModelo = await obterCorpoModelo(modelo.id, idProc);
+            if (htmlExtra) {
+                const reMarcadorP = /<p\b[^>]*>(?:\s|&nbsp;|<[^>]+>)*--(?:\s|&nbsp;|<[^>]+>)*<\/p>/i;
+                if (reMarcadorP.test(htmlModelo)) {
+                    html = htmlModelo.replace(reMarcadorP, htmlExtra);
+                } else if (htmlModelo.includes('--')) {
+                    html = htmlModelo.replace('--', htmlExtra);
+                } else {
+                    html = `${htmlModelo}${htmlExtra}`;
+                }
+            } else {
+                html = htmlModelo;
+            }
+        } else if (htmlExtra) {
+            html = htmlExtra;
+            modeloTitulo = (cfg.descricao || tipoObj.nomeTipoProcessoDocumento || 'Certidão').trim();
+        } else {
+            throw new Error('Modelo ou conteúdo HTML não informado para anexar');
+        }
 
         const sigiloOn = _sim(cfg.sigilo);
         const metaPayload = {
@@ -1185,7 +1208,7 @@
             ok: true,
             idDoc: metaRes.id,
             tipoArquivo: 'HTML',
-            modelo: modelo.titulo,
+            modelo: modeloTitulo,
             assinarPendente: _sim(cfg.assinar),
             urlConferencia: cfg.abrirAba === false ? null : `${location.origin}/pjekz/processo/${idProc}/documento/anexar`,
         };
@@ -3847,6 +3870,7 @@
         limparRascunhosTimeline,
         listarDestinatariosProcesso,
         resolverDestinatariosPorDocumento,
+        executarAnexar,
         executarAcao,
         executarComVinculos,
         executarPorNome,
@@ -21918,7 +21942,7 @@ console.log('[WORKER_SCRIPT] atalhos.worker.js obsoleto. Lógica importada em at
         }
     }
 
-    function construirHtmlCertidao(itens) {
+    function construirMioloHtmlCertidao(itens) {
         const styleTitulo = 'font-size:12pt;line-height:1.5;margin-left:0 !important;text-align:center;text-indent:4.5cm;';
         const styleCorpo  = 'font-size:12pt;line-height:1.5;margin-left:0 !important;text-align:justify;text-indent:4.5cm;';
         const styleSocio  = 'font-size:12pt;line-height:1.5;margin-left:1cm;text-align:justify;text-indent:4.5cm;';
@@ -21966,8 +21990,77 @@ console.log('[WORKER_SCRIPT] atalhos.worker.js obsoleto. Lógica importada em at
         }
 
         inner += `<p class="corpo" style="${styleCorpo}"><br data-cke-filler="true"></p>`;
+        return inner;
+    }
 
+    function construirHtmlCertidao(itens) {
+        const inner = construirMioloHtmlCertidao(itens);
         return `<div _ngcontent-epf-c262="" aria-label="Conteúdo principal. Alt+F10 para acessar a barra de tarefas" class="area-conteudo ck ck-content ck-editor__editable ck-rounded-corners ck-editor__editable_inline ck-blurred" lang="pt-br" dir="ltr" role="textbox" contenteditable="true">${inner}</div>`;
+    }
+
+    function _construirDescricaoCertidaoInfojud(itens) {
+        const vistos = new Set();
+        const nomes = [];
+        for (const it of (itens || [])) {
+            const nm = String((it && it.nome) || '').trim();
+            if (!nm) continue;
+            const k = nm.toLowerCase();
+            if (vistos.has(k)) continue;
+            vistos.add(k);
+            nomes.push(nm);
+        }
+        return nomes.length ? `Infojud - ${nomes.join(', ')}` : 'Infojud';
+    }
+
+    function _obterConfigBotaoJuntadaInfojud() {
+        try {
+            const cfgAll = window.PjeActionsConfig && typeof window.PjeActionsConfig.load === 'function'
+                ? window.PjeActionsConfig.load()
+                : null;
+            const grupos = (cfgAll && Array.isArray(cfgAll.grupos)) ? cfgAll.grupos : [];
+            const norm = s => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+            let candidato = null;
+            for (const g of grupos) {
+                for (const it of (g.itens || [])) {
+                    if (!it) continue;
+                    const txt = norm(`${it.nm_botao || ''} ${it.descricao || ''} ${it.modelo || ''}`);
+                    if (!txt.includes('infojud')) continue;
+                    const ehAnexar = norm(it.acaoTipo || '') === 'anexar' || norm(g.id || '').includes('anex') || norm(g.nome || '').includes('junt');
+                    if (ehAnexar) return Object.assign({}, it);
+                    if (!candidato) candidato = Object.assign({}, it);
+                }
+            }
+            if (candidato) return candidato;
+        } catch (_) {}
+        return { acaoTipo: 'anexar', tipo: 'Certidão', sigilo: 'não' };
+    }
+
+    async function juntarCertidaoInfojudAutomatico(itens) {
+        const api = window.PjeActionsApi;
+        if (!api || typeof api.executarAnexar !== 'function') {
+            return { ok: false, erro: 'PjeActionsApi.executarAnexar indisponível' };
+        }
+        const mUrl = window.location.pathname.match(/\/processo\/(\d+)\b/);
+        const idProc = (typeof api.getIdProcesso === 'function' ? api.getIdProcesso() : null) || (mUrl ? mUrl[1] : null);
+        if (!idProc) return { ok: false, erro: 'ID do processo não identificado' };
+        if (!itens || !itens.length) return { ok: false, erro: 'Sem itens para certidão' };
+
+        const htmlMiolo = construirMioloHtmlCertidao(itens);
+        const descricao = _construirDescricaoCertidaoInfojud(itens);
+        const cfgBase = _obterConfigBotaoJuntadaInfojud();
+        const cfg = Object.assign({}, cfgBase, {
+            acaoTipo: 'anexar',
+            tipo: cfgBase.tipo || 'Certidão',
+            descricao,
+            htmlConteudo: htmlMiolo,
+            abrirAba: false,
+        });
+
+        const res = await api.executarAnexar(cfg, idProc);
+        if (typeof api.atualizarDomParcial === 'function') {
+            api.atualizarDomParcial(['timeline'], idProc).catch(() => {});
+        }
+        return { ok: Boolean(res && res.ok), idDoc: res && res.idDoc, descricao };
     }
 
     function construirTextoCertidao(itens) {
@@ -22201,16 +22294,31 @@ console.log('[WORKER_SCRIPT] atalhos.worker.js obsoleto. Lógica importada em at
 
         painel.appendChild(corpo);
 
-        // ── Rodapé com botão único: Gerar e Copiar Certidão
+        // ── Rodapé com status de juntada automática + botões
         const rodape = document.createElement('div');
-        rodape.style.cssText = 'padding:10px 14px;background:#f1f8e9;border-top:1px solid #c8e6c9;border-radius:0 0 8px 8px;display:flex;justify-content:flex-end;align-items:center;';
+        rodape.style.cssText = 'padding:10px 14px;background:#f1f8e9;border-top:1px solid #c8e6c9;border-radius:0 0 8px 8px;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;';
+
+        const statusJuntada = document.createElement('span');
+        statusJuntada.style.cssText = 'font-size:12px;font-weight:600;color:#1b5e20;flex:1;min-width:160px;';
+
+        const btnsRodape = document.createElement('div');
+        btnsRodape.style.cssText = 'display:flex;gap:8px;align-items:center;';
+
+        const btnJuntarCertRodape = document.createElement('button');
+        btnJuntarCertRodape.textContent = '📎 Juntar Certidão';
+        btnJuntarCertRodape.title = 'Junta a certidão INFOJUD como minuta de Certidão no processo';
+        btnJuntarCertRodape.style.cssText = `
+            background: #1565c0; color: #fff; border: none; border-radius: 4px;
+            padding: 8px 12px; font-size: 12.5px; font-weight: 700; cursor: pointer;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.15);
+        `;
 
         const btnGerarCertRodape = document.createElement('button');
-        btnGerarCertRodape.textContent = '📜 Gerar e Copiar Certidão';
+        btnGerarCertRodape.textContent = '📜 Copiar Certidão';
         btnGerarCertRodape.title = 'Gera e copia a certidão padronizada de pesquisa INFOJUD para colar no modelo';
         btnGerarCertRodape.style.cssText = `
             background: #2e7d32; color: #fff; border: none; border-radius: 4px;
-            padding: 8px 16px; font-size: 13px; font-weight: 700; cursor: pointer;
+            padding: 8px 12px; font-size: 12.5px; font-weight: 700; cursor: pointer;
             box-shadow: 0 2px 4px rgba(0,0,0,0.15); transition: background 0.15s, transform 0.05s;
         `;
         btnGerarCertRodape.onmouseenter = () => {
@@ -22220,16 +22328,54 @@ console.log('[WORKER_SCRIPT] atalhos.worker.js obsoleto. Lógica importada em at
             if (!btnGerarCertRodape.dataset.copiado) btnGerarCertRodape.style.background = '#2e7d32';
         };
 
+        const obterItensCertidao = () => {
+            if (opts.itensCertidao && opts.itensCertidao.length) return opts.itensCertidao;
+            const out = [];
+            for (const b of blocks) out.push(...extrairItensDeBlocoTexto(b));
+            return out;
+        };
+
+        let juntandoAgora = false;
+        const executarJuntadaCertidao = async ({ silenciosoSeSemApi = false } = {}) => {
+            if (juntandoAgora) return;
+            const itens = obterItensCertidao();
+            if (!itens.length) {
+                if (!silenciosoSeSemApi) mostrarNotificacao('Nenhum dado de endereço para juntar certidão.', '#ff9800');
+                return;
+            }
+            if (!window.PjeActionsApi || typeof window.PjeActionsApi.executarAnexar !== 'function') {
+                if (!silenciosoSeSemApi) mostrarNotificacao('⚠️ PJeActions API indisponível para juntada automática.', '#b45309');
+                return;
+            }
+            juntandoAgora = true;
+            btnJuntarCertRodape.disabled = true;
+            statusJuntada.style.color = '#1565c0';
+            statusJuntada.textContent = '⏳ Juntando certidão...';
+            try {
+                const rJ = await juntarCertidaoInfojudAutomatico(itens);
+                if (rJ.ok) {
+                    statusJuntada.style.color = '#1b5e20';
+                    statusJuntada.textContent = `✅ Juntada: ${rJ.descricao}`;
+                    btnJuntarCertRodape.textContent = '📎 Rejuntar';
+                    mostrarNotificacao(`✅ Certidão juntada: ${rJ.descricao}`, '#2e7d32');
+                } else {
+                    statusJuntada.style.color = '#b45309';
+                    statusJuntada.textContent = `⚠️ ${rJ.erro || 'Não foi possível juntar'}`;
+                }
+            } catch (err) {
+                console.error('[Infojud] Falha ao juntar certidão:', err);
+                statusJuntada.style.color = '#b91c1c';
+                statusJuntada.textContent = `❌ Erro ao juntar: ${err && err.message ? err.message : err}`;
+                mostrarNotificacao(`❌ Erro ao juntar certidão: ${err && err.message ? err.message : err}`, '#c62828');
+            } finally {
+                juntandoAgora = false;
+                btnJuntarCertRodape.disabled = false;
+            }
+        };
+
         let timerFeedbackBtn = null;
         const acaoGerarCertidao = async () => {
-            let itens = [];
-            if (opts.itensCertidao && opts.itensCertidao.length) {
-                itens = opts.itensCertidao;
-            } else {
-                for (const b of blocks) {
-                    itens.push(...extrairItensDeBlocoTexto(b));
-                }
-            }
+            const itens = obterItensCertidao();
 
             if (!itens.length) {
                 mostrarNotificacao('Nenhum dado de endereço para gerar certidão.', '#ff9800');
@@ -22243,7 +22389,7 @@ console.log('[WORKER_SCRIPT] atalhos.worker.js obsoleto. Lógica importada em at
             tentarInserirNoCKEditor(htmlCertidao);
 
             btnGerarCertRodape.dataset.copiado = 'true';
-            btnGerarCertRodape.textContent = 'certidão copiada, basta colar no modelo';
+            btnGerarCertRodape.textContent = '✅ Copiada!';
             btnGerarCertRodape.style.background = '#1b5e20';
 
             mostrarNotificacao('✅ Certidão copiada, basta colar no modelo', '#2e7d32');
@@ -22251,16 +22397,23 @@ console.log('[WORKER_SCRIPT] atalhos.worker.js obsoleto. Lógica importada em at
             if (timerFeedbackBtn) clearTimeout(timerFeedbackBtn);
             timerFeedbackBtn = setTimeout(() => {
                 delete btnGerarCertRodape.dataset.copiado;
-                btnGerarCertRodape.textContent = '📜 Gerar e Copiar Certidão';
+                btnGerarCertRodape.textContent = '📜 Copiar Certidão';
                 btnGerarCertRodape.style.background = '#2e7d32';
             }, 6000);
         };
 
+        btnJuntarCertRodape.onclick = () => executarJuntadaCertidao({ silenciosoSeSemApi: false });
         btnGerarCertRodape.onclick = acaoGerarCertidao;
-        rodape.appendChild(btnGerarCertRodape);
+        btnsRodape.append(btnJuntarCertRodape, btnGerarCertRodape);
+        rodape.append(statusJuntada, btnsRodape);
         painel.appendChild(rodape);
 
         document.body.appendChild(painel);
+
+        // Dispara juntada automática da certidão após a pesquisa (Minutas e Detalhe)
+        if (opts.autoJuntar !== false && obterItensCertidao().length > 0) {
+            executarJuntadaCertidao({ silenciosoSeSemApi: true });
+        }
 
         // ── Collapse
         let recolhido = false;

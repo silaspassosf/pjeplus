@@ -666,9 +666,32 @@
             };
         }
 
-        const modelo = await buscarModelo(cfg.modelo);
-        if (!modelo) throw new Error(`Modelo "${cfg.modelo}" não encontrado`);
-        const html = await obterCorpoModelo(modelo.id, idProc);
+        let html = '';
+        let modeloTitulo = '';
+        const htmlExtra = typeof cfg.htmlConteudo === 'string' ? cfg.htmlConteudo.trim() : '';
+        if (cfg.modelo && String(cfg.modelo).trim()) {
+            const modelo = await buscarModelo(cfg.modelo);
+            if (!modelo) throw new Error(`Modelo "${cfg.modelo}" não encontrado`);
+            modeloTitulo = modelo.titulo || cfg.modelo;
+            const htmlModelo = await obterCorpoModelo(modelo.id, idProc);
+            if (htmlExtra) {
+                const reMarcadorP = /<p\b[^>]*>(?:\s|&nbsp;|<[^>]+>)*--(?:\s|&nbsp;|<[^>]+>)*<\/p>/i;
+                if (reMarcadorP.test(htmlModelo)) {
+                    html = htmlModelo.replace(reMarcadorP, htmlExtra);
+                } else if (htmlModelo.includes('--')) {
+                    html = htmlModelo.replace('--', htmlExtra);
+                } else {
+                    html = `${htmlModelo}${htmlExtra}`;
+                }
+            } else {
+                html = htmlModelo;
+            }
+        } else if (htmlExtra) {
+            html = htmlExtra;
+            modeloTitulo = (cfg.descricao || tipoObj.nomeTipoProcessoDocumento || 'Certidão').trim();
+        } else {
+            throw new Error('Modelo ou conteúdo HTML não informado para anexar');
+        }
 
         const sigiloOn = _sim(cfg.sigilo);
         const metaPayload = {
@@ -728,7 +751,7 @@
             ok: true,
             idDoc: metaRes.id,
             tipoArquivo: 'HTML',
-            modelo: modelo.titulo,
+            modelo: modeloTitulo,
             assinarPendente: _sim(cfg.assinar),
             urlConferencia: cfg.abrirAba === false ? null : `${location.origin}/pjekz/processo/${idProc}/documento/anexar`,
         };
@@ -3390,6 +3413,7 @@
         limparRascunhosTimeline,
         listarDestinatariosProcesso,
         resolverDestinatariosPorDocumento,
+        executarAnexar,
         executarAcao,
         executarComVinculos,
         executarPorNome,

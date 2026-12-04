@@ -25983,53 +25983,16 @@ window.SisbRelatorios = {
         }
     };
 
-    window.extrairResumoSisbajud = async function (opts) {
-        console.log('[extrairResumoSisbajud] Iniciando extração...');
-        opts = opts || {};
-
-        const det = detectarDocIdAtivoSisbajud();
-        if (!det || !det.id) {
-            console.error('[extrairResumoSisbajud] Id do documento não detectado (mat-card-title, timeline ou span).');
-            return false;
-        }
-        const docId = det.id;
-        console.log('[extrairResumoSisbajud] Id do documento detectado:', docId, '(' + det.origem + ')');
-
-        // Proteção contra extração consecutiva acidental do mesmo documento
-        if (window._sisbajudState.documentosExtraidos && window._sisbajudState.documentosExtraidos.has(docId)) {
-            console.warn('[extrairResumoSisbajud] Documento ' + docId + ' já foi extraído anteriormente nesta sessão.');
-            if (typeof window.alert === 'function') {
-                alert('Atenção: O documento Id ' + docId + ' já foi extraído nesta sessão.\nSelecione outro documento na timeline antes de clicar em "Extrair próxima".');
-            }
-            return false;
-        }
-
-        let res;
-        try {
-            if (typeof window.pjeExtrairApi !== 'function') {
-                throw new Error('window.pjeExtrairApi não está disponível');
-            }
-            res = await window.pjeExtrairApi(docId, opts);
-            console.log('[extrairResumoSisbajud] Resultado bruto da API:', res);
-        } catch (e) {
-            console.error('[extrairResumoSisbajud] Erro na chamada da API:', e);
-            return false;
-        }
-        if (!res || !res.sucesso) {
-            console.error('[extrairResumoSisbajud] API retornou falha:', res);
-            return false;
-        }
-        const textoDocumento = String(res.conteudo_bruto || res.conteudo || '').trim();
-        if (!textoDocumento) {
-            console.error('[extrairResumoSisbajud] API retornou sucesso, mas sem texto.', res);
-            return false;
-        }
-        console.log('[extrairResumoSisbajud] Texto bruto recebido:', textoDocumento);
-        const textoFlat = textoDocumento
+    function _processarTextoSisbajud(textoDocumento, docId) {
+        const textoFlat = String(textoDocumento || '')
             .replace(/\r\n|\r|\n/g, ' ')
             .replace(/\s{2,}/g, ' ')
             .trim();
+        if (!textoFlat) {
+            return { ok: false, motivo: 'sem_texto' };
+        }
         console.log('[extrairResumoSisbajud] Texto planificado:', textoFlat);
+
         // Um PDF compilado pode trazer varias ordens, cada uma com seu cabecalho
         // "Número do protocolo:". Segmentamos por protocolo e, dentro de cada
         // protocolo, por réu, somando APENAS valores de "Transferência de Valor(es)".
@@ -26046,8 +26009,7 @@ window.SisbRelatorios = {
                 });
             }
         } else {
-            const avulso = textoFlat.match(/protocolo\s*[:#]?\s*(\d{10,20})/i) ||
-                textoFlat.match(/\b(\d{14,16})\b/);
+            const avulso = textoFlat.match(/protocolo\s*[:#]?\s*(\d{10,20})/i);
             segmentos.push({
                 protocolo: avulso ? (avulso[1] || avulso[0]) : '',
                 trecho: textoFlat
@@ -26062,8 +26024,13 @@ window.SisbRelatorios = {
         // sem atravessar para outra ordem (Bloqueio/Desbloqueio/Transferência).
         const transfRegex = /Transfer[eê]ncia\s+de\s+Valor(?:es)?\b(?:(?!(?:Desbloqueio|Bloqueio|Transfer[eê]ncia)\s+de\s+Valor)[\s\S]){0,350}?R\$\s*([\d\.,]+)/gi;
 
+        const temAssinaturaSisbajud = protoMatches.length > 0
+            || /sisbajud|ordem\s+judicial\s+de\s+bloqueio|detalhamento\s+de\s+ordem|transfer[eê]ncia\s+de\s+valor(?:es)?/i.test(textoFlat);
+
         let encontrouBloco = false;
         let encontrouTransferencia = false;
+        const novosBloqueios = {};
+        const novosProtocolos = new Set();
 
         for (const seg of segmentos) {
             if (seg.protocolo && !protocolosEncontrados.includes(seg.protocolo)) {
@@ -26109,8 +26076,8 @@ window.SisbRelatorios = {
                 if (somaReu > 0) {
                     encontrouTransferencia = true;
                     segTeveTransferencia = true;
-                    const atual = window._sisbajudState.bloqueios[reu.nome] || 0;
-                    window._sisbajudState.bloqueios[reu.nome] = Math.round((atual + somaReu) * 100) / 100;
+                    const atual = novosBloqueios[reu.nome] || 0;
+                    novosBloqueios[reu.nome] = Math.round((atual + somaReu) * 100) / 100;
                     console.log('[extrairResumoSisbajud] Transferência registrada:', reu.nome, 'R$', somaReu.toFixed(2));
                 } else {
                     console.log('[extrairResumoSisbajud] Réu sem transferência (ignorado):', reu.nome);
@@ -26118,27 +26085,192 @@ window.SisbRelatorios = {
             }
 
             if (segTeveTransferencia && seg.protocolo) {
-                window._sisbajudState.protocolos.add(seg.protocolo);
+                novosProtocolos.add(seg.protocolo);
                 if (!protocolosComTransferencia.includes(seg.protocolo)) {
                     protocolosComTransferencia.push(seg.protocolo);
                 }
             }
         }
 
+        if (!temAssinaturaSisbajud && !encontrouBloco) {
+            console.warn('[extrairResumoSisbajud] Documento não parece ser relatório SISBAJUD.');
+            return { ok: false, motivo: 'nao_sisbajud' };
+        }
+
+        for (const nomeReu in novosBloqueios) {
+            const atual = window._sisbajudState.bloqueios[nomeReu] || 0;
+            window._sisbajudState.bloqueios[nomeReu] = Math.round((atual + novosBloqueios[nomeReu]) * 100) / 100;
+        }
+        novosProtocolos.forEach(function (p) { window._sisbajudState.protocolos.add(p); });
+
         const protocolo = protocolosComTransferencia.join(', ');
         console.log('[extrairResumoSisbajud] Ordens encontradas:', protocolosEncontrados.length, protocolosEncontrados, '| Com transferência:', protocolosComTransferencia);
         if (!encontrouBloco) {
             console.warn('[extrairResumoSisbajud] Nenhum bloco de valor reconhecido.');
-            console.warn('[extrairResumoSisbajud] Regex utilizada:', blockRegex);
-            console.warn('[extrairResumoSisbajud] Texto analisado:', textoFlat);
         } else if (!encontrouTransferencia) {
             console.warn('[extrairResumoSisbajud] Réus encontrados, mas nenhum valor transferido (apenas bloqueios sem transferência ou desbloqueios).');
         }
         window._sisbajudState.qtdExtraida++;
         window._sisbajudState.documentosExtraidos = window._sisbajudState.documentosExtraidos || new Set();
-        window._sisbajudState.documentosExtraidos.add(docId);
+        if (docId) window._sisbajudState.documentosExtraidos.add(docId);
         console.log('[extrairResumoSisbajud] Ordem processada:', protocolo, window._sisbajudState);
-        return true;
+        return { ok: true, protocolo, protocolosEncontrados, protocolosComTransferencia };
+    }
+
+    async function _extrairTextoPdfLocal(file) {
+        const pdfLib = (typeof pdfjsLib !== 'undefined' && pdfjsLib) || window.pdfjsLib;
+        if (!pdfLib || typeof pdfLib.getDocument !== 'function') {
+            throw new Error('pdf.js indisponível para leitura de PDF local');
+        }
+        const buf = await file.arrayBuffer();
+        const pdf = await pdfLib.getDocument({ data: new Uint8Array(buf), disableWorker: true }).promise;
+        const paginas = [];
+        for (let p = 1; p <= pdf.numPages; p++) {
+            const page = await pdf.getPage(p);
+            const tc = await page.getTextContent();
+            const txt = (tc.items || []).map(function (it) { return it && it.str ? it.str : ''; }).join(' ');
+            paginas.push(txt);
+        }
+        return paginas.join('\n');
+    }
+
+    function _selecionarPdfsLocaisSisbajud() {
+        return new Promise(function (resolve) {
+            const input = document.createElement('input');
+            input.type = 'file';
+            input.accept = '.pdf,application/pdf';
+            input.multiple = true;
+            input.style.cssText = 'position:fixed;top:-9999px;left:-9999px;opacity:0;';
+            let resolvido = false;
+            const finalizar = function (arquivos) {
+                if (resolvido) return;
+                resolvido = true;
+                window.removeEventListener('focus', onFocusRetorno, true);
+                if (input.parentNode) input.parentNode.removeChild(input);
+                resolve(arquivos);
+            };
+            const onFocusRetorno = function () {
+                setTimeout(function () {
+                    if (!resolvido) finalizar(Array.from(input.files || []));
+                }, 400);
+            };
+            input.addEventListener('change', function () {
+                finalizar(Array.from(input.files || []));
+            });
+            input.addEventListener('cancel', function () {
+                finalizar([]);
+            });
+            window.addEventListener('focus', onFocusRetorno, true);
+            document.body.appendChild(input);
+            input.click();
+        });
+    }
+
+    function _gerarHtmlResumoSisbajud() {
+        var _st = window._sisbajudState;
+        var protocolosStr = Array.from(_st.protocolos).join(', ');
+        var pJustifyImp = 'class="corpo" style="font-size:12pt;line-height:1.5;margin-left:0 !important;text-align:justify !important;text-indent:4.5cm;"';
+
+        var saida = "";
+        saida += "<p " + pJustifyImp + ">Ordens com bloqueio: <strong>" + (protocolosStr || "Nenhuma") + "</strong></p>";
+        saida += "<p " + pJustifyImp + ">Discriminação de partes e respectivos valores totais<u> já transferidos à conta do juízo</u>:</p>";
+
+        var somaTotal = 0;
+        for (var nome in _st.bloqueios) {
+            var num = _st.bloqueios[nome];
+            somaTotal += num;
+            var valFormatado = num.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+            saida += "<p " + pJustifyImp + ">-" + nome + " - R$ " + valFormatado + "</p>";
+        }
+
+        var totalFormatado = somaTotal.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+        saida += "<p " + pJustifyImp + ">(total de bloqueios esperado na conta judicial, sem considerar atualizações = R$ <strong>" + totalFormatado + "</strong>)</p>";
+
+        return saida
+            .replace(/^(\s|<br\s*\/?>|&nbsp;|<p[^>]*>\s*<\/p>)+/i, '')
+            .replace(/(\s|<br\s*\/?>|&nbsp;|<p[^>]*>\s*<\/p>)+$/i, '');
+    }
+
+    function _limparEstadoSisbajud() {
+        window._sisbajudState.qtdExtraida = 0;
+        window._sisbajudState.protocolos = new Set();
+        window._sisbajudState.bloqueios = {};
+        if (window._sisbajudState.documentosExtraidos) {
+            window._sisbajudState.documentosExtraidos.clear();
+        }
+    }
+
+    function _notificarSisbajud(msg, cor) {
+        if (window.PjeActionsUI && typeof window.PjeActionsUI.mostrarToast === 'function') {
+            window.PjeActionsUI.mostrarToast(msg, cor || '#15803d', 4500);
+        } else if (typeof window.showToast === 'function') {
+            window.showToast(msg, cor || '#15803d', 4500);
+        } else {
+            console.log('[Sisbajud]', msg);
+        }
+    }
+
+    function _finalizarResumoSisbajud(btnFinalizar, containerEx) {
+        var saida = _gerarHtmlResumoSisbajud();
+        var okCopy = copyToClipboardHtml(saida);
+        if (okCopy) {
+            if (btnFinalizar) btnFinalizar.innerText = 'Copiado!';
+            _limparEstadoSisbajud();
+            _notificarSisbajud('✅ Resumo SISBAJUD extraído e copiado para a área de transferência!', '#15803d');
+            if (containerEx) {
+                setTimeout(function () { containerEx.remove(); }, 2000);
+            }
+            return true;
+        }
+        alert('Falha ao copiar html. Verifique o console.');
+        console.log(saida);
+        return false;
+    }
+
+    window.extrairResumoSisbajud = async function (opts) {
+        console.log('[extrairResumoSisbajud] Iniciando extração...');
+        opts = opts || {};
+
+        const det = detectarDocIdAtivoSisbajud();
+        if (!det || !det.id) {
+            console.warn('[extrairResumoSisbajud] Id do documento não detectado (mat-card-title, timeline ou span).');
+            return opts.retornarDetalhe ? { ok: false, motivo: 'sem_doc' } : false;
+        }
+        const docId = det.id;
+        console.log('[extrairResumoSisbajud] Id do documento detectado:', docId, '(' + det.origem + ')');
+
+        // Proteção contra extração consecutiva acidental do mesmo documento
+        if (window._sisbajudState.documentosExtraidos && window._sisbajudState.documentosExtraidos.has(docId)) {
+            console.warn('[extrairResumoSisbajud] Documento ' + docId + ' já foi extraído anteriormente nesta sessão.');
+            if (typeof window.alert === 'function') {
+                alert('Atenção: O documento Id ' + docId + ' já foi extraído nesta sessão.\nSelecione outro documento na timeline antes de clicar em "Extrair próxima".');
+            }
+            return opts.retornarDetalhe ? { ok: false, motivo: 'ja_extraido' } : false;
+        }
+
+        let res;
+        try {
+            if (typeof window.pjeExtrairApi !== 'function') {
+                throw new Error('window.pjeExtrairApi não está disponível');
+            }
+            res = await window.pjeExtrairApi(docId, opts);
+            console.log('[extrairResumoSisbajud] Resultado bruto da API:', res);
+        } catch (e) {
+            console.error('[extrairResumoSisbajud] Erro na chamada da API:', e);
+            return opts.retornarDetalhe ? { ok: false, motivo: 'erro_api' } : false;
+        }
+        if (!res || !res.sucesso) {
+            console.error('[extrairResumoSisbajud] API retornou falha:', res);
+            return opts.retornarDetalhe ? { ok: false, motivo: 'erro_api' } : false;
+        }
+        const textoDocumento = String(res.conteudo_bruto || res.conteudo || '').trim();
+        if (!textoDocumento) {
+            console.error('[extrairResumoSisbajud] API retornou sucesso, mas sem texto.', res);
+            return opts.retornarDetalhe ? { ok: false, motivo: 'nao_sisbajud' } : false;
+        }
+        console.log('[extrairResumoSisbajud] Texto bruto recebido:', textoDocumento);
+        const proc = _processarTextoSisbajud(textoDocumento, docId);
+        return opts.retornarDetalhe ? proc : Boolean(proc && proc.ok);
     };
 
     function copyToClipboardHtml(content) {
@@ -26204,7 +26336,38 @@ window.SisbRelatorios = {
         }
         
         try {
-            var ok = await window.extrairResumoSisbajud();
+            var resExt = await window.extrairResumoSisbajud({ retornarDetalhe: true });
+            var ok = Boolean(resExt && resExt.ok);
+
+            if (!ok && resExt && (resExt.motivo === 'nao_sisbajud' || resExt.motivo === 'sem_doc')) {
+                if (btnAcaoOficial) btnAcaoOficial.innerText = 'Selecionar PDF...';
+                _notificarSisbajud('📄 Documento atual não é SISBAJUD — selecione o(s) PDF(s) do PC...', '#1d4ed8');
+                var arquivos = await _selecionarPdfsLocaisSisbajud();
+                if (!arquivos || !arquivos.length) {
+                    _restaurarBotaoSisbajud(btnAcaoOficial, filhosOriginais);
+                    return;
+                }
+                if (btnAcaoOficial) btnAcaoOficial.innerText = 'Lendo PDF...';
+                var extraidosPdf = 0;
+                for (var fIdx = 0; fIdx < arquivos.length; fIdx++) {
+                    var arq = arquivos[fIdx];
+                    try {
+                        var textoPdf = await _extrairTextoPdfLocal(arq);
+                        var rPdf = _processarTextoSisbajud(textoPdf, 'pdf_local:' + arq.name + ':' + arq.lastModified);
+                        if (rPdf && rPdf.ok) extraidosPdf++;
+                    } catch (errPdf) {
+                        console.error('[Sisbajud] Erro ao ler PDF local:', arq && arq.name, errPdf);
+                    }
+                }
+                _restaurarBotaoSisbajud(btnAcaoOficial, filhosOriginais);
+                if (extraidosPdf > 0) {
+                    _finalizarResumoSisbajud(null, document.getElementById('sisbajud-botoes-extras'));
+                } else {
+                    _notificarSisbajud('⚠️ Nenhum dado SISBAJUD reconhecido no(s) PDF(s) selecionado(s).', '#b45309');
+                }
+                return;
+            }
+
             if (ok) {
                 var st = window._sisbajudState;
                 _restaurarBotaoSisbajud(btnAcaoOficial, filhosOriginais);
@@ -26254,47 +26417,7 @@ window.SisbRelatorios = {
                     });
                     
                     btnFinalizar.addEventListener('click', function() {
-                        var _st = window._sisbajudState;
-                        var protocolosStr = Array.from(_st.protocolos).join(', ');
-                        
-                        var pJustifyImp = 'class="corpo" style="font-size:12pt;line-height:1.5;margin-left:0 !important;text-align:justify !important;text-indent:4.5cm;"';
-                        
-                        var saida = "";
-                        saida += "<p " + pJustifyImp + ">Ordens com bloqueio: <strong>" + (protocolosStr || "Nenhuma") + "</strong></p>";
-                        saida += "<p " + pJustifyImp + ">Discriminação de partes e respectivos valores totais<u> já transferidos à conta do juízo</u>:</p>";
-                        
-                        var somaTotal = 0;
-                        for (var nome in _st.bloqueios) {
-                            var num = _st.bloqueios[nome];
-                            somaTotal += num;
-                            var valFormatado = num.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-                            saida += "<p " + pJustifyImp + ">-" + nome + " - R$ " + valFormatado + "</p>";
-                        }
-                        
-                        var totalFormatado = somaTotal.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-                        saida += "<p " + pJustifyImp + ">(total de bloqueios esperado na conta judicial, sem considerar atualizações = R$ <strong>" + totalFormatado + "</strong>)</p>";
-
-                        // Limpa linhas vazias antes e depois do texto
-                        saida = saida
-                            .replace(/^(\s|<br\s*\/?>|&nbsp;|<p[^>]*>\s*<\/p>)+/i, '')
-                            .replace(/(\s|<br\s*\/?>|&nbsp;|<p[^>]*>\s*<\/p>)+$/i, '');
-
-                        var okCopy = copyToClipboardHtml(saida);
-                        if (okCopy) {
-                            btnFinalizar.innerText = 'Copiado!';
-                            window._sisbajudState.qtdExtraida = 0;
-                            window._sisbajudState.protocolos = new Set();
-                            window._sisbajudState.bloqueios = {};
-                            if (window._sisbajudState.documentosExtraidos) {
-                                window._sisbajudState.documentosExtraidos.clear();
-                            }
-                            setTimeout(function() {
-                                containerEx.remove();
-                            }, 2000);
-                        } else {
-                            alert('Falha ao copiar html. Verifique o console.');
-                            console.log(saida);
-                        }
+                        _finalizarResumoSisbajud(btnFinalizar, containerEx);
                     });
                     
                     containerEx.appendChild(btnExtrairProx);

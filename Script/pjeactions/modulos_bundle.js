@@ -11346,7 +11346,6 @@
         }
         selEtapa2.addEventListener('change', syncEtapa2UI);
         renderCondicoes();
-        syncEtapa2UI();
         box2.append(tit2, selEtapa2, selRotina, petBox, inpFiltro);
 
         // Etapa 3+ (Ações PJeActions / Módulos — sem limite)
@@ -11392,6 +11391,9 @@
 
             const card = document.createElement('div');
             card.style.cssText = 'width:min(740px,96vw);max-height:86vh;background:#fff;border-radius:12px;box-shadow:0 24px 60px rgba(0,0,0,.38);display:flex;flex-direction:column;overflow:hidden;font-family:system-ui,-apple-system,sans-serif;';
+            card.setAttribute('role', 'dialog');
+            card.setAttribute('aria-modal', 'true');
+            card.setAttribute('aria-label', 'Selecionar ação ou módulo');
 
             const hdrP = document.createElement('div');
             hdrP.style.cssText = 'padding:12px 16px;background:#0f172a;color:#fff;display:flex;align-items:center;justify-content:space-between;gap:10px;';
@@ -11409,6 +11411,7 @@
 
             const inpBusca = document.createElement('input');
             inpBusca.type = 'search';
+            inpBusca.setAttribute('aria-label', 'Buscar ação por termos');
             inpBusca.placeholder = '🔍 Buscar por nome, tipo ou grupo (ex.: rascunho, despacho, gigs, pec, sisbajud)...';
             inpBusca.style.cssText = 'width:100%;box-sizing:border-box;padding:9px 12px;border:1.5px solid #93c5fd;border-radius:8px;font:500 13px system-ui;background:#fff;color:#0f172a;outline:none;';
 
@@ -11534,7 +11537,10 @@
                 }
             }
 
-            inpBusca.addEventListener('input', () => renderListaPicker());
+            inpBusca.addEventListener('input', () => {
+                grupoAtivo = '__todos__';
+                renderListaPicker();
+            });
             barBusca.append(inpBusca, chipsRow);
             card.append(hdrP, barBusca, bodyP);
             ov.appendChild(card);
@@ -11548,7 +11554,7 @@
             if (!acoesState.length) {
                 const vz = document.createElement('div');
                 if (selEtapa2.value === 'ler_rascunho_timeline') {
-                    vz.textContent = 'Com "Reconhecer rascunho na timeline", a tarefa respectiva já abre automaticamente em segundo plano. Você também pode clicar em "➕ Adicionar ação" para escolher "📂 Abrir tarefa do rascunho" ou encadear ações extras.';
+                    vz.textContent = 'Sem ações configuradas, a tarefa do rascunho abre automaticamente quando houver URL. Para encadear outras ações e também abrir a tarefa, adicione primeiro "📂 Abrir tarefa do rascunho".';
                 } else if (selEtapa2.value === 'ler_ultima_peticao' && modoPetState === 'grupo') {
                     vz.textContent = 'O Grupo em cascata já dispara os botões PJeActions de cada regra casada. Você pode adicionar ações extras aqui se desejar.';
                 } else {
@@ -11660,7 +11666,7 @@
                 },
             });
         };
-        renderAcoesModal();
+        syncEtapa2UI();
         box3.append(hdr3, listaAcoesEl);
 
         body.append(rowTopo, box1, box2, box3);
@@ -21276,6 +21282,7 @@ console.log('[WORKER_SCRIPT] atalhos.worker.js obsoleto. Lógica importada em at
 
         async function executarExtracaoMinutasApi() {
             let pendentesAjuste = 0;
+            const docsParaCorrecaoAuto = [];
             try {
                 // Carrega mapa de partes da API do PJe (idPessoa + endereço padrão registrado)
                 const mapaPartesApi = await _carregarMapaPartesApi();
@@ -21368,7 +21375,10 @@ console.log('[WORKER_SCRIPT] atalhos.worker.js obsoleto. Lógica importada em at
                             }
                         }
                     } else {
-                        if (linhasDoc.length >= 2) pendentesAjuste++;
+                        if (linhasDoc.length >= 2) {
+                            pendentesAjuste++;
+                            if (!docsParaCorrecaoAuto.includes(doc)) docsParaCorrecaoAuto.push(doc);
+                        }
                         if (linhaPrincipal) linhaPrincipal.style.backgroundColor = '#ffe082';
 
                         if (!dadosRelatorioKeys.has(doc)) {
@@ -21429,11 +21439,24 @@ console.log('[WORKER_SCRIPT] atalhos.worker.js obsoleto. Lógica importada em at
                     }
                 }
 
-                const msgFinal = pendentesAjuste > 0
-                    ? `Infojud concluído! ${pendentesAjuste} destinatário(s) com endereço diferente — pronto para Infojud Correção.`
-                    : 'Infojud concluído! Todos os endereços coincidem (API = INFOJUD).';
-                mostrarNotificacao(msgFinal, '#2e7d32', false);
                 exibirRelatorioFinal();
+
+                if (docsParaCorrecaoAuto.length > 0) {
+                    mostrarNotificacao(
+                        `Infojud concluído! Aplicando correção automática em ${docsParaCorrecaoAuto.length} destinatário(s) com 2 cópias...`,
+                        '#0288d1',
+                        true
+                    );
+                    MODO_EXECUCAO = 'COMPLETO';
+                    filaDocs = docsParaCorrecaoAuto.slice();
+                    atual = 0;
+                    await processarFilaAjuste();
+                } else {
+                    const msgFinal = pendentesAjuste > 0
+                        ? `Infojud concluído! ${pendentesAjuste} destinatário(s) com endereço diferente.`
+                        : 'Infojud concluído! Todos os endereços coincidem (API = INFOJUD).';
+                    mostrarNotificacao(msgFinal, '#2e7d32', false);
+                }
             } finally {
                 rodando = false;
             }

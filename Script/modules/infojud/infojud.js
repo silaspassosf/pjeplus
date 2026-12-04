@@ -999,6 +999,7 @@
 
         async function executarExtracaoMinutasApi() {
             let pendentesAjuste = 0;
+            const docsParaCorrecaoAuto = [];
             try {
                 // Carrega mapa de partes da API do PJe (idPessoa + endereço padrão registrado)
                 const mapaPartesApi = await _carregarMapaPartesApi();
@@ -1091,7 +1092,10 @@
                             }
                         }
                     } else {
-                        if (linhasDoc.length >= 2) pendentesAjuste++;
+                        if (linhasDoc.length >= 2) {
+                            pendentesAjuste++;
+                            if (!docsParaCorrecaoAuto.includes(doc)) docsParaCorrecaoAuto.push(doc);
+                        }
                         if (linhaPrincipal) linhaPrincipal.style.backgroundColor = '#ffe082';
 
                         if (!dadosRelatorioKeys.has(doc)) {
@@ -1152,11 +1156,24 @@
                     }
                 }
 
-                const msgFinal = pendentesAjuste > 0
-                    ? `Infojud concluído! ${pendentesAjuste} destinatário(s) com endereço diferente — pronto para Infojud Correção.`
-                    : 'Infojud concluído! Todos os endereços coincidem (API = INFOJUD).';
-                mostrarNotificacao(msgFinal, '#2e7d32', false);
                 exibirRelatorioFinal();
+
+                if (docsParaCorrecaoAuto.length > 0) {
+                    mostrarNotificacao(
+                        `Infojud concluído! Aplicando correção automática em ${docsParaCorrecaoAuto.length} destinatário(s) com 2 cópias...`,
+                        '#0288d1',
+                        true
+                    );
+                    MODO_EXECUCAO = 'COMPLETO';
+                    filaDocs = docsParaCorrecaoAuto.slice();
+                    atual = 0;
+                    await processarFilaAjuste();
+                } else {
+                    const msgFinal = pendentesAjuste > 0
+                        ? `Infojud concluído! ${pendentesAjuste} destinatário(s) com endereço diferente.`
+                        : 'Infojud concluído! Todos os endereços coincidem (API = INFOJUD).';
+                    mostrarNotificacao(msgFinal, '#2e7d32', false);
+                }
             } finally {
                 rodando = false;
             }

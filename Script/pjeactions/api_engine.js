@@ -3167,7 +3167,165 @@
         return destLista;
     }
 
+    // ── Camada API: etiquetas (chips), post-its, expedientes, partes, audiências ──
+    // Espelha PjeApiClient (Fix/variaveis.py): etiquetas_processo / remover_etiqueta / postits / criar_postit /
+    // expedientes_processo / partes / documento_por_id / data_proxima_audiencia / buscar_processos_conhecimento_dom.
+    function _dadosLista(d) {
+        if (Array.isArray(d)) return d;
+        if (d && typeof d === 'object') {
+            for (const k of ['resultado', 'content']) if (Array.isArray(d[k])) return d[k];
+        }
+        return [];
+    }
+
+    function _nomeEtiqueta(e) {
+        return String((e && (e.nome || e.nomeEtiqueta || (e.etiqueta && e.etiqueta.nome))) || '');
+    }
+
+    function _idEtiqueta(e) {
+        return (e && (e.id || e.idEtiqueta || (e.etiqueta && e.etiqueta.id))) || null;
+    }
+
+    async function listarEtiquetasProcesso(idProc) {
+        const r = await pjeFetch(`/pje-etiquetas-api/api/processos/${idProc}/etiquetas`);
+        return _dadosLista(r.data);
+    }
+
+    // nomesAlvo: lista de nomes (comparação sem acento/caixa, por igualdade). Retorna { removidas:[nomes], falhas:[nomes] }.
+    async function removerEtiquetasPorNome(idProc, nomesAlvo) {
+        const alvos = new Set((nomesAlvo || []).map(_norm));
+        const lista = await listarEtiquetasProcesso(idProc);
+        const removidas = [];
+        const falhas = [];
+        for (const e of lista) {
+            const nm = _nomeEtiqueta(e);
+            const idEt = _idEtiqueta(e);
+            if (!idEt || !alvos.has(_norm(nm))) continue;
+            try {
+                await pjeFetch(`/pje-etiquetas-api/api/processos/${idProc}/etiquetas/${idEt}`, { method: 'DELETE' });
+                removidas.push(nm);
+            } catch (_) {
+                falhas.push(nm);
+            }
+        }
+        return { removidas, falhas, total: lista.length };
+    }
+
+    async function listarPostits(idProc) {
+        const r = await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/postits/`);
+        return _dadosLista(r.data);
+    }
+
+    // POST no mesmo recurso do GET (/postits). Corpo espelha o GET: titulo, textoPostit, instancia, idOrgaoJulgador.
+    async function criarPostit(idProc, titulo, textoPostit) {
+        const pid = Number(idProc);
+        let idOj = null;
+        try {
+            const rp = await pjeFetch(`/pje-comum-api/api/processos/id/${pid}`);
+            const dp = rp && rp.data;
+            idOj = dp && ((dp.orgaoJulgador && dp.orgaoJulgador.id) || dp.idOrgaoJulgador);
+        } catch (_) {}
+        const body = {
+            processo: { id: pid },
+            instancia: 1,
+            titulo: String(titulo || '').slice(0, 100),
+            textoPostit: String(textoPostit || '').slice(0, 200),
+        };
+        if (idOj) body.idOrgaoJulgador = Number(idOj);
+        return pjeFetch(`/pje-comum-api/api/processos/id/${pid}/postits/`, { method: 'POST', body });
+    }
+
+    async function listarExpedientesProcesso(idProc, tamanhoPagina = 100) {
+        const todos = [];
+        for (let pagina = 1; pagina <= 50; pagina++) {
+            let lista = [];
+            try {
+                const r = await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/expedientes`, {
+                    params: { pagina, tamanhoPagina, instancia: 1 },
+                });
+                lista = _dadosLista(r.data);
+            } catch (_) { break; }
+            todos.push(...lista);
+            if (lista.length < tamanhoPagina) break;
+        }
+        return todos;
+    }
+
+    async function listarPartesProcesso(idProc) {
+        const r = await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/partes`);
+        return r.data || {};
+    }
+
+    async function documentoPorId(idProc, idDoc) {
+        if (!idDoc) return null;
+        try {
+            const r = await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/documentos/id/${idDoc}`, {
+                params: { incluirAssinatura: 'false', incluirAnexos: 'false', incluirMovimentos: 'false', incluirApreciacao: 'false' },
+            });
+            return r.data || null;
+        } catch (_) { return null; }
+    }
+
+    async function proximaAudienciaIso(idProc) {
+        try {
+            const r = await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/audiencias`);
+            for (const a of _dadosLista(r.data)) {
+                if (!a || typeof a !== 'object') continue;
+                const st = _norm(a.status || a.statusDescricao || a.situacao || '');
+                if (st.includes('cancel')) continue;
+                const v = a.dataInicio || a.dataHoraInicio;
+                if (v) return String(v);
+            }
+        } catch (_) {}
+        return null;
+    }
+
+    // Processos da fase Conhecimento que carregam algum dos chips (ids) informados. Mesmo critério de
+    // PjeApiClient.buscar_processos_conhecimento_dom (chips 274/275/302 = DOM).
+    async function buscarProcessosConhecimentoComChips(idsChip, { tamanhoPagina = 100, maxPaginas = 200 } = {}) {
+        const alvo = new Set((idsChip || []).map(Number));
+        const todos = [];
+        for (let pagina = 1; pagina <= maxPaginas; pagina++) {
+            const r = await pjeFetch('/pje-comum-api/api/agrupamentotarefas/processos/todos', {
+                method: 'PATCH',
+                body: {
+                    pagina, tamanhoPagina, subCaixa: null, tipoAtividade: null, processos: null,
+                    nomeConclusoMagistrado: null, usuarioResponsavel: null,
+                    faseProcessualString: ['Conhecimento'], numeroProcesso: null,
+                },
+            });
+            const lista = _dadosLista(r.data);
+            todos.push(...lista);
+            if (lista.length < tamanhoPagina) break;
+        }
+        const mapa = new Map();
+        for (let i = 0; i < todos.length; i += 100) {
+            const ids = todos.slice(i, i + 100).map(p => p.id).filter(Boolean);
+            if (!ids.length) continue;
+            try {
+                const r = await pjeFetch('/pje-etiquetas-api/api/etiquetas/etiquetasprocessos', {
+                    method: 'POST', body: { idsProcesso: ids },
+                });
+                for (const it of _dadosLista(r.data)) {
+                    if (it && it.idProcesso != null) {
+                        mapa.set(it.idProcesso, (it.etiquetas || []).map(e => Number(e.id)).filter(Boolean));
+                    }
+                }
+            } catch (_) {}
+        }
+        return todos.filter(p => (mapa.get(p.id) || []).some(id => alvo.has(id)));
+    }
+
     window.PjeActionsApi = {
+        listarEtiquetasProcesso,
+        removerEtiquetasPorNome,
+        listarPostits,
+        criarPostit,
+        listarExpedientesProcesso,
+        listarPartesProcesso,
+        documentoPorId,
+        proximaAudienciaIso,
+        buscarProcessosConhecimentoComChips,
         getIdProcesso,
         getFaseProcesso,
         getTimelineCacheada,

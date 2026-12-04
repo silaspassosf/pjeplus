@@ -2272,7 +2272,62 @@
                 btnConfigTri
             );
 
-            secRobo.grid.append(cardRotPet, cardRotTri);
+            const btnConfigDom = document.createElement('button');
+            btnConfigDom.type = 'button';
+            btnConfigDom.textContent = '⚙️';
+            btnConfigDom.title = 'Configurar regras da Rotina Domicílio Eletrônico';
+            btnConfigDom.style.cssText = 'padding:3px 6px;border:1px solid #cbd5e1;border-radius:5px;background:#fff;font:11px system-ui;cursor:pointer;';
+            btnConfigDom.onclick = () => {
+                if (window.PjeDom && typeof window.PjeDom.abrirModalConfig === 'function') {
+                    window.PjeDom.abrirModalConfig(() => render());
+                } else {
+                    mostrarToast('⚠️ Módulo Domicílio Eletrônico não carregado.', '#b45309', 3500);
+                }
+            };
+
+            const btnLoteDom = document.createElement('button');
+            btnLoteDom.type = 'button';
+            btnLoteDom.textContent = '📦';
+            btnLoteDom.title = 'Executar em LOTE (Conhecimento + chips DOM) — Shift+clique = só simular';
+            btnLoteDom.style.cssText = 'padding:3px 6px;border:1px solid #cbd5e1;border-radius:5px;background:#fff;font:11px system-ui;cursor:pointer;';
+            btnLoteDom.onclick = async (ev) => {
+                if (!window.PjeDom || typeof window.PjeDom.executarLote !== 'function') {
+                    mostrarToast('⚠️ Módulo Domicílio Eletrônico não carregado.', '#b45309', 3500);
+                    return;
+                }
+                const simular = Boolean(ev && ev.shiftKey);
+                if (!simular && !confirm('Executar a rotina Domicílio Eletrônico em LOTE (todos os processos com chip DOM)?')) return;
+                btnLoteDom.disabled = true;
+                try {
+                    await window.PjeDom.executarLote({
+                        simular,
+                        onProgresso: (p) => mostrarToast(`📮 DOM ${p.i}/${p.total}: ${p.proc.numero}`, '#1d4ed8', 1500),
+                    });
+                } catch (err) {
+                    mostrarToast(`❌ DOM lote: ${err && err.message ? err.message : err}`, '#b91c1c', 6000);
+                } finally {
+                    btnLoteDom.disabled = false;
+                }
+            };
+
+            const boxBtnsDom = document.createElement('div');
+            boxBtnsDom.style.cssText = 'display:flex;gap:4px;';
+            boxBtnsDom.append(btnLoteDom, btnConfigDom);
+
+            const cardRotDom = mkToggleRotina(
+                'dom',
+                '📮',
+                'Domicílio Eletrônico',
+                'chips + comentário + lembrete + PEC AR (API)',
+                async () => {
+                    if (window.PjeRobo && typeof window.PjeRobo.executarRotinaDom === 'function') {
+                        await window.PjeRobo.executarRotinaDom(null, { manual: true });
+                    }
+                },
+                boxBtnsDom
+            );
+
+            secRobo.grid.append(cardRotPet, cardRotTri, cardRotDom);
 
             const sepExtras = document.createElement('div');
             sepExtras.textContent = 'Regras extras';

@@ -88,9 +88,10 @@
             return {
                 peticao: Boolean(obj && obj.peticao),
                 triagem: Boolean(obj && obj.triagem),
+                dom: Boolean(obj && obj.dom),
             };
         } catch (_) {
-            return { peticao: false, triagem: false };
+            return { peticao: false, triagem: false, dom: false };
         }
     }
 
@@ -764,6 +765,25 @@
         return { ok: true, executada: saida.some(x => x && x.executada), resultados: saida };
     }
 
+    async function executarRotinaDom(idProcArg, { manual = false, simular = false } = {}) {
+        const idProc = idProcArg || (window.PjeActionsApi && typeof window.PjeActionsApi.getIdProcesso === 'function'
+            ? window.PjeActionsApi.getIdProcesso()
+            : null);
+        if (!idProc) {
+            if (manual) _toast('⚠️ Abra um processo (/detalhe) para executar Domicílio Eletrônico.', '#b45309', 3500);
+            return { ok: false, erro: 'Processo não detectado em /detalhe' };
+        }
+        if (!window.PjeDom || typeof window.PjeDom.executar !== 'function') {
+            if (manual) _toast('⚠️ Módulo Domicílio Eletrônico não carregado.', '#b45309', 3500);
+            return { ok: false, erro: 'PjeDom indisponível' };
+        }
+        if (manual) _toast('⏳ [DOM] Analisando expedientes e executando fluxo...', '#1d4ed8', 2800);
+        // Automático (ao abrir): só age em processo com chip DOM na fase de conhecimento.
+        const r = await window.PjeDom.executar(idProc, { simular, exigirChip: !manual });
+        if (manual && r && r.resumo) _toast('📮 ' + r.resumo, r.ok === false ? '#b91c1c' : '#15803d', 6000);
+        return r;
+    }
+
     async function executarRegrasAoAbrir(idProc) {
         if (!idProc || _executando) return [];
         const chave = `${idProc}:${window.location.pathname}`;
@@ -771,8 +791,9 @@
 
         const rotPetOn = isRotinaAtiva('peticao');
         const rotTriOn = isRotinaAtiva('triagem');
+        const rotDomOn = isRotinaAtiva('dom');
         const ativasExtras = carregarRegras().filter(r => r && r.ativa && !_ehRegraTriagem(r));
-        if (!rotPetOn && !rotTriOn && !ativasExtras.length) return [];
+        if (!rotPetOn && !rotTriOn && !rotDomOn && !ativasExtras.length) return [];
 
         _ultimoProcAuto = chave;
         _executando = true;
@@ -794,6 +815,15 @@
                 } catch (err) {
                     console.error('[RoboPJe] Falha na rotina Triagem:', err);
                     saida.push({ id: 'rotina_triagem', nome: 'Rotina Triagem', ok: false, erro: String(err) });
+                }
+            }
+            if (rotDomOn) {
+                try {
+                    const rDom = await executarRotinaDom(idProc, { manual: false });
+                    saida.push({ id: 'rotina_dom', nome: 'Rotina Domicílio Eletrônico', ...rDom });
+                } catch (err) {
+                    console.error('[RoboPJe] Falha na rotina DOM:', err);
+                    saida.push({ id: 'rotina_dom', nome: 'Rotina Domicílio Eletrônico', ok: false, erro: String(err) });
                 }
             }
             for (const regra of ativasExtras) {
@@ -1754,6 +1784,7 @@
         executarRegra,
         executarRotinaPeticao,
         executarRotinaTriagem,
+        executarRotinaDom,
         executarRegrasAoAbrir,
         resetarExecucaoAuto,
         abrirModalRegra,

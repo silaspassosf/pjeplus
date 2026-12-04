@@ -1,6 +1,6 @@
 // ARQUIVO GERADO AUTOMATICAMENTE por tools/build_pjeactions_bundle.py
 // Nao edite este arquivo diretamente; edite os modulos fonte e rode o build.
-// Total de modulos: 69
+// Total de modulos: 71
 
 // ═══ [Script/pjeactions/config_default.js] ═══
 'use strict';
@@ -3624,7 +3624,165 @@
         return destLista;
     }
 
+    // ── Camada API: etiquetas (chips), post-its, expedientes, partes, audiências ──
+    // Espelha PjeApiClient (Fix/variaveis.py): etiquetas_processo / remover_etiqueta / postits / criar_postit /
+    // expedientes_processo / partes / documento_por_id / data_proxima_audiencia / buscar_processos_conhecimento_dom.
+    function _dadosLista(d) {
+        if (Array.isArray(d)) return d;
+        if (d && typeof d === 'object') {
+            for (const k of ['resultado', 'content']) if (Array.isArray(d[k])) return d[k];
+        }
+        return [];
+    }
+
+    function _nomeEtiqueta(e) {
+        return String((e && (e.nome || e.nomeEtiqueta || (e.etiqueta && e.etiqueta.nome))) || '');
+    }
+
+    function _idEtiqueta(e) {
+        return (e && (e.id || e.idEtiqueta || (e.etiqueta && e.etiqueta.id))) || null;
+    }
+
+    async function listarEtiquetasProcesso(idProc) {
+        const r = await pjeFetch(`/pje-etiquetas-api/api/processos/${idProc}/etiquetas`);
+        return _dadosLista(r.data);
+    }
+
+    // nomesAlvo: lista de nomes (comparação sem acento/caixa, por igualdade). Retorna { removidas:[nomes], falhas:[nomes] }.
+    async function removerEtiquetasPorNome(idProc, nomesAlvo) {
+        const alvos = new Set((nomesAlvo || []).map(_norm));
+        const lista = await listarEtiquetasProcesso(idProc);
+        const removidas = [];
+        const falhas = [];
+        for (const e of lista) {
+            const nm = _nomeEtiqueta(e);
+            const idEt = _idEtiqueta(e);
+            if (!idEt || !alvos.has(_norm(nm))) continue;
+            try {
+                await pjeFetch(`/pje-etiquetas-api/api/processos/${idProc}/etiquetas/${idEt}`, { method: 'DELETE' });
+                removidas.push(nm);
+            } catch (_) {
+                falhas.push(nm);
+            }
+        }
+        return { removidas, falhas, total: lista.length };
+    }
+
+    async function listarPostits(idProc) {
+        const r = await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/postits/`);
+        return _dadosLista(r.data);
+    }
+
+    // POST no mesmo recurso do GET (/postits). Corpo espelha o GET: titulo, textoPostit, instancia, idOrgaoJulgador.
+    async function criarPostit(idProc, titulo, textoPostit) {
+        const pid = Number(idProc);
+        let idOj = null;
+        try {
+            const rp = await pjeFetch(`/pje-comum-api/api/processos/id/${pid}`);
+            const dp = rp && rp.data;
+            idOj = dp && ((dp.orgaoJulgador && dp.orgaoJulgador.id) || dp.idOrgaoJulgador);
+        } catch (_) {}
+        const body = {
+            processo: { id: pid },
+            instancia: 1,
+            titulo: String(titulo || '').slice(0, 100),
+            textoPostit: String(textoPostit || '').slice(0, 200),
+        };
+        if (idOj) body.idOrgaoJulgador = Number(idOj);
+        return pjeFetch(`/pje-comum-api/api/processos/id/${pid}/postits/`, { method: 'POST', body });
+    }
+
+    async function listarExpedientesProcesso(idProc, tamanhoPagina = 100) {
+        const todos = [];
+        for (let pagina = 1; pagina <= 50; pagina++) {
+            let lista = [];
+            try {
+                const r = await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/expedientes`, {
+                    params: { pagina, tamanhoPagina, instancia: 1 },
+                });
+                lista = _dadosLista(r.data);
+            } catch (_) { break; }
+            todos.push(...lista);
+            if (lista.length < tamanhoPagina) break;
+        }
+        return todos;
+    }
+
+    async function listarPartesProcesso(idProc) {
+        const r = await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/partes`);
+        return r.data || {};
+    }
+
+    async function documentoPorId(idProc, idDoc) {
+        if (!idDoc) return null;
+        try {
+            const r = await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/documentos/id/${idDoc}`, {
+                params: { incluirAssinatura: 'false', incluirAnexos: 'false', incluirMovimentos: 'false', incluirApreciacao: 'false' },
+            });
+            return r.data || null;
+        } catch (_) { return null; }
+    }
+
+    async function proximaAudienciaIso(idProc) {
+        try {
+            const r = await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/audiencias`);
+            for (const a of _dadosLista(r.data)) {
+                if (!a || typeof a !== 'object') continue;
+                const st = _norm(a.status || a.statusDescricao || a.situacao || '');
+                if (st.includes('cancel')) continue;
+                const v = a.dataInicio || a.dataHoraInicio;
+                if (v) return String(v);
+            }
+        } catch (_) {}
+        return null;
+    }
+
+    // Processos da fase Conhecimento que carregam algum dos chips (ids) informados. Mesmo critério de
+    // PjeApiClient.buscar_processos_conhecimento_dom (chips 274/275/302 = DOM).
+    async function buscarProcessosConhecimentoComChips(idsChip, { tamanhoPagina = 100, maxPaginas = 200 } = {}) {
+        const alvo = new Set((idsChip || []).map(Number));
+        const todos = [];
+        for (let pagina = 1; pagina <= maxPaginas; pagina++) {
+            const r = await pjeFetch('/pje-comum-api/api/agrupamentotarefas/processos/todos', {
+                method: 'PATCH',
+                body: {
+                    pagina, tamanhoPagina, subCaixa: null, tipoAtividade: null, processos: null,
+                    nomeConclusoMagistrado: null, usuarioResponsavel: null,
+                    faseProcessualString: ['Conhecimento'], numeroProcesso: null,
+                },
+            });
+            const lista = _dadosLista(r.data);
+            todos.push(...lista);
+            if (lista.length < tamanhoPagina) break;
+        }
+        const mapa = new Map();
+        for (let i = 0; i < todos.length; i += 100) {
+            const ids = todos.slice(i, i + 100).map(p => p.id).filter(Boolean);
+            if (!ids.length) continue;
+            try {
+                const r = await pjeFetch('/pje-etiquetas-api/api/etiquetas/etiquetasprocessos', {
+                    method: 'POST', body: { idsProcesso: ids },
+                });
+                for (const it of _dadosLista(r.data)) {
+                    if (it && it.idProcesso != null) {
+                        mapa.set(it.idProcesso, (it.etiquetas || []).map(e => Number(e.id)).filter(Boolean));
+                    }
+                }
+            } catch (_) {}
+        }
+        return todos.filter(p => (mapa.get(p.id) || []).some(id => alvo.has(id)));
+    }
+
     window.PjeActionsApi = {
+        listarEtiquetasProcesso,
+        removerEtiquetasPorNome,
+        listarPostits,
+        criarPostit,
+        listarExpedientesProcesso,
+        listarPartesProcesso,
+        documentoPorId,
+        proximaAudienciaIso,
+        buscarProcessosConhecimentoComChips,
         getIdProcesso,
         getFaseProcesso,
         getTimelineCacheada,
@@ -5924,7 +6082,62 @@
                 btnConfigTri
             );
 
-            secRobo.grid.append(cardRotPet, cardRotTri);
+            const btnConfigDom = document.createElement('button');
+            btnConfigDom.type = 'button';
+            btnConfigDom.textContent = '⚙️';
+            btnConfigDom.title = 'Configurar regras da Rotina Domicílio Eletrônico';
+            btnConfigDom.style.cssText = 'padding:3px 6px;border:1px solid #cbd5e1;border-radius:5px;background:#fff;font:11px system-ui;cursor:pointer;';
+            btnConfigDom.onclick = () => {
+                if (window.PjeDom && typeof window.PjeDom.abrirModalConfig === 'function') {
+                    window.PjeDom.abrirModalConfig(() => render());
+                } else {
+                    mostrarToast('⚠️ Módulo Domicílio Eletrônico não carregado.', '#b45309', 3500);
+                }
+            };
+
+            const btnLoteDom = document.createElement('button');
+            btnLoteDom.type = 'button';
+            btnLoteDom.textContent = '📦';
+            btnLoteDom.title = 'Executar em LOTE (Conhecimento + chips DOM) — Shift+clique = só simular';
+            btnLoteDom.style.cssText = 'padding:3px 6px;border:1px solid #cbd5e1;border-radius:5px;background:#fff;font:11px system-ui;cursor:pointer;';
+            btnLoteDom.onclick = async (ev) => {
+                if (!window.PjeDom || typeof window.PjeDom.executarLote !== 'function') {
+                    mostrarToast('⚠️ Módulo Domicílio Eletrônico não carregado.', '#b45309', 3500);
+                    return;
+                }
+                const simular = Boolean(ev && ev.shiftKey);
+                if (!simular && !confirm('Executar a rotina Domicílio Eletrônico em LOTE (todos os processos com chip DOM)?')) return;
+                btnLoteDom.disabled = true;
+                try {
+                    await window.PjeDom.executarLote({
+                        simular,
+                        onProgresso: (p) => mostrarToast(`📮 DOM ${p.i}/${p.total}: ${p.proc.numero}`, '#1d4ed8', 1500),
+                    });
+                } catch (err) {
+                    mostrarToast(`❌ DOM lote: ${err && err.message ? err.message : err}`, '#b91c1c', 6000);
+                } finally {
+                    btnLoteDom.disabled = false;
+                }
+            };
+
+            const boxBtnsDom = document.createElement('div');
+            boxBtnsDom.style.cssText = 'display:flex;gap:4px;';
+            boxBtnsDom.append(btnLoteDom, btnConfigDom);
+
+            const cardRotDom = mkToggleRotina(
+                'dom',
+                '📮',
+                'Domicílio Eletrônico',
+                'chips + comentário + lembrete + PEC AR (API)',
+                async () => {
+                    if (window.PjeRobo && typeof window.PjeRobo.executarRotinaDom === 'function') {
+                        await window.PjeRobo.executarRotinaDom(null, { manual: true });
+                    }
+                },
+                boxBtnsDom
+            );
+
+            secRobo.grid.append(cardRotPet, cardRotTri, cardRotDom);
 
             const sepExtras = document.createElement('div');
             sepExtras.textContent = 'Regras extras';
@@ -9568,9 +9781,10 @@
             return {
                 peticao: Boolean(obj && obj.peticao),
                 triagem: Boolean(obj && obj.triagem),
+                dom: Boolean(obj && obj.dom),
             };
         } catch (_) {
-            return { peticao: false, triagem: false };
+            return { peticao: false, triagem: false, dom: false };
         }
     }
 
@@ -10244,6 +10458,25 @@
         return { ok: true, executada: saida.some(x => x && x.executada), resultados: saida };
     }
 
+    async function executarRotinaDom(idProcArg, { manual = false, simular = false } = {}) {
+        const idProc = idProcArg || (window.PjeActionsApi && typeof window.PjeActionsApi.getIdProcesso === 'function'
+            ? window.PjeActionsApi.getIdProcesso()
+            : null);
+        if (!idProc) {
+            if (manual) _toast('⚠️ Abra um processo (/detalhe) para executar Domicílio Eletrônico.', '#b45309', 3500);
+            return { ok: false, erro: 'Processo não detectado em /detalhe' };
+        }
+        if (!window.PjeDom || typeof window.PjeDom.executar !== 'function') {
+            if (manual) _toast('⚠️ Módulo Domicílio Eletrônico não carregado.', '#b45309', 3500);
+            return { ok: false, erro: 'PjeDom indisponível' };
+        }
+        if (manual) _toast('⏳ [DOM] Analisando expedientes e executando fluxo...', '#1d4ed8', 2800);
+        // Automático (ao abrir): só age em processo com chip DOM na fase de conhecimento.
+        const r = await window.PjeDom.executar(idProc, { simular, exigirChip: !manual });
+        if (manual && r && r.resumo) _toast('📮 ' + r.resumo, r.ok === false ? '#b91c1c' : '#15803d', 6000);
+        return r;
+    }
+
     async function executarRegrasAoAbrir(idProc) {
         if (!idProc || _executando) return [];
         const chave = `${idProc}:${window.location.pathname}`;
@@ -10251,8 +10484,9 @@
 
         const rotPetOn = isRotinaAtiva('peticao');
         const rotTriOn = isRotinaAtiva('triagem');
+        const rotDomOn = isRotinaAtiva('dom');
         const ativasExtras = carregarRegras().filter(r => r && r.ativa && !_ehRegraTriagem(r));
-        if (!rotPetOn && !rotTriOn && !ativasExtras.length) return [];
+        if (!rotPetOn && !rotTriOn && !rotDomOn && !ativasExtras.length) return [];
 
         _ultimoProcAuto = chave;
         _executando = true;
@@ -10274,6 +10508,15 @@
                 } catch (err) {
                     console.error('[RoboPJe] Falha na rotina Triagem:', err);
                     saida.push({ id: 'rotina_triagem', nome: 'Rotina Triagem', ok: false, erro: String(err) });
+                }
+            }
+            if (rotDomOn) {
+                try {
+                    const rDom = await executarRotinaDom(idProc, { manual: false });
+                    saida.push({ id: 'rotina_dom', nome: 'Rotina Domicílio Eletrônico', ...rDom });
+                } catch (err) {
+                    console.error('[RoboPJe] Falha na rotina DOM:', err);
+                    saida.push({ id: 'rotina_dom', nome: 'Rotina Domicílio Eletrônico', ok: false, erro: String(err) });
                 }
             }
             for (const regra of ativasExtras) {
@@ -11234,6 +11477,7 @@
         executarRegra,
         executarRotinaPeticao,
         executarRotinaTriagem,
+        executarRotinaDom,
         executarRegrasAoAbrir,
         resetarExecucaoAuto,
         abrirModalRegra,
@@ -12945,6 +13189,723 @@
         abrirModalConfig,
         FLUXOS_TRIAGEM,
         REGRAS_PRESET,
+    };
+})();
+;
+
+// ═══ [Script/pjeactions/dom_regras.js] ═══
+'use strict';
+// Script/pjeactions/dom_regras.js — Regramento decupado do Domicílio Eletrônico (DOM), PURO (sem I/O).
+// Origem: bianca/dom_engine.py (callback_bucket1/2, _checar_empresas_e_ids_api, _montar_conteudo_*,
+// _determinar_bucket, escolha da PEC AR por dia da audiência).
+// Esta camada só DECIDE; quem executa (API/ações) é Script/pjeactions/dom_rotina.js.
+//
+// Fluxos (cada um com o ato configurável em `cfg`):
+//   d0_ata        — há Ata de Audiência na timeline → bucket1 (padrão: ignorar, como o run_dom_api filtrava).
+//   d1_sem_alvo   — nenhuma parte-alvo com expediente DOM aberto (ou todas com advogado/PJDP) → nada a fazer.
+//   d2_lembrete   — já existe lembrete DomElet/“renovei via correios” → só chips + comentário, SEM PEC.
+//   d3_citar      — alvo sem lembrete → chips + comentário + lembrete DomElet + PEC AR (correios) por dia/rito.
+
+(function () {
+    const CFG_PADRAO = {
+        // Lote: chips que marcam processos DOM na fase Conhecimento (PjeApiClient._DOM_CHIP_IDS).
+        chipsLote: [274, 275, 302],
+        // Chips removidos antes de comentário/lembrete (B2) e no bucket1.
+        chipsRemoverB2: [
+            'Domicilio Eletronico - Ciencia Automatica',
+            'Domicilio Eletronico - Prazo de Ciencia Expirado',
+            'Domicilio Eletronico - Prazo de Resposta Excedido',
+        ],
+        chipsRemoverB1: [
+            'Domicilio Eletronico - Ciencia Automatica',
+            'Domicilio Eletronico - Prazo de Ciencia Expirado',
+            'Domicilio Eletronico - Prazo de Resposta Excedido',
+            'Domicilio Eletronico - Erro na Transmissao',
+        ],
+        // 'ignorar' (parity run_dom_api: processo com ata sai da lista) | 'remover_chips' (callback_bucket1)
+        acaoAta: 'ignorar',
+        comentario: { padrao: 'DOM', comPjdp: 'DOM com PJDP detectado' },
+        lembrete: {
+            titulo: 'DomElet',
+            cabecalho: 'Citação - renovei via correios: ',
+            marcadoresTitulo: ['domelet', 'not. id', 'dom elet', 'domiceletr', 'dom eletronico'],
+            marcadoresConteudo: ['renovei via correios', 'renovado por correio'],
+            maxChars: 200,
+        },
+        // Dias da semana (0=seg … 6=dom) que usam o modelo “V” (bianca.triagem.acoes._DIAS_DESPACHO_NOVO).
+        diasModeloV: [0, 1, 4],
+        // Chaves de PEC AR (ver CFG_PEC_AR em dom_rotina.js).
+        pec: {
+            ordinario: 'pec_arord',
+            sumarissimo: 'pec_arsum',
+            ordinarioV: 'pec_arordv',
+            sumarissimoV: 'pec_arsumv',
+        },
+        // Destinatários da PEC AR: 'passivo' (todo o polo passivo, como pec_arord/polo_passivo do Python)
+        // ou 'alvos' (apenas as partes-alvo DOM sem advogado/PJDP).
+        pecDestinatarios: 'passivo',
+        // Por fluxo: ligar/desligar sub-etapas.
+        fluxos: {
+            d3_citar: { chips: true, comentario: true, lembrete: true, pec: true },
+            d2_lembrete: { chips: true, comentario: true },
+        },
+    };
+
+    const NOMES_DIA = ['segunda-feira', 'terça-feira', 'quarta-feira', 'quinta-feira', 'sexta-feira', 'sábado', 'domingo'];
+
+    function norm(s) {
+        return String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
+    }
+
+    function mesclarCfg(base, extra) {
+        const out = JSON.parse(JSON.stringify(base));
+        if (!extra || typeof extra !== 'object') return out;
+        for (const k of Object.keys(extra)) {
+            const v = extra[k];
+            if (v && typeof v === 'object' && !Array.isArray(v) && out[k] && typeof out[k] === 'object' && !Array.isArray(out[k])) {
+                out[k] = mesclarCfg(out[k], v);
+            } else {
+                out[k] = v;
+            }
+        }
+        return out;
+    }
+
+    // _determinar_bucket
+    function bucketDe(temAudiencia, temAta) {
+        return (!temAudiencia || temAta) ? 'bucket1' : 'bucket2';
+    }
+
+    // timeline → há Ata de Audiência? (_tem_ata_audiencia)
+    function temAtaAudiencia(timeline) {
+        for (const it of (Array.isArray(timeline) ? timeline : [])) {
+            const t = `${norm(it && it.tipo)} ${norm(it && it.titulo)}`;
+            if (t.includes('ata') && t.includes('audienci')) return true;
+        }
+        return false;
+    }
+
+    // Partes do PASSIVO: PJDP (procuradoria) e com advogado (representantes). Espelha _pjdp_do_passivo_api
+    // e _partes_com_advogado_api.
+    function classificarPassivo(partes) {
+        let passivos = [];
+        if (partes && !Array.isArray(partes)) {
+            passivos = partes.PASSIVO || partes.passivo || partes.reu || [];
+        } else if (Array.isArray(partes)) {
+            passivos = partes.filter(p => p && (String(p.polo || p.tipoPolo || '').toUpperCase() === 'PASSIVO'
+                || String(p.tipo || '').toUpperCase() === 'REU' || 'representantes' in p));
+        }
+        const pjdp = [];
+        const comAdvogado = [];
+        for (const p of passivos) {
+            if (!p || typeof p !== 'object') continue;
+            const nome = String(p.nome || p.nomeParte || '').trim();
+            if (!nome) continue;
+            if (p.procuradoria) pjdp.push(nome);
+            const reps = p.representantes || p.representante || p.procuradores || [];
+            if (Array.isArray(reps) ? reps.length : Boolean(reps)) comAdvogado.push(nome);
+        }
+        return { pjdp, comAdvogado };
+    }
+
+    // Filtra expedientes DOM abertos e separa por parte; descarta PJDP e partes com advogado.
+    function candidatosPorParte(expedientes, { pjdp = [], comAdvogado = [] } = {}) {
+        const pjdpN = new Set(pjdp.map(norm));
+        const advN = new Set(comAdvogado.map(norm));
+        const porParte = new Map();
+        for (const exp of (Array.isArray(expedientes) ? expedientes : [])) {
+            if (String(exp.meioExpedienteEnum || '').toUpperCase() !== 'DOMICILIO_ELETRONICO') continue;
+            const nome = String(exp.nomePessoaParte || '').trim();
+            if (!nome) continue;
+            const cienciaSistema = Boolean(exp.cienciaViaSistema);
+            const dataCiencia = exp.dataCiencia;
+            if (!(cienciaSistema || dataCiencia === null || dataCiencia === undefined)) continue;
+            const n = norm(nome);
+            if (pjdpN.has(n) || advN.has(n)) continue;
+            if (!porParte.has(nome)) porParte.set(nome, []);
+            porParte.get(nome).push(exp);
+        }
+        return porParte;
+    }
+
+    // Pontuação do expediente (_pontuar_candidato): notificação > citação > outros > intimação.
+    function pontuarExpediente(exp, doc) {
+        const tit = norm((doc && doc.titulo) || '');
+        const tipoExp = norm(exp.tipoExpediente || '');
+        let tipo;
+        if (tit.includes('notific') || tipoExp.includes('notific')) tipo = 300;
+        else if (tit.includes('citac') || tipoExp.includes('citac')) tipo = 200;
+        else if (tit.includes('intimac') || tipoExp.includes('intimac')) tipo = 50;
+        else tipo = 100;
+        const uid = (doc && doc.idUnicoDocumento) ? 50 : 0;
+        const idExp = Number(exp.id) || 0;
+        return [tipo, uid, idExp];
+    }
+
+    function _cmpScore(a, b) {
+        for (let i = 0; i < 3; i++) if (a[i] !== b[i]) return a[i] - b[i];
+        return 0;
+    }
+
+    // docs: Map/obj idDocumento → documento. Retorna lista de alvos (um por parte).
+    function montarAlvos(porParte, docs) {
+        const getDoc = id => (docs instanceof Map ? docs.get(id) : (docs || {})[id]) || null;
+        const alvos = [];
+        for (const [nome, lista] of porParte.entries()) {
+            let melhor = null;
+            let melhorScore = null;
+            for (const exp of lista) {
+                const sc = pontuarExpediente(exp, getDoc(exp.idDocumento));
+                if (!melhor || _cmpScore(sc, melhorScore) > 0) { melhor = exp; melhorScore = sc; }
+            }
+            const doc = getDoc(melhor.idDocumento) || {};
+            alvos.push({
+                empresa: nome,
+                id_unico_documento: doc.idUnicoDocumento || null,
+                id_documento: melhor.idDocumento,
+                titulo_documento: doc.titulo || '',
+                id_processo_expediente: melhor.idProcessoExpediente,
+                id_expediente: melhor.id,
+                tipo_expediente: melhor.tipoExpediente,
+            });
+        }
+        return alvos;
+    }
+
+    // _montar_conteudo_lembrete_dom
+    function montarConteudoLembrete(alvos, cfg) {
+        const c = (cfg && cfg.lembrete) || CFG_PADRAO.lembrete;
+        const partes = [];
+        for (const a of (alvos || [])) {
+            const nome = String((a && (a.empresa || a.nome_parte)) || '').trim();
+            if (!nome) continue;
+            partes.push(a.id_unico_documento ? `${nome} - ${a.id_unico_documento}` : nome);
+        }
+        if (!partes.length) return `${c.cabecalho}(destinatario nao identificado via API)`;
+        return (c.cabecalho + partes.join(', ')).slice(0, c.maxChars || 200);
+    }
+
+    // _montar_conteudo_gigs_dom
+    function montarConteudoGigs(alvos) {
+        const cab = 'Domicilio eletronico - citacao renovada por correio para:';
+        const vistos = new Set();
+        const linhas = [cab];
+        for (const a of (alvos || [])) {
+            const nome = String((a && (a.nome_parte || a.empresa)) || '').trim();
+            if (!nome) continue;
+            const k = `${nome}|${a.id_unico_documento || ''}`;
+            if (vistos.has(k)) continue;
+            vistos.add(k);
+            linhas.push(`- ${nome} (${a.id_unico_documento ? 'id ' + a.id_unico_documento : 'id nao identificado'})`);
+        }
+        return linhas.length === 1 ? `${cab} (destinatario nao identificado via API)` : linhas.join('\n');
+    }
+
+    // has_dom_eletronico_reminder sobre a lista de post-its da API (titulo/textoPostit).
+    function acharLembreteDom(postits, cfg) {
+        const c = (cfg && cfg.lembrete) || CFG_PADRAO.lembrete;
+        for (const p of (Array.isArray(postits) ? postits : [])) {
+            const t = norm(p && p.titulo);
+            const x = norm(p && p.textoPostit);
+            if (c.marcadoresTitulo.some(k => t.includes(norm(k))) || c.marcadoresConteudo.some(k => x.includes(norm(k)))) {
+                return p;
+            }
+        }
+        return null;
+    }
+
+    // 0=seg … 6=dom (Python date.weekday()) a partir de ISO/BR.
+    function diaSemanaPython(valor) {
+        if (!valor) return null;
+        const s = String(valor).trim();
+        let dt = null;
+        const mIso = s.match(/(\d{4})-(\d{2})-(\d{2})/);
+        if (mIso) dt = new Date(Number(mIso[1]), Number(mIso[2]) - 1, Number(mIso[3]));
+        else {
+            const mBr = s.match(/(\d{1,2})[/-](\d{1,2})[/-](\d{4})/);
+            if (mBr) dt = new Date(Number(mBr[3]), Number(mBr[2]) - 1, Number(mBr[1]));
+        }
+        if (!dt || isNaN(dt.getTime())) return null;
+        return (dt.getDay() + 6) % 7;
+    }
+
+    // Rito pela sigla da classe/tipo: ATSum → sumaríssimo; demais (ATOrd/ACum) → ordinário.
+    function ehSumarissimo(tipoProcesso) {
+        return String(tipoProcesso || '').includes('ATSum');
+    }
+
+    // Escolha da PEC AR (callback_bucket2): dia seg/ter/sex → modelo V; dia desconhecido → padrão (qua/qui).
+    function escolherPec(tipoProcesso, diaSemana, cfg) {
+        const c = cfg || CFG_PADRAO;
+        const v = diaSemana !== null && diaSemana !== undefined && (c.diasModeloV || []).includes(diaSemana);
+        const sum = ehSumarissimo(tipoProcesso);
+        if (v) return sum ? c.pec.sumarissimoV : c.pec.ordinarioV;
+        return sum ? c.pec.sumarissimo : c.pec.ordinario;
+    }
+
+    // ── Decisão central ─────────────────────────────────────────────────────
+    // fatos: { temAta, alvos[], pjdp[], comAdvogado[], lembreteExiste, tipoProcesso, diaSemana }
+    // retorna { fluxo, motivo, passos: [ {tipo:'chips'|'comentario'|'lembrete'|'pec', ...} ] }
+    function decidir(fatos, cfgUsuario) {
+        const cfg = mesclarCfg(CFG_PADRAO, cfgUsuario);
+        const f = fatos || {};
+        const alvos = f.alvos || [];
+        const pjdp = f.pjdp || [];
+        const comAdvogado = f.comAdvogado || [];
+
+        if (f.temAta) {
+            if (cfg.acaoAta === 'remover_chips') {
+                return { fluxo: 'd0_ata', motivo: 'Ata de audiência na timeline (bucket1): remover chips DOM',
+                    passos: [{ tipo: 'chips', nomes: cfg.chipsRemoverB1 }] };
+            }
+            return { fluxo: 'd0_ata', motivo: 'Ata de audiência na timeline — ignorado', passos: [] };
+        }
+
+        if (!alvos.length) {
+            let m = 'Nenhuma empresa com expediente DOM pendente — nada a fazer';
+            if (comAdvogado.length && !pjdp.length) m = `Alvos DOM com advogado (${comAdvogado.join(', ')}) — nada a fazer`;
+            else if (pjdp.length && comAdvogado.length) m = `Alvos DOM: PJDP (${pjdp.join(', ')}) + com advogado (${comAdvogado.join(', ')}) — nada a fazer`;
+            else if (pjdp.length) m = `Única reclamada com DOM é PJDP (${pjdp.join(', ')}) — nada a fazer`;
+            return { fluxo: 'd1_sem_alvo', motivo: m, passos: [] };
+        }
+
+        const comentarioTxt = pjdp.length ? cfg.comentario.comPjdp : cfg.comentario.padrao;
+
+        if (f.lembreteExiste) {
+            const o = cfg.fluxos.d2_lembrete;
+            const passos = [];
+            if (o.chips) passos.push({ tipo: 'chips', nomes: cfg.chipsRemoverB2 });
+            if (o.comentario) passos.push({ tipo: 'comentario', texto: comentarioTxt });
+            return { fluxo: 'd2_lembrete', motivo: 'Lembrete DomElet já existe — sem lembrete novo, sem PEC', passos };
+        }
+
+        const o = cfg.fluxos.d3_citar;
+        const passos = [];
+        if (o.chips) passos.push({ tipo: 'chips', nomes: cfg.chipsRemoverB2 });
+        if (o.comentario) passos.push({ tipo: 'comentario', texto: comentarioTxt });
+        if (o.lembrete) passos.push({ tipo: 'lembrete', titulo: cfg.lembrete.titulo, texto: montarConteudoLembrete(alvos, cfg) });
+        if (o.pec) {
+            const chave = escolherPec(f.tipoProcesso, f.diaSemana, cfg);
+            passos.push({
+                tipo: 'pec', chave,
+                alvos: alvos.map(a => a.empresa),
+                diaDesc: (f.diaSemana === null || f.diaSemana === undefined) ? 'indefinido' : NOMES_DIA[f.diaSemana],
+            });
+        }
+        return { fluxo: 'd3_citar', motivo: `${alvos.length} alvo(s) DOM sem lembrete — chips + comentário + lembrete + PEC AR`, passos };
+    }
+
+    window.PjeDomRegras = {
+        CFG_PADRAO,
+        NOMES_DIA,
+        norm,
+        mesclarCfg,
+        bucketDe,
+        temAtaAudiencia,
+        classificarPassivo,
+        candidatosPorParte,
+        pontuarExpediente,
+        montarAlvos,
+        montarConteudoLembrete,
+        montarConteudoGigs,
+        acharLembreteDom,
+        diaSemanaPython,
+        ehSumarissimo,
+        escolherPec,
+        decidir,
+    };
+})();
+;
+
+// ═══ [Script/pjeactions/dom_rotina.js] ═══
+'use strict';
+// Script/pjeactions/dom_rotina.js — Rotina própria "Domicílio Eletrônico (DOM)" no Robô PJe (PJeActions).
+// Migração de bianca/dom_engine.py (pw.py/x.py fluxo "Domicilio_Eletronico") para 100% API REST.
+//
+// Camadas:
+//   • Regras puras .......... Script/pjeactions/dom_regras.js  (window.PjeDomRegras.decidir)
+//   • Camada API ............ Script/pjeactions/api_engine.js  (PjeActionsApi.listarExpedientesProcesso, listarPostits,
+//                             criarPostit, removerEtiquetasPorNome, buscarProcessosConhecimentoComChips, ...)
+//   • Execução/lote/UI ...... este arquivo (window.PjeDom) + card "Domicílio Eletrônico" no dock/Robô
+//
+// Modos:
+//   executar(idProc)          — coleta fatos via API, decide (PjeDomRegras.decidir) e executa os passos.
+//   executar(idProc,{simular})— só devolve o plano (nada é gravado).
+//   executarLote()            — varre Conhecimento + chips DOM (274/275/302) e processa cada um, com cache do dia.
+
+(function () {
+    const CFG_KEY = 'pjeactions_dom_cfg_v1';
+    const PROG_KEY = 'pjeactions_dom_progresso_v1';
+    const MODAL_CONFIG_ID = 'pjeactions-dom-config-modal';
+
+    const REG = () => window.PjeDomRegras;
+
+    // Chaves de PEC AR → configuração nativa de PjeActionsApi.executarAcao('comunicacao', …).
+    // Modelos idênticos aos botões ord-AR / sum-AR / ord-ARV / sum-ARV (config_default.js) e aos wrappers
+    // pec_arord / pec_arsum / pec_arordv / pec_arsumv (atos/wrappers_pec.py). Nome com "-AR"/modelo "ar…" força Correios.
+    const CFG_PEC_AR = {
+        pec_arord: { acaoTipo: 'comunicacao', nm_botao: 'ord-AR', tipo: 'Notificação Inicial', subtipo: 'Notificação', tipo_prazo: 'Dias Úteis', prazo: '5', descricao: '', sigilo: 'nao', modelo: 'Ar-ord', salvar: 'nao' },
+        pec_arsum: { acaoTipo: 'comunicacao', nm_botao: 'sum-AR', tipo: 'Notificação Inicial', subtipo: 'Notificação', tipo_prazo: 'Dias Úteis', prazo: '5', descricao: '', sigilo: 'nao', modelo: 'Ar-Sum', salvar: 'nao' },
+        pec_arordv: { acaoTipo: 'comunicacao', nm_botao: 'ord-ARV', tipo: 'Notificação Inicial', subtipo: 'Notificação', tipo_prazo: 'Dias Úteis', prazo: '5', descricao: '', sigilo: 'nao', modelo: 'arvord', salvar: 'nao' },
+        pec_arsumv: { acaoTipo: 'comunicacao', nm_botao: 'sum-ARV', tipo: 'Notificação Inicial', subtipo: 'Notificação', tipo_prazo: 'Dias Úteis', prazo: '5', descricao: '', sigilo: 'nao', modelo: 'arvsum', salvar: 'nao' },
+    };
+
+    function _norm(s) {
+        return REG().norm(s);
+    }
+
+    function _toast(msg, cor = '#0f172a', ms = 4800) {
+        if (window.PjeActionsUI && typeof window.PjeActionsUI.mostrarToast === 'function') {
+            window.PjeActionsUI.mostrarToast(msg, cor, ms);
+        } else {
+            console.log('[PjeDom]', msg);
+        }
+    }
+
+    const _sleep = ms => new Promise(r => setTimeout(r, ms));
+
+    // ── Configuração persistida (regras editáveis) ──────────────────────────
+    function carregarCfg() {
+        let extra = null;
+        try {
+            const raw = localStorage.getItem(CFG_KEY);
+            extra = raw ? JSON.parse(raw) : null;
+        } catch (_) {}
+        return REG().mesclarCfg(REG().CFG_PADRAO, extra);
+    }
+
+    function salvarCfg(cfg) {
+        try { localStorage.setItem(CFG_KEY, JSON.stringify(cfg || {})); } catch (e) {
+            console.warn('[PjeDom] falha ao salvar cfg:', e);
+        }
+    }
+
+    function resetarCfg() {
+        try { localStorage.removeItem(CFG_KEY); } catch (_) {}
+        return carregarCfg();
+    }
+
+    // ── Coleta de fatos (somente leitura, via API) ──────────────────────────
+    async function coletarFatos(idProc, cfg) {
+        const api = window.PjeActionsApi;
+        const R = REG();
+
+        const [timeline, expedientes, partes, procRes, dataAud, postits] = await Promise.all([
+            api.getTimelineCacheada(idProc, { forcar: true }).catch(() => []),
+            api.listarExpedientesProcesso(idProc).catch(() => []),
+            api.listarPartesProcesso(idProc).catch(() => ({})),
+            api.pjeFetch(`/pje-comum-api/api/processos/id/${idProc}`).catch(() => ({ data: {} })),
+            api.proximaAudienciaIso(idProc).catch(() => null),
+            api.listarPostits(idProc).catch(() => []),
+        ]);
+
+        const proc = (procRes && procRes.data) || {};
+        const tipoProcesso = String((proc.classeJudicial && (proc.classeJudicial.sigla || proc.classeJudicial.descricao)) || proc.siglaClasse || 'ATOrd');
+
+        const temAta = R.temAtaAudiencia(timeline);
+        const { pjdp, comAdvogado } = R.classificarPassivo(partes);
+        const porParte = R.candidatosPorParte(expedientes, { pjdp, comAdvogado });
+
+        // Documentos dos expedientes candidatos (para pontuar e obter idUnicoDocumento)
+        const docs = new Map();
+        const idsDoc = new Set();
+        for (const lista of porParte.values()) for (const e of lista) if (e.idDocumento) idsDoc.add(e.idDocumento);
+        await Promise.all([...idsDoc].map(async id => docs.set(id, await api.documentoPorId(idProc, id))));
+        const alvos = R.montarAlvos(porParte, docs);
+
+        return {
+            idProc,
+            temAta,
+            alvos,
+            pjdp,
+            comAdvogado,
+            lembreteExiste: Boolean(R.acharLembreteDom(postits, cfg)),
+            tipoProcesso,
+            diaSemana: R.diaSemanaPython(dataAud),
+            dataAudiencia: dataAud,
+        };
+    }
+
+    // ── Execução dos passos decididos pelas regras ──────────────────────────
+    async function _executarPec(idProc, passo, fatos, cfg) {
+        const base = CFG_PEC_AR[passo.chave];
+        if (!base) throw new Error(`PEC AR desconhecida: ${passo.chave}`);
+        const cfgPec = Object.assign({}, base);
+        if (cfg.pecDestinatarios === 'alvos') {
+            const nomes = new Set((fatos.alvos || []).map(a => _norm(a.empresa)));
+            const dests = await window.PjeActionsApi.listarDestinatariosProcesso(idProc);
+            const sel = dests.filter(d => nomes.has(_norm(d.nome)));
+            if (!sel.length) throw new Error('Nenhum destinatário do polo passivo casa com as partes-alvo DOM');
+            cfgPec._destinatariosPreSelecionados = sel.map(dest => ({ dest, qtd: 1, meio: 'C' }));
+        } else {
+            cfgPec.comandosEspeciais = '[ativo:não;passivo:sim;terceiros:não;assinar:não;]';
+        }
+        return window.PjeActionsApi.executarAcao('comunicacao', cfgPec, idProc);
+    }
+
+    async function _executarPasso(idProc, passo, fatos, cfg) {
+        const api = window.PjeActionsApi;
+        if (passo.tipo === 'chips') {
+            const r = await api.removerEtiquetasPorNome(idProc, passo.nomes);
+            return { tipo: 'chips', removidas: r.removidas, falhas: r.falhas };
+        }
+        if (passo.tipo === 'comentario') {
+            await api.criarComentarioGigs(idProc, passo.texto, 0);
+            return { tipo: 'comentario', texto: passo.texto };
+        }
+        if (passo.tipo === 'lembrete') {
+            await api.criarPostit(idProc, passo.titulo, passo.texto);
+            return { tipo: 'lembrete', titulo: passo.titulo, texto: passo.texto };
+        }
+        if (passo.tipo === 'pec') {
+            await _executarPec(idProc, passo, fatos, cfg);
+            return { tipo: 'pec', chave: passo.chave, dia: passo.diaDesc };
+        }
+        throw new Error(`Passo DOM desconhecido: ${passo.tipo}`);
+    }
+
+    // exigirChip: só age se o processo tem algum chip DOM (uso automático ao abrir processo).
+    async function executar(idProc, { simular = false, exigirChip = false } = {}) {
+        const api = window.PjeActionsApi;
+        const pid = idProc || (api && api.getIdProcesso && api.getIdProcesso());
+        if (!pid) return { ok: false, erro: 'Processo não detectado' };
+        const cfg = carregarCfg();
+
+        if (exigirChip) {
+            const ets = await api.listarEtiquetasProcesso(pid).catch(() => []);
+            const ids = new Set(cfg.chipsLote.map(Number));
+            const temChip = ets.some(e => ids.has(Number(e && (e.id || e.idEtiqueta || (e.etiqueta && e.etiqueta.id)))));
+            if (!temChip) return { ok: true, executada: false, motivo: 'sem_chip_dom' };
+            const fase = await api.getFaseProcesso(pid);
+            if (fase !== 'conhecimento' && fase !== 'todas') return { ok: true, executada: false, motivo: `fase_${fase}` };
+        }
+
+        const fatos = await coletarFatos(pid, cfg);
+        const plano = REG().decidir(fatos, cfg);
+        const resultado = { ok: true, executada: false, simulado: Boolean(simular), idProc: pid, fluxo: plano.fluxo, motivo: plano.motivo, plano: plano.passos, fatos, acoes: [] };
+        if (simular || !plano.passos.length) {
+            resultado.resumo = `[DOM ${plano.fluxo}] ${plano.motivo}${simular ? ' (simulação)' : ''}`;
+            return resultado;
+        }
+
+        for (const passo of plano.passos) {
+            try {
+                resultado.acoes.push(await _executarPasso(pid, passo, fatos, cfg));
+            } catch (err) {
+                resultado.ok = false;
+                resultado.erro = `${passo.tipo}: ${err && err.message ? err.message : err}`;
+                resultado.acoes.push({ tipo: passo.tipo, erro: resultado.erro });
+                break;
+            }
+        }
+        resultado.executada = resultado.acoes.some(a => !a.erro);
+        try { api.invalidarCacheTimeline(pid); } catch (_) {}
+        try { await api.atualizarDomParcial(['gigsComentarios', 'cabecalho'], pid); } catch (_) {}
+        resultado.resumo = `[DOM ${plano.fluxo}] ${plano.motivo} → ${resultado.acoes.map(a => a.tipo + (a.erro ? '✗' : '✓')).join(' → ')}`;
+        return resultado;
+    }
+
+    // ── Lote (equivale a run_dom_api) com cache do dia ──────────────────────
+    function _hoje() {
+        const d = new Date();
+        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    }
+
+    function _lerProg() {
+        try {
+            const p = JSON.parse(localStorage.getItem(PROG_KEY) || 'null');
+            return p && p.data === _hoje() ? p : null;
+        } catch (_) { return null; }
+    }
+
+    function _gravarProg(p) {
+        try { localStorage.setItem(PROG_KEY, JSON.stringify(p)); } catch (_) {}
+    }
+
+    function limparProgresso() {
+        try { localStorage.removeItem(PROG_KEY); } catch (_) {}
+    }
+
+    async function executarLote({ simular = false, limite = 0, reusarCache = true, onProgresso = null } = {}) {
+        const api = window.PjeActionsApi;
+        const cfg = carregarCfg();
+        let prog = reusarCache ? _lerProg() : null;
+        if (!prog) {
+            _toast('⏳ [DOM] Buscando processos (Conhecimento + chips DOM)...', '#1d4ed8', 3000);
+            const lista = await api.buscarProcessosConhecimentoComChips(cfg.chipsLote);
+            prog = {
+                data: _hoje(),
+                pendentes: lista.map(p => ({ id: String(p.id), numero: p.numeroProcesso || p.numero || String(p.id) })),
+                ok: [], erro: [],
+            };
+            _gravarProg(prog);
+        }
+        const feitos = new Set([...prog.ok, ...prog.erro]);
+        let fila = prog.pendentes.filter(p => !feitos.has(p.id) && !feitos.has(p.numero));
+        if (limite > 0) fila = fila.slice(0, limite);
+
+        const saida = { ok: true, total: fila.length, processados: 0, erros: 0, ignorados: 0, itens: [] };
+        for (let i = 0; i < fila.length; i++) {
+            const p = fila[i];
+            if (typeof onProgresso === 'function') onProgresso({ i: i + 1, total: fila.length, proc: p });
+            let r;
+            try {
+                r = await executar(p.id, { simular });
+            } catch (err) {
+                r = { ok: false, erro: String(err && err.message ? err.message : err) };
+            }
+            saida.itens.push({ id: p.id, numero: p.numero, fluxo: r.fluxo, ok: r.ok, resumo: r.resumo || r.erro });
+            if (r.ok === false) saida.erros++;
+            else if (!r.executada) saida.ignorados++;
+            else saida.processados++;
+            if (!simular) {
+                (r.ok === false ? prog.erro : prog.ok).push(p.id);
+                _gravarProg(prog);
+            }
+            await _sleep(1250);
+        }
+        saida.ok = saida.erros === 0;
+        saida.resumo = `DOM lote: ${saida.processados} processado(s), ${saida.ignorados} sem ação, ${saida.erros} erro(s) de ${saida.total}${simular ? ' (simulação)' : ''}`;
+        _toast(`📮 ${saida.resumo}`, saida.ok ? '#15803d' : '#b45309', 7000);
+        return saida;
+    }
+
+    // ── Modal de configuração das regras ────────────────────────────────────
+    function abrirModalConfig(onChanged) {
+        const prev = document.getElementById(MODAL_CONFIG_ID);
+        if (prev) prev.remove();
+        const cfg = carregarCfg();
+
+        const overlay = document.createElement('div');
+        overlay.id = MODAL_CONFIG_ID;
+        overlay.style.cssText = 'position:fixed;inset:0;z-index:2147483646;background:rgba(15,23,42,.58);display:flex;align-items:center;justify-content:center;padding:16px;font-family:system-ui,sans-serif;';
+        const dlg = document.createElement('div');
+        dlg.style.cssText = 'width:640px;max-width:96vw;max-height:92vh;background:#fff;border-radius:12px;box-shadow:0 24px 60px rgba(0,0,0,.42);display:flex;flex-direction:column;overflow:hidden;color:#0f172a;';
+        const hdr = document.createElement('div');
+        hdr.style.cssText = 'padding:12px 16px;background:#0f172a;color:#fff;font:700 13.5px system-ui;display:flex;justify-content:space-between;';
+        hdr.innerHTML = '<span>📮 Rotina Domicílio Eletrônico — Regras</span>';
+        const btnX = document.createElement('button');
+        btnX.type = 'button'; btnX.textContent = '✕';
+        btnX.style.cssText = 'background:transparent;border:none;color:#cbd5e1;font-size:16px;cursor:pointer;';
+        hdr.appendChild(btnX);
+
+        const corpo = document.createElement('div');
+        corpo.style.cssText = 'padding:12px 16px;overflow-y:auto;display:flex;flex-direction:column;gap:9px;font:12px system-ui;';
+
+        const campos = {};
+        const mk = (rotulo, el, dica) => {
+            const w = document.createElement('label');
+            w.style.cssText = 'display:flex;flex-direction:column;gap:3px;';
+            const t = document.createElement('span');
+            t.textContent = rotulo; t.style.cssText = 'font:700 11px system-ui;color:#334155;';
+            w.append(t, el);
+            if (dica) { const d = document.createElement('span'); d.textContent = dica; d.style.cssText = 'font:10.5px system-ui;color:#64748b;'; w.appendChild(d); }
+            corpo.appendChild(w);
+            return el;
+        };
+        const inp = (v) => { const e = document.createElement('input'); e.type = 'text'; e.value = v; e.style.cssText = 'padding:5px 7px;border:1px solid #cbd5e1;border-radius:6px;font:12px system-ui;'; return e; };
+        const area = (v) => { const e = document.createElement('textarea'); e.rows = 3; e.value = v; e.style.cssText = 'padding:5px 7px;border:1px solid #cbd5e1;border-radius:6px;font:12px system-ui;'; return e; };
+        const sel = (v, opts) => { const e = document.createElement('select'); opts.forEach(([val, lbl]) => { const o = document.createElement('option'); o.value = val; o.textContent = lbl; e.appendChild(o); }); e.value = v; e.style.cssText = 'padding:5px 7px;border:1px solid #cbd5e1;border-radius:6px;font:12px system-ui;'; return e; };
+        const chk = (rotulo, v) => {
+            const w = document.createElement('label');
+            w.style.cssText = 'display:flex;align-items:center;gap:6px;font:12px system-ui;';
+            const c = document.createElement('input'); c.type = 'checkbox'; c.checked = Boolean(v);
+            w.append(c, document.createTextNode(rotulo)); corpo.appendChild(w); return c;
+        };
+        const sec = (txt) => { const s = document.createElement('div'); s.textContent = txt; s.style.cssText = 'font:700 10.5px system-ui;color:#64748b;text-transform:uppercase;letter-spacing:.4px;margin-top:6px;'; corpo.appendChild(s); };
+
+        sec('d0 — Ata de audiência na timeline');
+        campos.acaoAta = mk('Ação', sel(cfg.acaoAta, [['ignorar', 'Ignorar processo (padrão)'], ['remover_chips', 'Remover chips DOM (bucket1)']]));
+        sec('Chips DOM');
+        campos.chipsLote = mk('IDs de chip do lote (vírgula)', inp(cfg.chipsLote.join(', ')));
+        campos.chipsB2 = mk('Chips removidos antes de comentário/lembrete (um por linha)', area(cfg.chipsRemoverB2.join('\n')));
+        campos.chipsB1 = mk('Chips removidos no bucket1 (um por linha)', area(cfg.chipsRemoverB1.join('\n')));
+        sec('d3 — Citar (sem lembrete): etapas');
+        campos.d3chips = chk('Remover chips', cfg.fluxos.d3_citar.chips);
+        campos.d3com = chk('Comentário GIGS', cfg.fluxos.d3_citar.comentario);
+        campos.d3lem = chk('Lembrete DomElet', cfg.fluxos.d3_citar.lembrete);
+        campos.d3pec = chk('PEC AR (correios)', cfg.fluxos.d3_citar.pec);
+        campos.pecDest = mk('Destinatários da PEC AR', sel(cfg.pecDestinatarios, [['passivo', 'Todo o polo passivo (paridade pec_arord)'], ['alvos', 'Apenas partes-alvo DOM']]));
+        sec('d2 — Lembrete já existente: etapas');
+        campos.d2chips = chk('Remover chips', cfg.fluxos.d2_lembrete.chips);
+        campos.d2com = chk('Comentário GIGS', cfg.fluxos.d2_lembrete.comentario);
+        sec('Textos');
+        campos.comPadrao = mk('Comentário GIGS', inp(cfg.comentario.padrao));
+        campos.comPjdp = mk('Comentário GIGS (com PJDP detectado)', inp(cfg.comentario.comPjdp));
+        campos.lemTitulo = mk('Título do lembrete', inp(cfg.lembrete.titulo));
+        campos.lemCab = mk('Cabeçalho do conteúdo do lembrete', inp(cfg.lembrete.cabecalho));
+        campos.diasV = mk('Dias com modelo “V” (0=seg … 6=dom, vírgula)', inp(cfg.diasModeloV.join(', ')));
+
+        const rodape = document.createElement('div');
+        rodape.style.cssText = 'padding:10px 16px;border-top:1px solid #e2e8f0;display:flex;justify-content:flex-end;gap:8px;background:#f8fafc;';
+        const mkBtn = (txt, bg, fg, fn) => { const b = document.createElement('button'); b.type = 'button'; b.textContent = txt; b.style.cssText = `padding:6px 12px;border:1px solid #cbd5e1;border-radius:6px;background:${bg};color:${fg};font:600 12px system-ui;cursor:pointer;`; b.onclick = fn; return b; };
+        const fechar = () => overlay.remove();
+        const linhas = v => v.split('\n').map(s => s.trim()).filter(Boolean);
+        const nums = v => v.split(/[;,\s]+/).map(Number).filter(n => Number.isFinite(n));
+        const bSalvar = mkBtn('Salvar', '#15803d', '#fff', () => {
+            const nova = {
+                acaoAta: campos.acaoAta.value,
+                chipsLote: nums(campos.chipsLote.value),
+                chipsRemoverB2: linhas(campos.chipsB2.value),
+                chipsRemoverB1: linhas(campos.chipsB1.value),
+                pecDestinatarios: campos.pecDest.value,
+                comentario: { padrao: campos.comPadrao.value.trim(), comPjdp: campos.comPjdp.value.trim() },
+                lembrete: { titulo: campos.lemTitulo.value.trim(), cabecalho: campos.lemCab.value },
+                diasModeloV: nums(campos.diasV.value),
+                fluxos: {
+                    d3_citar: { chips: campos.d3chips.checked, comentario: campos.d3com.checked, lembrete: campos.d3lem.checked, pec: campos.d3pec.checked },
+                    d2_lembrete: { chips: campos.d2chips.checked, comentario: campos.d2com.checked },
+                },
+            };
+            salvarCfg(nova);
+            _toast('✅ Regras do DOM salvas.', '#15803d', 2500);
+            fechar();
+            if (typeof onChanged === 'function') onChanged();
+        });
+        const bReset = mkBtn('↺ Restaurar padrão', '#fff', '#334155', () => { resetarCfg(); fechar(); if (typeof onChanged === 'function') onChanged(); });
+        const bCancel = mkBtn('Cancelar', '#fff', '#334155', fechar);
+        rodape.append(bReset, bCancel, bSalvar);
+        btnX.onclick = fechar;
+        overlay.addEventListener('click', ev => { if (ev.target === overlay) fechar(); });
+        dlg.append(hdr, corpo, rodape);
+        overlay.appendChild(dlg);
+        document.body.appendChild(overlay);
+    }
+
+    // ── Registro no Robô PJe ────────────────────────────────────────────────
+    function _registrarNoRobo() {
+        if (!window.PjeRobo || typeof window.PjeRobo.registrarRotina !== 'function') return;
+        window.PjeRobo.registrarRotina('dom_domicilio', {
+            nome: 'Domicílio Eletrônico (DOM — API)',
+            descricao: 'Parâmetro vazio/"auto": coleta expedientes/partes/lembretes via API, decide pelas regras (d0_ata, d1_sem_alvo, d2_lembrete, d3_citar) e executa chips + comentário + lembrete DomElet + PEC AR. "simular": só mostra o plano. Nome de fluxo (ex.: d3_citar): apenas testa se o processo cai naquele fluxo.',
+            fn: async (ctx) => {
+                const param = _norm(ctx.parametro || '');
+                if (!param || param === 'auto') {
+                    const r = await executar(ctx.idProc);
+                    return { casou: Boolean(r.executada), resumo: r.resumo || r.erro || '', dados: r };
+                }
+                const r = await executar(ctx.idProc, { simular: true });
+                if (param === 'simular') return { casou: true, resumo: r.resumo, dados: r };
+                const alvos = param.split(/[;|,]/).map(_norm).filter(Boolean);
+                const casou = alvos.includes(_norm(r.fluxo));
+                return { casou, resumo: `${r.resumo} [filtro=${param} → ${casou ? 'CASOU' : 'não'}]`, dados: r };
+            },
+        });
+    }
+
+    _registrarNoRobo();
+
+    window.PjeDom = {
+        executar,
+        executarLote,
+        coletarFatos,
+        carregarCfg,
+        salvarCfg,
+        resetarCfg,
+        abrirModalConfig,
+        limparProgresso,
+        CFG_PEC_AR,
+        Regras: window.PjeDomRegras,
     };
 })();
 ;

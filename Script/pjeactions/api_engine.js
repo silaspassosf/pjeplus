@@ -931,12 +931,13 @@
             console.warn('[PjeActions][Despacho] Falha ao gravar intimações:', e.message);
         }
 
-        // Movimentos (ex.: "272", "(196),(595)", "(219),(7637),POLO ATIVO", "219 / incidente de desco / polo ativo", "frustrada")
+        // Movimentos e assinatura usam o mesmo endpoint do PJe; a assinatura não depende de haver movimento.
+        const querAssinar = _sim(cfg && cfg.assinar !== undefined ? cfg.assinar : cmd && cmd.assinar);
         let movsLancados = [];
         let movBodyEnviado = null;
-        if (cmd.movimento && _norm(cmd.movimento) !== 'nenhum') {
+        if ((cmd.movimento && _norm(cmd.movimento) !== 'nenhum') || querAssinar) {
             const _MOV_TEXTO = { frustrada: 276, 'execucao frustrada': 276, 'sobrestamento frustrada': 276 };
-            const rawMov = String(cmd.movimento).trim();
+            const rawMov = String(cmd.movimento || '').trim();
             const ehMultiEstagio = rawMov.includes('/') || (/\(\d+\)\s*,\s*\(\d+\)\s*,\s*[a-zA-Z]/.test(rawMov)) || (/\(\d+\)\s*,\s*[a-zA-Z]/.test(rawMov));
             const tokens = rawMov.split(/[/,]/).map(s => s.trim()).filter(Boolean);
 
@@ -1029,8 +1030,8 @@
                 }
             }
 
-            if (movs.length) {
-                movBodyEnviado = { idProcessoDocumento: Number(metaRes.id), assinar: true, movimentos: movs };
+            if (movs.length || querAssinar) {
+                movBodyEnviado = { idProcessoDocumento: Number(metaRes.id), assinar: querAssinar, movimentos: movs };
                 const rMov = await pjeFetch(`/pje-comum-api/api/lancadormovimentos/${idProc}`, {
                     method: 'POST',
                     body: movBodyEnviado,
@@ -1044,7 +1045,7 @@
         const ehSentenca = Number(tarefa && tarefa.idTarefa) === 505
             || _norm(cfg && cfg.tipo).includes('sentenc')
             || _norm(tarefa && tarefa.nomeTarefa).includes('sentenc');
-        if (ehSentenca && movBodyEnviado) {
+        if (ehSentenca && movBodyEnviado && movsLancados.length) {
             try {
                 const rMetaRe = await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/documentos/minuta/M/metadados`);
                 const metaRe = (rMetaRe && rMetaRe.data) || {};
@@ -1074,7 +1075,7 @@
             tarefa: tarefa.nomeTarefa,
             modelo: modelo.titulo,
             movimentos: movsLancados,
-            assinarPendente: _sim(cfg.assinar),
+            assinarPendente: querAssinar,
             urlConferencia: `${location.origin}/pjekz/processo/${idProc}/tarefa/${tarefa.idTarefa}/minutar`,
         };
     }

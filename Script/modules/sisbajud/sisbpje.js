@@ -214,13 +214,12 @@
         return { ok: true, protocolo, protocolosEncontrados, protocolosComTransferencia };
     }
 
-    async function _extrairTextoPdfLocal(file) {
+    async function _extrairTextoPdfBytes(uint8) {
         const pdfLib = (typeof pdfjsLib !== 'undefined' && pdfjsLib) || window.pdfjsLib;
         if (!pdfLib || typeof pdfLib.getDocument !== 'function') {
             throw new Error('pdf.js indisponível para leitura de PDF local');
         }
-        const buf = await file.arrayBuffer();
-        const pdf = await pdfLib.getDocument({ data: new Uint8Array(buf), disableWorker: true }).promise;
+        const pdf = await pdfLib.getDocument({ data: uint8, disableWorker: true }).promise;
         const paginas = [];
         for (let p = 1; p <= pdf.numPages; p++) {
             const page = await pdf.getPage(p);
@@ -229,6 +228,129 @@
             paginas.push(txt);
         }
         return paginas.join('\n');
+    }
+
+    async function _extrairTextoPdfLocal(file) {
+        const buf = await file.arrayBuffer();
+        return _extrairTextoPdfBytes(new Uint8Array(buf));
+    }
+
+    function _base64ParaUint8(b64) {
+        const bin = atob(b64);
+        const arr = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+        return arr;
+    }
+
+    async function _detectarNumeroProcessoCnj() {
+        const reCnj = /\b\d{7}-\d{2}\.\d{4}\.\d\.\d{2}\.\d{4}\b/;
+        const fontes = [
+            document.title || '',
+            (document.querySelector('pje-cabecalho-processo, .cabecalho-processo, .numero-processo, h1, h2') || {}).textContent || '',
+            (document.body && document.body.innerText ? document.body.innerText.slice(0, 4000) : ''),
+        ];
+        for (let i = 0; i < fontes.length; i++) {
+            const m = String(fontes[i] || '').match(reCnj);
+            if (m) return m[0];
+        }
+        try {
+            if (window.PjeActionsApi && typeof window.PjeActionsApi.getIdProcesso === 'function' && typeof window.PjeActionsApi.pjeFetch === 'function') {
+                const idProc = window.PjeActionsApi.getIdProcesso();
+                if (idProc) {
+                    const r = await window.PjeActionsApi.pjeFetch('/pje-comum-api/api/processos/id/' + idProc);
+                    const num = r && r.data && (r.data.numero || r.data.numeroProcesso);
+                    if (num) {
+                        const m = String(num).match(reCnj);
+                        if (m) return m[0];
+                    }
+                }
+            }
+        } catch (_) {}
+        return '';
+    }
+
+    function _buscarPdfDownloadsBridge(numeroProcesso) {
+        const url = 'http://127.0.0.1:8765/downloads/pdf?processo=' + encodeURIComponent(numeroProcesso);
+        return new Promise(function (resolve) {
+            if (typeof GM_xmlhttpRequest === 'function') {
+                GM_xmlhttpRequest({
+                    method: 'GET',
+                    url: url,
+                    timeout: 3500,
+                    onload: function (resp) {
+                        try {
+                            resolve(JSON.parse(resp.responseText || '{}'));
+                        } catch (_) {
+                            resolve({ ok: false, erro: 'json_invalido' });
+                        }
+                    },
+                    onerror: function () { resolve({ ok: false, erro: 'bridge_offline' }); },
+                    ontimeout: function () { resolve({ ok: false, erro: 'bridge_timeout' }); },
+                });
+                return;
+            }
+            const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+            const tmr = ctrl ? setTimeout(function () { ctrl.abort(); }, 3500) : null;
+            fetch(url, ctrl ? { signal: ctrl.signal } : undefined)
+                .then(function (r) { return r.json(); })
+                .then(function (j) { if (tmr) clearTimeout(tmr); resolve(j); })
+                .catch(function () { if (tmr) clearTimeout(tmr); resolve({ ok: false, erro: 'bridge_offline' }); });
+        });
+    }
+
+    function _criarCardProgressoSisbajud() {
+        const prev = document.getElementById('sisbajud-progresso-card');
+        if (prev) prev.remove();
+
+        const card = document.createElement('div');
+        card.id = 'sisbajud-progresso-card';
+        card.style.cssText = 'position:fixed;right:20px;bottom:24px;width:360px;max-width:92vw;background:#0f172a;color:#f8fafc;border:1px solid #334155;border-radius:12px;box-shadow:0 16px 40px rgba(0,0,0,.4);z-index:2147483647;font-family:system-ui,-apple-system,sans-serif;overflow:hidden;';
+
+        const hdr = document.createElement('div');
+        hdr.style.cssText = 'padding:10px 14px;background:#1e293b;display:flex;align-items:center;justify-content:space-between;gap:8px;border-bottom:1px solid #334155;';
+        const tit = document.createElement('div');
+        tit.textContent = '💸 Extrair SISBAJUD (PDF)';
+        tit.style.cssText = 'font:700 13px system-ui;color:#f8fafc;';
+        const btnX = document.createElement('button');
+        btnX.type = 'button';
+        btnX.textContent = '✕';
+        btnX.style.cssText = 'background:transparent;border:none;color:#94a3b8;font-size:14px;cursor:pointer;padding:0 4px;';
+        btnX.onclick = function () { card.remove(); };
+        hdr.append(tit, btnX);
+
+        const body = document.createElement('div');
+        body.style.cssText = 'padding:12px 14px;display:flex;flex-direction:column;gap:8px;';
+
+        const statusEl = document.createElement('div');
+        statusEl.style.cssText = 'font:600 12.5px system-ui;color:#e2e8f0;line-height:1.35;';
+
+        const detalheEl = document.createElement('div');
+        detalheEl.style.cssText = 'font:500 11.5px system-ui;color:#94a3b8;word-break:break-word;';
+
+        const track = document.createElement('div');
+        track.style.cssText = 'width:100%;height:7px;background:#1e293b;border-radius:999px;overflow:hidden;border:1px solid #334155;';
+        const bar = document.createElement('div');
+        bar.style.cssText = 'width:10%;height:100%;background:#38bdf8;border-radius:999px;transition:width .25s ease,background .2s ease;';
+        track.appendChild(bar);
+
+        body.append(statusEl, detalheEl, track);
+        card.append(hdr, body);
+        document.body.appendChild(card);
+
+        return {
+            atualizar: function (statusTxt, detalheTxt, pct, corBarra) {
+                if (statusTxt !== undefined) statusEl.textContent = statusTxt;
+                if (detalheTxt !== undefined) detalheEl.textContent = detalheTxt;
+                if (typeof pct === 'number') bar.style.width = Math.max(0, Math.min(100, pct)) + '%';
+                if (corBarra) bar.style.background = corBarra;
+            },
+            fecharEm: function (ms) {
+                setTimeout(function () { if (card.parentNode) card.remove(); }, ms || 3500);
+            },
+            remover: function () {
+                if (card.parentNode) card.remove();
+            },
+        };
     }
 
     function _selecionarPdfsLocaisSisbajud() {
@@ -437,30 +559,92 @@
             var ok = Boolean(resExt && resExt.ok);
 
             if (!ok && resExt && (resExt.motivo === 'nao_sisbajud' || resExt.motivo === 'sem_doc')) {
-                if (btnAcaoOficial) btnAcaoOficial.innerText = 'Selecionar PDF...';
-                _notificarSisbajud('📄 Documento atual não é SISBAJUD — selecione o(s) PDF(s) do PC...', '#1d4ed8');
-                var arquivos = await _selecionarPdfsLocaisSisbajud();
-                if (!arquivos || !arquivos.length) {
-                    _restaurarBotaoSisbajud(btnAcaoOficial, filhosOriginais);
-                    return;
-                }
-                if (btnAcaoOficial) btnAcaoOficial.innerText = 'Lendo PDF...';
-                var extraidosPdf = 0;
-                for (var fIdx = 0; fIdx < arquivos.length; fIdx++) {
-                    var arq = arquivos[fIdx];
-                    try {
-                        var textoPdf = await _extrairTextoPdfLocal(arq);
-                        var rPdf = _processarTextoSisbajud(textoPdf, 'pdf_local:' + arq.name + ':' + arq.lastModified);
-                        if (rPdf && rPdf.ok) extraidosPdf++;
-                    } catch (errPdf) {
-                        console.error('[Sisbajud] Erro ao ler PDF local:', arq && arq.name, errPdf);
+                var cardProg = _criarCardProgressoSisbajud();
+                cardProg.atualizar('🔍 Identificando número do processo...', 'Documento atual não é SISBAJUD; buscando PDF mais recente em /Downloads.', 15, '#38bdf8');
+                if (btnAcaoOficial) btnAcaoOficial.innerText = 'Buscando PDF...';
+
+                var numProc = await _detectarNumeroProcessoCnj();
+                var sucessoDownloads = false;
+
+                if (numProc) {
+                    cardProg.atualizar('📂 Buscando em /Downloads...', 'Processo: ' + numProc, 35, '#38bdf8');
+                    var resDl = await _buscarPdfDownloadsBridge(numProc);
+                    if (resDl && resDl.ok && resDl.encontrado && resDl.arquivo && resDl.arquivo.base64) {
+                        var arqDl = resDl.arquivo;
+                        cardProg.atualizar('📄 Extraindo PDF de /Downloads...', arqDl.nome, 68, '#f59e0b');
+                        if (btnAcaoOficial) btnAcaoOficial.innerText = 'Lendo PDF...';
+                        try {
+                            var textoDl = await _extrairTextoPdfBytes(_base64ParaUint8(arqDl.base64));
+                            var rDlProc = _processarTextoSisbajud(textoDl, 'downloads:' + arqDl.nome + ':' + (arqDl.mtime || ''));
+                            if (rDlProc && rDlProc.ok) {
+                                sucessoDownloads = true;
+                                _restaurarBotaoSisbajud(btnAcaoOficial, filhosOriginais);
+                                var copiouDl = _finalizarResumoSisbajud(null, document.getElementById('sisbajud-botoes-extras'));
+                                if (copiouDl) {
+                                    cardProg.atualizar('✅ Extraído e copiado!', 'Origem: /Downloads/' + arqDl.nome, 100, '#22c55e');
+                                    cardProg.fecharEm(4200);
+                                } else {
+                                    cardProg.atualizar('⚠️ Extraído, mas falha ao copiar', arqDl.nome, 100, '#f59e0b');
+                                    cardProg.fecharEm(5000);
+                                }
+                                return;
+                            }
+                            cardProg.atualizar('⚠️ PDF em /Downloads não é SISBAJUD', arqDl.nome + ' — abrindo seletor do PC...', 45, '#f59e0b');
+                        } catch (errDl) {
+                            console.error('[Sisbajud] Erro ao ler PDF de /Downloads:', errDl);
+                            cardProg.atualizar('⚠️ Erro ao ler PDF em /Downloads', 'Abrindo seletor de arquivos do PC...', 45, '#f59e0b');
+                        }
+                    } else {
+                        var motivoDl = (resDl && resDl.erro === 'bridge_offline')
+                            ? 'Bridge local indisponível — abrindo seletor do PC...'
+                            : ('Nenhum PDF de ' + numProc + ' em /Downloads — selecione no PC...');
+                        cardProg.atualizar('📁 Selecione o PDF do SISBAJUD', motivoDl, 45, '#38bdf8');
                     }
-                }
-                _restaurarBotaoSisbajud(btnAcaoOficial, filhosOriginais);
-                if (extraidosPdf > 0) {
-                    _finalizarResumoSisbajud(null, document.getElementById('sisbajud-botoes-extras'));
                 } else {
-                    _notificarSisbajud('⚠️ Nenhum dado SISBAJUD reconhecido no(s) PDF(s) selecionado(s).', '#b45309');
+                    cardProg.atualizar('📁 Selecione o PDF do SISBAJUD', 'Número do processo não detectado — abrindo seletor do PC...', 45, '#38bdf8');
+                }
+
+                if (!sucessoDownloads) {
+                    if (btnAcaoOficial) btnAcaoOficial.innerText = 'Selecionar PDF...';
+                    var arquivos = await _selecionarPdfsLocaisSisbajud();
+                    if (!arquivos || !arquivos.length) {
+                        cardProg.atualizar('Operação cancelada', 'Nenhum arquivo selecionado.', 100, '#64748b');
+                        cardProg.fecharEm(1800);
+                        _restaurarBotaoSisbajud(btnAcaoOficial, filhosOriginais);
+                        return;
+                    }
+                    if (btnAcaoOficial) btnAcaoOficial.innerText = 'Lendo PDF...';
+                    var extraidosPdf = 0;
+                    var nomesLidos = [];
+                    for (var fIdx = 0; fIdx < arquivos.length; fIdx++) {
+                        var arq = arquivos[fIdx];
+                        var pctArq = 50 + Math.round(((fIdx + 1) / arquivos.length) * 40);
+                        cardProg.atualizar('📄 Lendo PDF (' + (fIdx + 1) + '/' + arquivos.length + ')...', arq.name, pctArq, '#f59e0b');
+                        try {
+                            var textoPdf = await _extrairTextoPdfLocal(arq);
+                            var rPdf = _processarTextoSisbajud(textoPdf, 'pdf_local:' + arq.name + ':' + arq.lastModified);
+                            if (rPdf && rPdf.ok) {
+                                extraidosPdf++;
+                                nomesLidos.push(arq.name);
+                            }
+                        } catch (errPdf) {
+                            console.error('[Sisbajud] Erro ao ler PDF local:', arq && arq.name, errPdf);
+                        }
+                    }
+                    _restaurarBotaoSisbajud(btnAcaoOficial, filhosOriginais);
+                    if (extraidosPdf > 0) {
+                        var copiouPc = _finalizarResumoSisbajud(null, document.getElementById('sisbajud-botoes-extras'));
+                        if (copiouPc) {
+                            cardProg.atualizar('✅ Extraído e copiado!', nomesLidos.join(', '), 100, '#22c55e');
+                            cardProg.fecharEm(4200);
+                        } else {
+                            cardProg.atualizar('⚠️ Extraído, mas falha ao copiar', nomesLidos.join(', '), 100, '#f59e0b');
+                            cardProg.fecharEm(5000);
+                        }
+                    } else {
+                        cardProg.atualizar('⚠️ Nenhum dado SISBAJUD reconhecido', 'Verifique se o PDF escolhido é relatório do SISBAJUD.', 100, '#ef4444');
+                        cardProg.fecharEm(4500);
+                    }
                 }
                 return;
             }

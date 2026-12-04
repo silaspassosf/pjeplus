@@ -8,11 +8,14 @@ Uso:
     py tools/otp_bridge.py --port 8765
 """
 import argparse
+import base64
 import json
 import os
+import re
 import sys
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlparse
 
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT_DIR not in sys.path:
@@ -80,6 +83,57 @@ class OtpBridgeHandler(BaseHTTPRequestHandler):
                 )
                 return
             self._responder_json(200, {'ok': True, 'senha': senha, 'origem': 'keyring'})
+            return
+
+        if rota == '/downloads/pdf':
+            qs = parse_qs(urlparse(self.path or '').query)
+            proc_raw = (qs.get('processo') or [''])[0].strip()
+            proc_dig = re.sub(r'\D+', '', proc_raw)
+            if len(proc_dig) < 20:
+                self._responder_json(400, {'ok': False, 'erro': 'Informe o número completo do processo (20 dígitos)'})
+                return
+            downloads_dir = os.path.join(os.path.expanduser('~'), 'Downloads')
+            if not os.path.isdir(downloads_dir):
+                self._responder_json(200, {'ok': True, 'encontrado': False, 'erro': 'Pasta Downloads não encontrada'})
+                return
+            try:
+                entradas = []
+                for nome in os.listdir(downloads_dir):
+                    if not nome.lower().endswith('.pdf'):
+                        continue
+                    caminho = os.path.join(downloads_dir, nome)
+                    if not os.path.isfile(caminho):
+                        continue
+                    st = os.stat(caminho)
+                    entradas.append((st.st_mtime, st.st_size, nome, caminho))
+                entradas.sort(key=lambda x: x[0], reverse=True)
+                alvo = None
+                for mtime, size, nome, caminho in entradas[:80]:
+                    nome_dig = re.sub(r'\D+', '', nome)
+                    if (proc_raw and proc_raw in nome) or (proc_dig in nome_dig):
+                        alvo = (mtime, size, nome, caminho)
+                        break
+                if not alvo:
+                    self._responder_json(200, {'ok': True, 'encontrado': False})
+                    return
+                mtime, size, nome, caminho = alvo
+                if size > 30 * 1024 * 1024:
+                    self._responder_json(413, {'ok': False, 'erro': 'PDF excede 30 MB'})
+                    return
+                with open(caminho, 'rb') as f:
+                    b64 = base64.b64encode(f.read()).decode('ascii')
+                self._responder_json(200, {
+                    'ok': True,
+                    'encontrado': True,
+                    'arquivo': {
+                        'nome': nome,
+                        'tamanho': size,
+                        'mtime': mtime,
+                        'base64': b64,
+                    },
+                })
+            except Exception as exc:
+                self._responder_json(500, {'ok': False, 'erro': str(exc)})
             return
 
         self._responder_json(404, {'ok': False, 'erro': 'Rota não encontrada'})

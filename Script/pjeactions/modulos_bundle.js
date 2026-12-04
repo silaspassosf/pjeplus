@@ -18349,6 +18349,463 @@ window.injetarBotaoLivresPainelGlobal = injetarBotaoLivresPainelGlobal;
     console.log('[abrir_processo_direto] módulo v' + VERSAO + ' carregado em ' + location.host);
 })();
 // ═══ ABRIR PROCESSO DIRETO FIM ═══
+
+
+// ═══════════════════════════════════════════════════════════════════════════
+// ═══ FILTROS FAVORITOS ATIVIDADES INICIO ═══
+// Barra de filtros favoritos de 1 clique em /pjekz/gigs/relatorios/atividades
+// (estilo +PJe: salva/aplica estatísticas, selects múltiplos, datas e descrição).
+(function () {
+    'use strict';
+
+    const STORAGE_KEY = 'pjeactions_filtros_favoritos_atividades_v1';
+    const CONTAINER_ID = 'pjeactions-container-filtros-atividades';
+    const ROTA_ATIVIDADES_RE = /\/gigs\/relatorios\/atividades\b/i;
+
+    let aplicandoFiltro = false;
+    let favoritoAtivoNome = null;
+
+    function normTxt(s) {
+        return String(s || '')
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .replace(/\s+/g, ' ')
+            .trim()
+            .toLowerCase();
+    }
+
+    function sleep(ms) {
+        return new Promise(r => setTimeout(r, ms));
+    }
+
+    function carregarFavoritos() {
+        try {
+            let raw = null;
+            if (typeof GM_getValue === 'function') {
+                raw = GM_getValue(STORAGE_KEY, null);
+            }
+            if (raw === null || raw === undefined) {
+                raw = localStorage.getItem(STORAGE_KEY);
+            }
+            if (!raw) return [];
+            const parsed = (typeof raw === 'string') ? JSON.parse(raw) : raw;
+            return Array.isArray(parsed) ? parsed : [];
+        } catch (e) {
+            console.warn('[FiltrosFavoritos] Erro ao carregar:', e);
+            return [];
+        }
+    }
+
+    function salvarFavoritos(lista) {
+        const json = JSON.stringify(lista || []);
+        try {
+            if (typeof GM_setValue === 'function') {
+                GM_setValue(STORAGE_KEY, json);
+            }
+        } catch (e) { /* fallback abaixo */ }
+        try {
+            localStorage.setItem(STORAGE_KEY, json);
+        } catch (e) { /* silencioso */ }
+    }
+
+    function obterIconesEstatisticas() {
+        const root = document.querySelector('pje-gigs-relatorio-atividades-filtros-estatisticas');
+        if (!root) return [];
+        const els = Array.from(root.querySelectorAll(
+            'i.icone-clicavel, i.icone-filtro-impedimento, button.icone-clicavel'
+        ));
+        return els.map((el) => {
+            const label = (el.getAttribute('aria-label') || el.getAttribute('mattooltip') || '').trim();
+            const isBtnForaUnidade = el.tagName === 'BUTTON' && el.classList.contains('icone-clicavel');
+            const ativo = isBtnForaUnidade
+                ? (!el.classList.contains('filtro-desabilitado') || el.classList.contains('filtros-ativos'))
+                : (el.classList.contains('filtros-ativos') || el.classList.contains('filtro-ativo'));
+            return { el, label, ativo };
+        }).filter(item => item.label);
+    }
+
+    function lerChipsPorPrefixo() {
+        const mapa = {};
+        const chips = Array.from(document.querySelectorAll('mat-chip-list.componente-filtros mat-chip'));
+        for (const chip of chips) {
+            // Remove texto do botão "X" de fechar chip
+            const clone = chip.cloneNode(true);
+            clone.querySelectorAll('button, mat-icon, .mat-chip-remove').forEach(n => n.remove());
+            const txt = (clone.textContent || '').replace(/\s+/g, ' ').trim();
+            const idx = txt.indexOf(':');
+            if (idx > 0) {
+                const chave = txt.slice(0, idx).trim();
+                const valor = txt.slice(idx + 1).trim();
+                if (chave && valor) {
+                    const kNorm = normTxt(chave);
+                    if (!mapa[kNorm]) mapa[kNorm] = [];
+                    if (!mapa[kNorm].includes(valor)) mapa[kNorm].push(valor);
+                }
+            }
+        }
+        return mapa;
+    }
+
+    function capturarFiltroAtual() {
+        const estatisticas = {};
+        for (const item of obterIconesEstatisticas()) {
+            estatisticas[item.label] = !!item.ativo;
+        }
+
+        const chipsMapa = lerChipsPorPrefixo();
+        const selects = {};
+        const selectEls = Array.from(document.querySelectorAll('pje-gigs-relatorio-atividades-filtros pje-filtro-select'));
+        for (const comp of selectEls) {
+            const nome = (comp.getAttribute('nomefiltro') || '').trim();
+            if (!nome) continue;
+            const kNorm = normTxt(nome);
+            // 1. Tenta ler pelos chips aplicados (lista completa mesmo com múltiplos itens)
+            let vals = chipsMapa[kNorm] ? chipsMapa[kNorm].slice() : [];
+            // 2. Fallback: texto exibido no mat-select (quando não resumido com "(+N)")
+            if (!vals.length) {
+                const valEl = comp.querySelector('.mat-select-value-text');
+                const txt = valEl ? (valEl.textContent || '').replace(/\s+/g, ' ').trim() : '';
+                if (txt && !/\(\+\d+/.test(txt)) {
+                    vals = txt.split(/\s*,\s*/).map(v => v.trim()).filter(Boolean);
+                }
+            }
+            if (vals.length) {
+                selects[nome] = vals;
+            }
+        }
+
+        const inputs = {};
+        const labelsInput = ['Filtro data de', 'Filtro data até', 'Descrição da Atividade'];
+        for (const aria of labelsInput) {
+            const inp = document.querySelector(`pje-gigs-relatorio-atividades-filtros input[aria-label="${aria}"]`);
+            if (inp && String(inp.value || '').trim()) {
+                inputs[aria] = String(inp.value).trim();
+            }
+        }
+
+        return { estatisticas, selects, inputs };
+    }
+
+    function resumirFiltro(dados) {
+        if (!dados) return '';
+        const partes = [];
+        if (dados.estatisticas) {
+            const ativos = Object.keys(dados.estatisticas).filter(k => dados.estatisticas[k]);
+            if (ativos.length) partes.push(ativos.join(', '));
+        }
+        if (dados.inputs) {
+            for (const [k, v] of Object.entries(dados.inputs)) {
+                if (v) partes.push(`${k}: ${v}`);
+            }
+        }
+        if (dados.selects) {
+            for (const [k, arr] of Object.entries(dados.selects)) {
+                if (Array.isArray(arr) && arr.length) partes.push(`${k}: ${arr.join(', ')}`);
+            }
+        }
+        return partes.join(' | ') || 'Sem filtros ativos';
+    }
+
+    function setInputValueAngular(input, valor) {
+        const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
+        if (setter) {
+            setter.call(input, valor);
+        } else {
+            input.value = valor;
+        }
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        input.dispatchEvent(new Event('change', { bubbles: true }));
+        input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true }));
+        input.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true }));
+        input.dispatchEvent(new Event('blur', { bubbles: true }));
+    }
+
+    async function aguardarOpcoesMatSelect(timeoutMs) {
+        const limite = Date.now() + (timeoutMs || 2000);
+        while (Date.now() < limite) {
+            const opts = Array.from(document.querySelectorAll('.cdk-overlay-pane mat-option'));
+            if (opts.length > 0) return opts;
+            await sleep(80);
+        }
+        return [];
+    }
+
+    async function fecharOverlayMatSelect() {
+        const backdrop = document.querySelector('.cdk-overlay-backdrop.cdk-overlay-backdrop-showing');
+        if (backdrop) {
+            backdrop.click();
+            await sleep(150);
+            return;
+        }
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true }));
+        await sleep(150);
+    }
+
+    async function aplicarFiltroFavorito(fav) {
+        if (!fav || !fav.dados || aplicandoFiltro) return false;
+        aplicandoFiltro = true;
+        favoritoAtivoNome = fav.nome;
+        renderizarBarraFavoritos();
+
+        try {
+            // 1. Limpa filtros atuais
+            const btnLimpar = document.querySelector('pje-gigs-relatorio-atividades-filtros button[aria-label="Limpar Filtro"]')
+                || document.querySelector('button[aria-label="Limpar Filtro"]');
+            if (btnLimpar) {
+                btnLimpar.click();
+                await sleep(300);
+            }
+
+            // 2. Ajusta ícones de estatística (clica apenas nos que divergirem do estado desejado)
+            const estAlvo = fav.dados.estatisticas || {};
+            if (Object.keys(estAlvo).length > 0) {
+                const iconesAtuais = obterIconesEstatisticas();
+                for (const item of iconesAtuais) {
+                    if (Object.prototype.hasOwnProperty.call(estAlvo, item.label)) {
+                        const desejado = !!estAlvo[item.label];
+                        if (item.ativo !== desejado) {
+                            item.el.click();
+                            await sleep(140);
+                        }
+                    }
+                }
+            }
+
+            // 3. Preenche inputs de texto / data
+            const inputsAlvo = fav.dados.inputs || {};
+            for (const [aria, valor] of Object.entries(inputsAlvo)) {
+                if (!valor) continue;
+                const inp = document.querySelector(`pje-gigs-relatorio-atividades-filtros input[aria-label="${aria}"]`);
+                if (inp) {
+                    inp.focus();
+                    setInputValueAngular(inp, valor);
+                    await sleep(150);
+                }
+            }
+
+            // 4. Seleciona opções nos mat-select múltiplos
+            const selectsAlvo = fav.dados.selects || {};
+            for (const [nomeFiltro, valores] of Object.entries(selectsAlvo)) {
+                if (!Array.isArray(valores) || !valores.length) continue;
+                const comp = Array.from(document.querySelectorAll('pje-gigs-relatorio-atividades-filtros pje-filtro-select'))
+                    .find(el => normTxt(el.getAttribute('nomefiltro')) === normTxt(nomeFiltro));
+                const matSelect = comp ? comp.querySelector('mat-select') : null;
+                if (!matSelect) continue;
+
+                matSelect.click();
+                const opcoes = await aguardarOpcoesMatSelect(2000);
+                const alvosNorm = new Set(valores.map(normTxt));
+                for (const opt of opcoes) {
+                    const txtOpt = normTxt(opt.textContent || '');
+                    if (alvosNorm.has(txtOpt)) {
+                        if (opt.getAttribute('aria-selected') !== 'true') {
+                            opt.click();
+                            await sleep(80);
+                        }
+                    }
+                }
+                await fecharOverlayMatSelect();
+                await sleep(120);
+            }
+
+            if (typeof showToast === 'function') {
+                showToast(`Filtro "${fav.nome}" aplicado.`, '#1976d2');
+            }
+            return true;
+        } catch (e) {
+            console.error('[FiltrosFavoritos] Erro ao aplicar favorito:', e);
+            if (typeof showToast === 'function') {
+                showToast(`Erro ao aplicar filtro "${fav.nome}".`, '#f44336');
+            }
+            return false;
+        } finally {
+            aplicandoFiltro = false;
+            renderizarBarraFavoritos();
+        }
+    }
+
+    function criarBotaoFavorito(fav) {
+        const ativo = favoritoAtivoNome === fav.nome;
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.id = 'pjeactions_filtrofavorito_' + normTxt(fav.nome).replace(/[^a-z0-9]+/g, '_');
+        btn.title = `${resumirFiltro(fav.dados)}\n(Clique para aplicar | Clique direito ou × para excluir)`;
+        btn.style.cssText = [
+            'position: relative',
+            'cursor: pointer',
+            'margin: 3px 4px',
+            'padding: 5px 8px',
+            `background-color: ${ativo ? 'rgb(0, 120, 170)' : 'rgb(187, 187, 187)'}`,
+            `border: 1px solid ${ativo ? 'rgb(102, 174, 204)' : 'white'}`,
+            `outline: ${ativo ? 'rgb(0, 111, 157)' : 'darkgray'} solid 1px`,
+            'border-radius: 3px',
+            `color: ${ativo ? '#ffffff' : 'rgb(30, 30, 30)'}`,
+            'font-size: 12px',
+            'font-weight: 500',
+            'display: inline-flex',
+            'align-items: center',
+            'gap: 6px',
+            'line-height: 1.2'
+        ].join(';');
+
+        const spanNome = document.createElement('span');
+        spanNome.textContent = fav.nome;
+        btn.appendChild(spanNome);
+
+        const btnX = document.createElement('span');
+        btnX.textContent = '×';
+        btnX.title = `Remover "${fav.nome}"`;
+        btnX.style.cssText = 'font-weight:bold;opacity:0.65;padding:0 2px;font-size:13px;line-height:1;';
+        btnX.addEventListener('mouseenter', () => { btnX.style.opacity = '1'; });
+        btnX.addEventListener('mouseleave', () => { btnX.style.opacity = '0.65'; });
+        btnX.addEventListener('click', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            removerFavorito(fav.nome);
+        });
+        btn.appendChild(btnX);
+
+        btn.addEventListener('click', (e) => {
+            e.preventDefault();
+            aplicarFiltroFavorito(fav);
+        });
+
+        btn.addEventListener('contextmenu', (e) => {
+            e.preventDefault();
+            removerFavorito(fav.nome);
+        });
+
+        return btn;
+    }
+
+    function salvarFiltroAtualComPrompt() {
+        const dados = capturarFiltroAtual();
+        const resumo = resumirFiltro(dados);
+        const nome = window.prompt(
+            `Salvar filtro atual como favorito:\n(${resumo})\n\nDigite um nome curto (ex: gigs, xs1, xsp):`,
+            ''
+        );
+        if (!nome || !nome.trim()) return false;
+        const nomeLimpo = nome.trim();
+        const lista = carregarFavoritos();
+        const idx = lista.findIndex(f => normTxt(f.nome) === normTxt(nomeLimpo));
+        const registro = { nome: nomeLimpo, dados, atualizadoEm: new Date().toISOString() };
+        if (idx >= 0) {
+            lista[idx] = registro;
+        } else {
+            lista.push(registro);
+        }
+        salvarFavoritos(lista);
+        favoritoAtivoNome = nomeLimpo;
+        renderizarBarraFavoritos();
+        if (typeof showToast === 'function') {
+            showToast(`Filtro favorito "${nomeLimpo}" salvo!`, '#2e7d32');
+        }
+        return true;
+    }
+
+    function removerFavorito(nome) {
+        if (!window.confirm(`Remover filtro favorito "${nome}"?`)) return false;
+        const lista = carregarFavoritos().filter(f => normTxt(f.nome) !== normTxt(nome));
+        salvarFavoritos(lista);
+        if (favoritoAtivoNome && normTxt(favoritoAtivoNome) === normTxt(nome)) {
+            favoritoAtivoNome = null;
+        }
+        renderizarBarraFavoritos();
+        if (typeof showToast === 'function') {
+            showToast(`Filtro "${nome}" removido.`, '#ff9800');
+        }
+        return true;
+    }
+
+    function renderizarBarraFavoritos() {
+        if (!ROTA_ATIVIDADES_RE.test(window.location.href)) {
+            const velho = document.getElementById(CONTAINER_ID);
+            if (velho) velho.remove();
+            return;
+        }
+
+        const root = document.querySelector('pje-gigs-relatorio-atividades');
+        const cardTabela = root ? root.querySelector('mat-card.card-tabela') : null;
+        if (!root || !cardTabela) return;
+
+        let container = document.getElementById(CONTAINER_ID);
+        if (!container) {
+            container = document.createElement('div');
+            container.id = CONTAINER_ID;
+            container.style.cssText = 'margin: 4px 0px 10px 15px; display: flex; flex-wrap: wrap; align-items: center; gap: 2px;';
+            root.insertBefore(container, cardTabela);
+        }
+
+        container.innerHTML = '';
+
+        const favoritos = carregarFavoritos();
+        for (const fav of favoritos) {
+            container.appendChild(criarBotaoFavorito(fav));
+        }
+
+        const btnSalvar = document.createElement('button');
+        btnSalvar.type = 'button';
+        btnSalvar.id = 'pjeactions_salvar_filtro_favorito';
+        btnSalvar.textContent = '★ Salvar filtro';
+        btnSalvar.title = 'Salva a combinação atual de filtros de /atividades como botão favorito';
+        btnSalvar.style.cssText = [
+            'cursor: pointer',
+            'margin: 3px 6px',
+            'padding: 5px 9px',
+            'background-color: rgb(0, 120, 170)',
+            'border: 1px solid rgb(102, 174, 204)',
+            'outline: rgb(0, 111, 157) solid 1px',
+            'border-radius: 3px',
+            'color: rgb(255, 232, 164)',
+            'font-size: 12px',
+            'font-weight: 600',
+            'line-height: 1.2'
+        ].join(';');
+        btnSalvar.addEventListener('click', (e) => {
+            e.preventDefault();
+            salvarFiltroAtualComPrompt();
+        });
+        container.appendChild(btnSalvar);
+    }
+
+    function iniciarMonitorFiltrosFavoritosAtividades() {
+        if (window.__pjeAtalhosFiltrosFavInit) return;
+        window.__pjeAtalhosFiltrosFavInit = true;
+
+        setTimeout(renderizarBarraFavoritos, 800);
+
+        let debounceTimer = null;
+        const obs = new MutationObserver(() => {
+            if (!ROTA_ATIVIDADES_RE.test(window.location.href)) {
+                const c = document.getElementById(CONTAINER_ID);
+                if (c) c.remove();
+                return;
+            }
+            if (!document.getElementById(CONTAINER_ID)) {
+                clearTimeout(debounceTimer);
+                debounceTimer = setTimeout(renderizarBarraFavoritos, 250);
+            }
+        });
+        obs.observe(document.body, { childList: true, subtree: true });
+
+        window.addEventListener('popstate', () => setTimeout(renderizarBarraFavoritos, 500));
+        window.addEventListener('hashchange', () => setTimeout(renderizarBarraFavoritos, 500));
+    }
+
+    iniciarMonitorFiltrosFavoritosAtividades();
+
+    window.Atalhos = window.Atalhos || {};
+    window.Atalhos.filtrosFavoritosAtividades = {
+        listar: carregarFavoritos,
+        capturarAtual: capturarFiltroAtual,
+        salvarAtual: salvarFiltroAtualComPrompt,
+        aplicar: aplicarFiltroFavorito,
+        remover: removerFavorito,
+        renderizar: renderizarBarraFavoritos
+    };
+})();
+// ═══ FILTROS FAVORITOS ATIVIDADES FIM ═══
 ;
 
 // ═══ [Script/modules/atalhos/atalhos.worker.js] ═══

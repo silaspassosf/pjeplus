@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PJe Actions API
 // @namespace    http://tampermonkey.net/
-// @version      1.3.42
+// @version      1.3.43
 // @description  Ações automatizadas do PJe via API REST + integração sob demanda de PJeTools, HCalc e PJe Probe
 // @author       Silas
 // @updateURL    https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/pjeactions.user.js
@@ -39,7 +39,7 @@
 // @require      https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.16.105/pdf.min.js
 // @require      https://unpkg.com/pdf-lib@1.17.1/dist/pdf-lib.min.js
 // @require      https://unpkg.com/tesseract.js@5.1.1/dist/tesseract.min.js
-// @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/df86c60119b9/Script/pjeactions/modulos_bundle.js?v=1.3.42
+// @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/1e06facd067d/Script/pjeactions/modulos_bundle.js?v=1.3.43
 // @run-at       document-idle
 // ==/UserScript==
 

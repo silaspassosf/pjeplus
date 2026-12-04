@@ -355,13 +355,37 @@
         st('Consultando relacionamentos bancários (' + partesSelecionadas.length + ' parte(s))...');
         var pessoasPesquisadas = [];
         var semRelacionamento = [];
+        var errosRelacionamento = [];
         for (var i = 0; i < partesSelecionadas.length; i++) {
             var p = partesSelecionadas[i];
             var doc = digitos(p.cpfcnpj);
-            var chaveRel = doc.length === 14 ? doc.slice(0, 8) : doc;
-            var rRel = await _reqSisb('GET', BASE_V1 + '/relacionamento/ativo/' + chaveRel + '?cpfUsuarioSolicitante=' + cpfOperador, token);
-            var dadosRel = rRel.ok && rRel.data && typeof rRel.data === 'object' ? rRel.data : null;
-            var contasRaw = (dadosRel && Array.isArray(dadosRel.contas)) ? dadosRel.contas : [];
+            var chaves = doc.length === 14 ? [doc.slice(0, 8), doc] : [doc];
+            var contasRaw = [];
+            var erroHttpParte = '';
+            for (var cIdx = 0; cIdx < chaves.length; cIdx++) {
+                var chaveRel = chaves[cIdx];
+                var urlRel = BASE_V1 + '/relacionamento/ativo/' + chaveRel + '?cpfUsuarioSolicitante=' + cpfOperador;
+                var rRel = await _reqSisb('GET', urlRel, token);
+                log('relacionamento', p.nome, chaveRel, 'HTTP', rRel.status, rRel.ok ? ('contas=' + ((rRel.data && Array.isArray(rRel.data.contas)) ? rRel.data.contas.length : '?')) : String(rRel.text || '').slice(0, 160));
+                if (rRel.status === 401 || rRel.status === 403) {
+                    throw new Error('Sessão SISBAJUD expirada ou sem permissão (HTTP ' + rRel.status + '). Atualize (F5) a aba do SISBAJUD e tente novamente.');
+                }
+                if (rRel.ok && rRel.data && typeof rRel.data === 'object') {
+                    var listaC = Array.isArray(rRel.data.contas) ? rRel.data.contas
+                        : (Array.isArray(rRel.data.relacionamentos) ? rRel.data.relacionamentos : []);
+                    if (listaC.length) {
+                        contasRaw = listaC;
+                        erroHttpParte = '';
+                        break;
+                    }
+                } else if (rRel.status >= 400 && rRel.status !== 404) {
+                    erroHttpParte = 'HTTP ' + rRel.status + ': ' + String(rRel.text || '').slice(0, 140);
+                }
+            }
+            if (erroHttpParte && !contasRaw.length) {
+                errosRelacionamento.push(p.nome + ' (' + erroHttpParte + ')');
+                continue;
+            }
             if (!contasRaw.length) {
                 semRelacionamento.push(p.nome);
                 continue;
@@ -385,6 +409,9 @@
         }
 
         if (!pessoasPesquisadas.length) {
+            if (errosRelacionamento.length) {
+                throw new Error('Erro ao consultar relacionamentos no SISBAJUD: ' + errosRelacionamento.join('; '));
+            }
             throw new Error('Nenhuma parte selecionada possui relacionamento bancário ativo.');
         }
 

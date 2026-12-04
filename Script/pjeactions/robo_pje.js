@@ -13,6 +13,7 @@
         { value: 'ler_gigs', label: '📋 Ler os GIGS ativos', placeholder: 'Filtro opcional (ex.: xs; prazo; homolog) — vazio sempre passa' },
         { value: 'ler_tarefa', label: '📌 Ler tarefa do Processo', placeholder: 'Filtro opcional (ex.: Análise; Sobrestamento) — vazio sempre passa' },
         { value: 'ler_ultima_peticao', label: '📄 Ler última petição', placeholder: 'Filtro simples opcional — ou use Regras Prontas / Padrão Análise abaixo' },
+        { value: 'ler_rascunho_timeline', label: '📝 Reconhecer rascunho na timeline', placeholder: 'Filtro opcional (ex.: comunicacao; intimacao; mandado; despacho; certidao) — vazio detecta qualquer rascunho' },
         { value: 'executar_rotina', label: '⚙️ Executar Rotina', placeholder: 'Parâmetro opcional para a rotina' },
     ];
 
@@ -196,6 +197,24 @@
         },
     });
 
+    registrarRotina('reconhecer_rascunho_timeline', {
+        nome: 'Reconhecer rascunho na timeline e abrir tarefa',
+        descricao: 'Detecta minutas/rascunhos não assinados na timeline e abre automaticamente a tarefa respectiva (comunicações, despacho/decisão/sentença ou anexar).',
+        fn: async (ctx) => {
+            const r = await lerRascunhosTimeline(ctx.idProc, ctx.parametro || '');
+            if (!r.encontrado) {
+                return { casou: false, resumo: r.resumo, dados: r };
+            }
+            if (r.url) _abrirUrlTarefa(r.url);
+            return {
+                casou: true,
+                resumo: `${r.resumo} → abrindo ${r.url}`,
+                url: r.url,
+                dados: r,
+            };
+        },
+    });
+
     // ── Leitores REAIS da Etapa 2 ────────────────────────────────────────────
     async function lerGigsAtivos(idProc) {
         const res = await window.PjeActionsApi.pjeFetch(`/pje-gigs-api/api/atividade/processo/${idProc}`);
@@ -237,6 +256,114 @@
             raw: t,
             texto: `${nomeTarefa} ${idTarefa} ${fase}`.trim(),
             resumo: nomeTarefa ? `Tarefa: ${nomeTarefa}${idTarefa ? ` (#${idTarefa})` : ''}` : 'Tarefa não identificada',
+        };
+    }
+
+    function _abrirUrlTarefa(url) {
+        if (!url) return false;
+        try {
+            if (typeof GM_openInTab === 'function') {
+                GM_openInTab(url, { active: true, insert: true });
+                return true;
+            }
+        } catch (_) {}
+        window.open(url, '_blank');
+        return true;
+    }
+
+    function _classificarRascunhoTimeline(doc, idProc, tarefaAtual) {
+        const tipoNorm = _norm(doc && doc.tipo || '');
+        const tituloNorm = _norm(doc && doc.titulo || '');
+        const origin = location.origin;
+
+        const ehComunicacao = [
+            'intimacao', 'notificacao', 'edital', 'mandado', 'oficio',
+            'carta', 'citacao', 'comunicacao', 'expediente', 'requisicao',
+        ].some(k => tipoNorm.includes(k) || tituloNorm.includes(k));
+
+        if (ehComunicacao) {
+            return {
+                categoria: 'comunicacao',
+                labelCategoria: 'Minuta de Comunicação',
+                url: `${origin}/pjekz/processo/${idProc}/comunicacoesprocessuais/minutas`,
+            };
+        }
+
+        const ehAtoJudicial = ['despacho', 'decisao', 'sentenca'].some(k => tipoNorm.includes(k));
+        if (ehAtoJudicial && tarefaAtual && tarefaAtual.idTarefa) {
+            const nomeT = _norm(tarefaAtual.nomeTarefa || '');
+            const rawT = tarefaAtual.raw || {};
+            const rota = rawT.caminhoRecursoTarefa
+                || (nomeT.includes('assinar') ? 'assinar' : 'minutar');
+            return {
+                categoria: 'ato_judicial',
+                labelCategoria: `Minuta de ${doc.tipo || 'Ato Judicial'}`,
+                url: `${origin}/pjekz/processo/${idProc}/tarefa/${tarefaAtual.idTarefa}/${rota}`,
+            };
+        }
+
+        return {
+            categoria: 'documento',
+            labelCategoria: `Rascunho de ${(doc && doc.tipo) || 'Documento'}`,
+            url: `${origin}/pjekz/processo/${idProc}/documento/anexar`,
+        };
+    }
+
+    async function lerRascunhosTimeline(idProc, filtro = '') {
+        const tl = await window.PjeActionsApi.getTimelineCacheada(idProc, { forcar: true });
+        const lista = Array.isArray(tl) ? tl : [];
+        const brutos = lista.filter(x => x && x.id && !x.idSignatario && !x.data);
+        if (!brutos.length) {
+            return {
+                encontrado: false,
+                total: 0,
+                itens: [],
+                principal: null,
+                url: '',
+                texto: '',
+                resumo: 'Nenhum rascunho não assinado na timeline',
+            };
+        }
+
+        const precisaTarefa = brutos.some(d => ['despacho', 'decisao', 'sentenca'].some(k => _norm(d.tipo || '').includes(k)));
+        const tarefaAtual = precisaTarefa ? await lerTarefaProcesso(idProc).catch(() => null) : null;
+
+        const classificados = brutos.map(doc => {
+            const cls = _classificarRascunhoTimeline(doc, idProc, tarefaAtual);
+            return {
+                id: doc.id,
+                tipo: doc.tipo || '',
+                titulo: doc.titulo || '',
+                categoria: cls.categoria,
+                labelCategoria: cls.labelCategoria,
+                url: cls.url,
+                texto: `${doc.tipo || ''} ${doc.titulo || ''} ${cls.categoria} ${cls.labelCategoria}`.trim(),
+                raw: doc,
+            };
+        });
+
+        const filtrados = filtro ? classificados.filter(it => _casarFiltro(it.texto, filtro)) : classificados;
+        if (!filtrados.length) {
+            return {
+                encontrado: false,
+                total: 0,
+                itens: [],
+                principal: null,
+                url: '',
+                texto: classificados.map(i => i.texto).join('\n'),
+                resumo: `Nenhum rascunho casou com "${filtro}" (encontrados: ${classificados.map(i => i.tipo || i.titulo).join(', ')})`,
+            };
+        }
+
+        const principal = filtrados[0];
+        return {
+            encontrado: true,
+            total: filtrados.length,
+            itens: filtrados,
+            principal,
+            url: principal.url,
+            texto: filtrados.map(i => i.texto).join('\n'),
+            resumo: `${filtrados.length} rascunho(s): ${principal.tipo || principal.titulo || principal.labelCategoria} (${principal.labelCategoria})`,
         };
     }
 
@@ -501,15 +628,30 @@
                 { origem: 'modulo', id: 'mod_argos_nova', nome: 'Argos: Nova', label: '⚖️ Argos: Nova' },
                 { origem: 'modulo', id: 'mod_argos_poupa', nome: 'Argos: Poupa', label: '⚖️ Argos: Poupa' },
                 { origem: 'modulo', id: 'mod_debito', nome: 'Registrar Débito', label: '💰 Registrar Débito' },
+                { origem: 'modulo', id: 'mod_abrir_tarefa_rascunho', nome: 'Abrir tarefa do rascunho', label: '📂 Abrir tarefa do rascunho' },
             ],
         });
 
         return gruposOut;
     }
 
-    async function executarAcaoPasso(acao) {
+    async function executarAcaoPasso(acao, ctx = null) {
         if (!acao) return { ok: false, erro: 'Ação inválida' };
         if (acao.origem === 'modulo') {
+            if (acao.id === 'mod_abrir_tarefa_rascunho') {
+                let url = ctx && ctx.leitura && ctx.leitura.url ? ctx.leitura.url : '';
+                if (!url) {
+                    const idProc = (ctx && ctx.idProc)
+                        || (window.PjeActionsApi && typeof window.PjeActionsApi.getIdProcesso === 'function' ? window.PjeActionsApi.getIdProcesso() : null);
+                    if (idProc) {
+                        const rRasc = await lerRascunhosTimeline(idProc);
+                        url = rRasc && rRasc.url ? rRasc.url : '';
+                    }
+                }
+                if (!url) throw new Error('Nenhum rascunho não assinado encontrado para abrir');
+                _abrirUrlTarefa(url);
+                return { ok: true, url };
+            }
             if (window.PjeActionsModulos && typeof window.PjeActionsModulos.garantirBasePjeTools === 'function') {
                 window.PjeActionsModulos.garantirBasePjeTools();
             }
@@ -603,6 +745,13 @@
             } else {
                 casou = _casarFiltro(leitura.texto, etapa2.filtro);
             }
+        } else if (etapa2.tipo === 'ler_rascunho_timeline') {
+            leitura = await lerRascunhosTimeline(idProc, etapa2.filtro || '');
+            casou = Boolean(leitura && leitura.encontrado);
+            const acoesCfg = Array.isArray(regra.acoes) ? regra.acoes : [];
+            if (casou && !acoesCfg.length && leitura.url) {
+                acoesDinamicas = [{ origem: 'modulo', id: 'mod_abrir_tarefa_rascunho', nome: 'Abrir tarefa do rascunho' }];
+            }
         } else if (etapa2.tipo === 'executar_rotina') {
             const rot = _rotinas[etapa2.rotinaId] || _rotinas.resumo_processo;
             if (!rot) {
@@ -627,7 +776,7 @@
         const resultadosAcoes = [];
         for (const acao of acoes) {
             try {
-                const r = await executarAcaoPasso(acao);
+                const r = await executarAcaoPasso(acao, { idProc, leitura });
                 resultadosAcoes.push({ acao: acao.nome, ok: true, resultado: r });
             } catch (err) {
                 console.error('[RoboPJe] Erro na ação', acao.nome, err);
@@ -709,7 +858,7 @@
         const resultadosAcoes = [];
         for (const acao of acoes) {
             try {
-                const r = await executarAcaoPasso(acao);
+                const r = await executarAcaoPasso(acao, { idProc, leitura });
                 resultadosAcoes.push({ acao: acao.nome, ok: true, resultado: r });
             } catch (err) {
                 console.error('[RoboPJe][Petição] Erro na ação', acao.nome, err);
@@ -1779,6 +1928,7 @@
         lerTarefaProcesso,
         lerPartesProcesso,
         lerUltimaPeticao,
+        lerRascunhosTimeline,
         descreverRegra,
         ehRegraTriagem: _ehRegraTriagem,
         executarRegra,

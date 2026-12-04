@@ -431,6 +431,7 @@ def make_comunicacao_wrapper(
                         destinatarios_alvo=_destinatarios_api,
                         polos_candidatos=_polos_candidatos_api,
                         repeticoes_destinatario=_repeticoes_api,
+                        infojud_auto=bool(overrides.get('infojud_auto', wrapper_name == 'pec_idpj')),
                     )
                     if res_api and res_api.get('ok'):
                         if _assinar_efetivo:

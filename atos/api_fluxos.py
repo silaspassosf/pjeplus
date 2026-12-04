@@ -478,6 +478,7 @@ def _cls_api_puro(
 
     try:
         driver._pje_api_moveu_para_elaborar = None
+        driver._pje_api_gravou_minuta = None
     except Exception:
         pass
     api = _ApiTarefas(driver, int(id_processo))
@@ -690,6 +691,10 @@ def ato_judicial_api(
     )
     if not res_put.get("ok"):
         raise RuntimeError(f"Erro em PUT minuta/{id_doc}: {res_put.get('error')}")
+    try:
+        driver._pje_api_gravou_minuta = str(pid)
+    except Exception:
+        pass
 
     # 6) Intimações / Prazos / PEC (suporta intimar=False, perito, destinatario, destinatarios_alvo, primeiro)
     intimacoes_salvas = False
@@ -741,7 +746,7 @@ def ato_judicial_api(
         )
         intimacoes_salvas = bool(res_int_post.get("ok"))
 
-    # 7) Lançar movimento (ex.: '50071', '276', 'frustrada', ou multi-estágio '219 / incidente de desco / polo ativo')
+    # 7) Lançar movimento (ex.: '50071', '276', 'bloqueio', 'frustrada', ou multi-estágio '219 / incidente de desco / polo ativo')
     movimento_lancado = None
     mov_payload_lancado = None
     if movimento:
@@ -749,6 +754,7 @@ def ato_judicial_api(
             "frustrada": 276,
             "execucao frustrada": 276,
             "sobrestamento frustrada": 276,
+            "bloqueio": 11382,
         }
         mov_str = str(movimento).strip()
         partes_mov = [p.strip() for p in re.split(r"[/,]", mov_str) if p.strip()]
@@ -757,25 +763,74 @@ def ato_judicial_api(
 
         m_cod = re.search(r"(\d+)", primeiro_tok)
         cod_mov = int(m_cod.group(1)) if m_cod else None
+        id_mov_resolvido = None
+
         if cod_mov is None:
-            mov_norm = _norm(primeiro_tok)
-            for chave_txt, cod_txt in _MOVIMENTOS_TEXTO.items():
-                if chave_txt in mov_norm:
-                    cod_mov = cod_txt
-                    break
+            mov_norm = re.sub(r"\s+", " ", _norm(primeiro_tok)).strip()
+            movs_possiveis = params.get("movimentosPossiveis") or []
+            if movs_possiveis and mov_norm:
+                res_poss = client.request_gateway(
+                    "POST",
+                    "/pje-comum-api/api/definicaomovimentos",
+                    params={"agrupamento": "true"},
+                    json_data=movs_possiveis,
+                    headers={"Content-Type": "application/json"},
+                )
+                itens_poss = res_poss.get("data") if (res_poss.get("ok") and isinstance(res_poss.get("data"), list)) else []
+                palavras_alvo = [w for w in mov_norm.split(" ") if w]
+                melhor = None
+                melhor_prio = 99
+                for item in itens_poss:
+                    if not isinstance(item, dict) or not item.get("id"):
+                        continue
+                    desc_raw = str(item.get("descricao") or item.get("nome") or item.get("textoFinal") or "")
+                    desc_norm = re.sub(r"\s+", " ", _norm(desc_raw)).strip()
+                    if not desc_norm:
+                        continue
+                    prio = 99
+                    if desc_norm == mov_norm:
+                        prio = 1
+                    elif mov_norm in desc_norm:
+                        prio = 2
+                    elif palavras_alvo and all(w in desc_norm for w in palavras_alvo):
+                        prio = 3
+                    if prio < melhor_prio:
+                        melhor_prio = prio
+                        melhor = item
+                        if prio == 1:
+                            break
+                if melhor:
+                    id_mov_resolvido = int(melhor["id"])
+                    cod_mov = int(melhor.get("codigo") or melhor["id"])
+                    logger.info(
+                        "[ATO-API] Movimento %r resolvido via movimentosPossiveis → id=%s (%s)",
+                        primeiro_tok,
+                        id_mov_resolvido,
+                        re.sub(r"\s+", " ", str(melhor.get("descricao") or melhor.get("nome") or "")).strip(),
+                    )
+
+            if cod_mov is None:
+                for chave_txt, cod_txt in _MOVIMENTOS_TEXTO.items():
+                    if chave_txt in mov_norm:
+                        cod_mov = cod_txt
+                        break
+
         if cod_mov is None:
-            logger.warning("[ATO-API] Movimento %r sem código numérico reconhecido — ignorado", movimento)
+            logger.warning("[ATO-API] Movimento %r sem código ou descrição reconhecida — ignorado", movimento)
         else:
-            res_def = client.request_gateway(
-                "POST",
-                "/pje-comum-api/api/definicaomovimentos",
-                params={"agrupamento": "false"},
-                json_data=[cod_mov],
-                headers={"Content-Type": "application/json"},
-            )
-            id_mov = cod_mov
-            if res_def.get("ok") and isinstance(res_def.get("data"), list) and res_def["data"]:
-                id_mov = int(res_def["data"][0].get("id", cod_mov))
+            if id_mov_resolvido is not None:
+                id_mov = id_mov_resolvido
+            else:
+                res_def = client.request_gateway(
+                    "POST",
+                    "/pje-comum-api/api/definicaomovimentos",
+                    params={"agrupamento": "false"},
+                    json_data=[cod_mov],
+                    headers={"Content-Type": "application/json"},
+                )
+                id_mov = cod_mov
+                if res_def.get("ok") and isinstance(res_def.get("data"), list) and res_def["data"]:
+                    id_mov = int(res_def["data"][0].get("id", cod_mov))
 
             complementos_payload = []
             if termos_comp:
@@ -864,7 +919,7 @@ def ato_judicial_api(
 
     # 7b) Sentença (tarefa 505 / conclusão Sentença): após gravar movimento, recarregar (equivalente F5),
     #     re-gravar o movimento e re-salvar a minuta para garantir persistência no PJe.
-    eh_sentenca = (id_tarefa_final == 505) or ("sentenc" in _norm(conclusao_tipo))
+    eh_sentenca = (id_tarefa == 505) or ("sentenc" in _norm(conclusao_tipo))
     if eh_sentenca and mov_payload_lancado:
         try:
             url_atual_s = str(getattr(driver, "current_url", "") or "")
@@ -1080,6 +1135,7 @@ def comunicacao_judicial_api(
     destinatarios_alvo: Optional[List[Any]] = None,
     polos_candidatos: Optional[List[str]] = None,
     repeticoes_destinatario: int = 1,
+    infojud_auto: bool = False,
 ) -> Dict[str, Any]:
     """Cria minuta(s) de comunicação processual (temporario=True, sem assinar) 100% via API.
 
@@ -1299,6 +1355,14 @@ def comunicacao_judicial_api(
     meios_resumo: List[str] = []
     modelos_usados: List[str] = []
     qtd_correios_trocados = 0
+    infojud_res: Dict[str, Any] = {"ativo": False, "enderecos_por_pessoa": {}, "itens_certidao": []}
+    if infojud_auto and alvos:
+        try:
+            from .infojud_api import preparar_enderecos_infojud_para_destinatarios
+            infojud_res = preparar_enderecos_infojud_para_destinatarios(driver, client, alvos)
+        except Exception as e_ij:
+            logger.warning("[API_FLUXOS][INFOJUD] Falha na pré-consulta INFOJUD (mantendo fallback padrão): %s", e_ij)
+            infojud_res = {"ativo": False, "enderecos_por_pessoa": {}, "itens_certidao": []}
 
     for dest in alvos:
         tipo_dest_obj = dest.get("tipoDestinatario") or {}
@@ -1360,7 +1424,19 @@ def comunicacao_judicial_api(
 
         end_trt_cache = _resolver_endereco_trt(client, proc_data, id_pessoa_dest) if (eh_fisico and forcar_trt) else None
 
-        for _ in range(qtd_rep):
+        ends_infojud_dest = (
+            infojud_res["enderecos_por_pessoa"].get(int(id_pessoa_dest))
+            if (eh_fisico and infojud_res.get("ativo") and id_pessoa_dest and int(id_pessoa_dest) in infojud_res.get("enderecos_por_pessoa", {}))
+            else None
+        )
+        if ends_infojud_dest is not None:
+            enderecos_iter = list(ends_infojud_dest)
+        elif forcar_trt and end_trt_cache:
+            enderecos_iter = [end_trt_cache] * qtd_rep
+        else:
+            enderecos_iter = [dest.get("endereco")] * qtd_rep
+
+        for end_iter_item in enderecos_iter:
             minuta_match = None
             for idx_m, m_ex in enumerate(minutas_existentes):
                 if idx_m in minutas_usadas_idx:
@@ -1426,11 +1502,8 @@ def comunicacao_judicial_api(
             id_parte_proc = resumo_parte.get("idProcessoParte") or dest.get("idParteProcesso") or dest.get("id")
             if id_parte_proc is not None:
                 expediente_parte["idParteProcessual"] = id_parte_proc
-            if eh_fisico:
-                if forcar_trt and end_trt_cache:
-                    expediente_parte["endereco"] = end_trt_cache
-                elif dest.get("endereco"):
-                    expediente_parte["endereco"] = dest["endereco"]
+            if eh_fisico and end_iter_item:
+                expediente_parte["endereco"] = end_iter_item
             if dest.get("email"):
                 expediente_parte["email"] = dest["email"]
             if dest.get("nomeFantasia"):
@@ -1491,6 +1564,14 @@ def comunicacao_judicial_api(
             f"Erro em POST /comunicacoesprocessuais (HTTP {res_post.get('status')}): {res_post.get('error')}"
         )
 
+    certidao_infojud_res = None
+    if infojud_res.get("ativo") and infojud_res.get("itens_certidao"):
+        try:
+            from .infojud_api import anexar_certidao_infojud_api
+            certidao_infojud_res = anexar_certidao_infojud_api(client, pid, infojud_res["itens_certidao"])
+        except Exception as e_cert:
+            logger.warning("[API_FLUXOS][INFOJUD] Falha ao juntar certidão INFOJUD via API: %s", e_cert)
+
     return {
         "ok": True,
         "status": res_post.get("status"),
@@ -1502,6 +1583,8 @@ def comunicacao_judicial_api(
         "trocas_correios": qtd_correios_trocados,
         "substituicoes": n_subs,
         "tamanho_html": len(html_padrao),
+        "infojud_ativo": bool(infojud_res.get("ativo")),
+        "certidao_infojud": certidao_infojud_res,
     }
 
 

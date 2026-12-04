@@ -263,7 +263,7 @@
         if (!url) return false;
         try {
             if (typeof GM_openInTab === 'function') {
-                GM_openInTab(url, { active: true, insert: true });
+                GM_openInTab(url, { active: false, insert: true });
                 return true;
             }
         } catch (_) {}

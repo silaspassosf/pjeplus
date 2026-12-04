@@ -253,7 +253,12 @@
                     const el = $(id);
                     if (!el) return;
                     if (cfg.type === 'checkbox') el.checked = !!cfg.checked;
-                    else el.value = cfg.value ?? '';
+                    else {
+                        const val = cfg.value ?? '';
+                        // Não apagar campo já preenchido (ex.: dados recém-extraídos da planilha) com valor vazio de rascunho
+                        if (val === '' && el.value && String(el.value).trim() !== '') return;
+                        el.value = val;
+                    }
                 });
 
                 [

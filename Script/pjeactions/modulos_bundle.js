@@ -46346,19 +46346,19 @@ var diaDaSemana = new Date().getDay(); // 0 = Dom, 1 = Seg, 2 = Ter, 3 = Qua, 4 
             ];
 
             const regexHonAutor_variants = [
-                /HONOR[AÁ]RIOS\s+L[IÍ]QUIDOS\s+PARA\s+PATRONO\s+DO\s+RECLAMANTE\s+([\d.,]+)/i,
+                /HONOR[AÁ]RIOS\s+L[IÍ]QUIDOS\s+PARA\s+PATRONO\s+D[OA]\s+RECLAMANTE(?:\s*[-–]\s*[^\d\n]+?)?\s+([\d.,]+)/i,
                 /HONOR[AÁ]RIOS\s+ADVOCAT[IÁ]CIOS.*?RECLAMANTE[\s\S]*?R\$\s*([\d.,]+)/i,
                 /HONOR[AÁ]RIOS.*?RECLAMANTE[\s\S]*?R\$\s*([\d.,]+)/i
             ];
 
             const regexHonReu_variants = [
-                /HONOR[AÁ]RIOS\s+L[IÍ]QUIDOS\s+PARA\s+PATRONO\s+DA\s+RECLAMADA\s+([\d.,]+)/i,
-                /HONOR[AÁ]RIOS\s+ADVOCAT[IÁ]CIOS.*?RECLAMADA[\s\S]*?R\$\s*([\d.,]+)/i,
-                /HONOR[AÁ]RIOS.*?RECLAMADA[\s\S]*?R\$\s*([\d.,]+)/i,
-                /HONOR[AÁ]RIOS.*?PELA\s+RECLAMADA[\s\S]*?R\$\s*([\d.,]+)/i
+                /HONOR[AÁ]RIOS\s+L[IÍ]QUIDOS\s+PARA\s+PATRONO\s+D[OA]\s+RECLAMAD[AO](?:\s*[-–]\s*[\s\S]{0,60}?)?\s+([\d.,]+)/i,
+                /HONOR[AÁ]RIOS\s+ADVOCAT[IÁ]CIOS.*?RECLAMAD[AO][\s\S]*?R\$\s*([\d.,]+)/i,
+                /HONOR[AÁ]RIOS.*?RECLAMAD[AO][\s\S]*?R\$\s*([\d.,]+)/i,
+                /HONOR[AÁ]RIOS.*?PEL[OA]\s+RECLAMAD[AO][\s\S]*?R\$\s*([\d.,]+)/i
             ];
 
-            const regexHonPerito = /HONORÁRIOS LÍQUIDOS PARA\s+(?!PATRONO DO RECLAMANTE)(.+?)\s+([\d.,]{3,})/i;
+            const regexHonPerito = /HONOR[AÁ]RIOS\s+L[IÍ]QUIDOS\s+PARA\s+(?!PATRONO\s+D[OA]\s+RECLAMANT|PATRONO\s+D[OA]\s+RECLAMAD)(.+?)\s+([\d.,]{3,})/i;
 
             // Extrair trecho entre os marcadores para cada tipo separadamente
             function extractSectionFor(text, starts, ends) {
@@ -48736,7 +48736,12 @@ var diaDaSemana = new Date().getDay(); // 0 = Dom, 1 = Seg, 2 = Ter, 3 = Qua, 4 
                     const el = $(id);
                     if (!el) return;
                     if (cfg.type === 'checkbox') el.checked = !!cfg.checked;
-                    else el.value = cfg.value ?? '';
+                    else {
+                        const val = cfg.value ?? '';
+                        // Não apagar campo já preenchido (ex.: dados recém-extraídos da planilha) com valor vazio de rascunho
+                        if (val === '' && el.value && String(el.value).trim() !== '') return;
+                        el.value = val;
+                    }
                 });
 
                 [
@@ -53068,6 +53073,10 @@ var diaDaSemana = new Date().getDay(); // 0 = Dom, 1 = Seg, 2 = Ter, 3 = Qua, 4 
                     pjcEl.checked = !!prep.temCalculoPje;
                     console.log('[hcalc] .PJC detectado via API de cálculos:', prep.temCalculoPje, '-> calc-pjc.checked =', pjcEl.checked);
                 }
+                // Restaura rascunho ANTES de aplicar dados recém-extraídos da planilha,
+                // para que um rascunho vazio salvo durante a inicialização não apague os valores da planilha
+                restoreOverlayDraft();
+
                 // ==========================================
                 // PREENCHER COM DADOS DA PLANILHA (PRIORIDADE)
                 // ==========================================
@@ -53133,7 +53142,7 @@ var diaDaSemana = new Date().getDay(); // 0 = Dom, 1 = Seg, 2 = Ter, 3 = Qua, 4 
                         $('val-hon-reu').value = dados.honReu;
 
                         // Marcar radio "com valor" se existir
-                        const radComValor = document.querySelector('input[name="hon-reu-tipo"][value="valor"]');
+                        const radComValor = document.querySelector('input[name="rad-hon-reu-tipo"][value="valor"], input[name="hon-reu-tipo"][value="valor"]');
                         if (radComValor) {
                             radComValor.checked = true;
                             radComValor.dispatchEvent(new Event('change', { bubbles: true }));
@@ -53175,7 +53184,8 @@ var diaDaSemana = new Date().getDay(); // 0 = Dom, 1 = Seg, 2 = Ter, 3 = Qua, 4 
                     }
                 }
 
-                restoreOverlayDraft();
+                // Salva o rascunho atualizado já com os dados preenchidos da planilha
+                try { saveOverlayDraft(); } catch (e) {}
 
                 // Se cumprimento de sentença já veio marcado do rascunho, carrega o card do processo principal
                 if ($('chk-cumprimento')?.checked) {

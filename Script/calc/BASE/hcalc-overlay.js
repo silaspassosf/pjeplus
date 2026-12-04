@@ -1730,6 +1730,10 @@
                     pjcEl.checked = !!prep.temCalculoPje;
                     console.log('[hcalc] .PJC detectado via API de cálculos:', prep.temCalculoPje, '-> calc-pjc.checked =', pjcEl.checked);
                 }
+                // Restaura rascunho ANTES de aplicar dados recém-extraídos da planilha,
+                // para que um rascunho vazio salvo durante a inicialização não apague os valores da planilha
+                restoreOverlayDraft();
+
                 // ==========================================
                 // PREENCHER COM DADOS DA PLANILHA (PRIORIDADE)
                 // ==========================================
@@ -1795,7 +1799,7 @@
                         $('val-hon-reu').value = dados.honReu;
 
                         // Marcar radio "com valor" se existir
-                        const radComValor = document.querySelector('input[name="hon-reu-tipo"][value="valor"]');
+                        const radComValor = document.querySelector('input[name="rad-hon-reu-tipo"][value="valor"], input[name="hon-reu-tipo"][value="valor"]');
                         if (radComValor) {
                             radComValor.checked = true;
                             radComValor.dispatchEvent(new Event('change', { bubbles: true }));
@@ -1837,7 +1841,8 @@
                     }
                 }
 
-                restoreOverlayDraft();
+                // Salva o rascunho atualizado já com os dados preenchidos da planilha
+                try { saveOverlayDraft(); } catch (e) {}
 
                 // Se cumprimento de sentença já veio marcado do rascunho, carrega o card do processo principal
                 if ($('chk-cumprimento')?.checked) {

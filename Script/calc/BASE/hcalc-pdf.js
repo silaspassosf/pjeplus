@@ -209,19 +209,19 @@
             ];
 
             const regexHonAutor_variants = [
-                /HONOR[AÁ]RIOS\s+L[IÍ]QUIDOS\s+PARA\s+PATRONO\s+DO\s+RECLAMANTE\s+([\d.,]+)/i,
+                /HONOR[AÁ]RIOS\s+L[IÍ]QUIDOS\s+PARA\s+PATRONO\s+D[OA]\s+RECLAMANTE(?:\s*[-–]\s*[^\d\n]+?)?\s+([\d.,]+)/i,
                 /HONOR[AÁ]RIOS\s+ADVOCAT[IÁ]CIOS.*?RECLAMANTE[\s\S]*?R\$\s*([\d.,]+)/i,
                 /HONOR[AÁ]RIOS.*?RECLAMANTE[\s\S]*?R\$\s*([\d.,]+)/i
             ];
 
             const regexHonReu_variants = [
-                /HONOR[AÁ]RIOS\s+L[IÍ]QUIDOS\s+PARA\s+PATRONO\s+DA\s+RECLAMADA\s+([\d.,]+)/i,
-                /HONOR[AÁ]RIOS\s+ADVOCAT[IÁ]CIOS.*?RECLAMADA[\s\S]*?R\$\s*([\d.,]+)/i,
-                /HONOR[AÁ]RIOS.*?RECLAMADA[\s\S]*?R\$\s*([\d.,]+)/i,
-                /HONOR[AÁ]RIOS.*?PELA\s+RECLAMADA[\s\S]*?R\$\s*([\d.,]+)/i
+                /HONOR[AÁ]RIOS\s+L[IÍ]QUIDOS\s+PARA\s+PATRONO\s+D[OA]\s+RECLAMAD[AO](?:\s*[-–]\s*[\s\S]{0,60}?)?\s+([\d.,]+)/i,
+                /HONOR[AÁ]RIOS\s+ADVOCAT[IÁ]CIOS.*?RECLAMAD[AO][\s\S]*?R\$\s*([\d.,]+)/i,
+                /HONOR[AÁ]RIOS.*?RECLAMAD[AO][\s\S]*?R\$\s*([\d.,]+)/i,
+                /HONOR[AÁ]RIOS.*?PEL[OA]\s+RECLAMAD[AO][\s\S]*?R\$\s*([\d.,]+)/i
             ];
 
-            const regexHonPerito = /HONORÁRIOS LÍQUIDOS PARA\s+(?!PATRONO DO RECLAMANTE)(.+?)\s+([\d.,]{3,})/i;
+            const regexHonPerito = /HONOR[AÁ]RIOS\s+L[IÍ]QUIDOS\s+PARA\s+(?!PATRONO\s+D[OA]\s+RECLAMANT|PATRONO\s+D[OA]\s+RECLAMAD)(.+?)\s+([\d.,]{3,})/i;
 
             // Extrair trecho entre os marcadores para cada tipo separadamente
             function extractSectionFor(text, starts, ends) {

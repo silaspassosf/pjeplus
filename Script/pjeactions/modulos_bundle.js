@@ -27347,6 +27347,10 @@ window.SisbRelatorios = {
     var BASE_V1 = 'https://sisbajud.pdpj.jus.br/v1';
     var BASE_V2 = 'https://sisbajud.pdpj.jus.br/v2';
     var CHAVE_TOKEN = 'pjetools_sisbajud_token';
+    var CHAVE_TOKEN_REQ = 'pjetools_sisbajud_token_req';
+    var CHAVE_TOKEN_RESP = 'pjetools_sisbajud_token_resp';
+    var CHAVE_PROXY_REQ = 'pjetools_sisb_dados_api_req';
+    var CHAVE_PROXY_RESP = 'pjetools_sisb_dados_api_resp';
     var CHAVE_JUIZ = 'pjetools_sisbajud_juiz_cpf';
     var CHAVE_SENHA = 'pjeplus_sisb_senha';
     var CHAVE_PROT = 'pjetools_sisbajud_chave_prot';
@@ -27402,31 +27406,139 @@ window.SisbRelatorios = {
         }
     }
 
+    function _ehHostSisbajud() {
+        return /sisbajud\.(pdpj|cnj)\.jus\.br/i.test(location.hostname || '');
+    }
+
     function _lerTokenSisb() {
         var tok = _gmGet(CHAVE_TOKEN, '');
         if (tok) return String(tok).replace(/^Bearer\s+/i, '').trim();
         try {
-            for (var i = 0; i < sessionStorage.length; i++) {
-                var k = sessionStorage.key(i);
-                var v = sessionStorage.getItem(k);
-                if (v && v.length > 80 && v.split('.').length === 3 && v.startsWith('eyJ')) return v;
+            var storages = [sessionStorage, localStorage];
+            for (var s = 0; s < storages.length; s++) {
+                var st = storages[s];
+                for (var i = 0; i < st.length; i++) {
+                    var k = st.key(i);
+                    var v = st.getItem(k) || '';
+                    var m = v.match(/eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}/);
+                    if (m) return m[0];
+                }
             }
         } catch (_) {}
         return '';
     }
 
-    function _reqSisb(method, url, token, body, extraHeaders) {
-        return new Promise(function (resolve, reject) {
-            var ehHost = /sisbajud\.(pdpj|cnj)\.jus\.br/i.test(location.hostname || '');
-            var headers = Object.assign({
-                Accept: 'application/json',
-            }, extraHeaders || {});
-            if (body !== undefined && body !== null) {
-                headers['Content-Type'] = 'application/json';
+    function _pedirTokenParaAbaSisbajud(timeoutMs) {
+        return new Promise(function (resolve) {
+            if (typeof GM_setValue !== 'function' || typeof GM_addValueChangeListener !== 'function') {
+                resolve(_lerTokenSisb());
+                return;
             }
+            var reqId = Date.now() + '_' + Math.random().toString(36).slice(2, 8);
+            var done = false;
+            var l1 = null;
+            var l2 = null;
+            var timer = null;
+            function fin(val) {
+                if (done) return;
+                done = true;
+                if (timer) clearTimeout(timer);
+                try {
+                    if (typeof GM_removeValueChangeListener === 'function') {
+                        if (l1 != null) GM_removeValueChangeListener(l1);
+                        if (l2 != null) GM_removeValueChangeListener(l2);
+                    }
+                } catch (_) {}
+                resolve(String(val || '').replace(/^Bearer\s+/i, '').trim());
+            }
+            l1 = GM_addValueChangeListener(CHAVE_TOKEN_RESP, function (_n, _o, nv) {
+                if (nv && nv.id === reqId && nv.token) fin(nv.token);
+            });
+            l2 = GM_addValueChangeListener(CHAVE_TOKEN, function (_n, _o, nv) {
+                if (nv) fin(nv);
+            });
+            timer = setTimeout(function () { fin(_lerTokenSisb()); }, timeoutMs || 1800);
+            GM_setValue(CHAVE_TOKEN_REQ, { id: reqId, ts: Date.now() });
+        });
+    }
+
+    function _requisitarViaAbaSisbajud(method, url, token, body, extraHeaders, timeoutMs) {
+        return new Promise(function (resolve) {
+            if (typeof GM_setValue !== 'function' || typeof GM_addValueChangeListener !== 'function') {
+                resolve(null);
+                return;
+            }
+            var reqId = Date.now() + '_' + Math.random().toString(36).slice(2, 8);
+            var done = false;
+            var lid = null;
+            var timer = null;
+            function fin(val) {
+                if (done) return;
+                done = true;
+                if (timer) clearTimeout(timer);
+                try {
+                    if (lid != null && typeof GM_removeValueChangeListener === 'function') {
+                        GM_removeValueChangeListener(lid);
+                    }
+                } catch (_) {}
+                resolve(val);
+            }
+            lid = GM_addValueChangeListener(CHAVE_PROXY_RESP, function (_n, _o, nv) {
+                if (nv && nv.id === reqId) {
+                    var t = String(nv.text || '');
+                    var data = null;
+                    try { data = t ? JSON.parse(t) : null; } catch (_) { data = t; }
+                    fin({ ok: nv.status >= 200 && nv.status < 300, status: Number(nv.status || 0), data: data, text: t });
+                }
+            });
+            timer = setTimeout(function () { fin(null); }, timeoutMs || 15000);
+            GM_setValue(CHAVE_PROXY_REQ, {
+                id: reqId,
+                method: method,
+                url: url,
+                token: token || '',
+                body: body !== undefined ? body : null,
+                extraHeaders: extraHeaders || null,
+                ts: Date.now(),
+            });
+        });
+    }
+
+    function _instalarProxyNaAbaSisbajud() {
+        if (!_ehHostSisbajud()) return;
+        if (window.__sisbDadosProxyInstalado) return;
+        window.__sisbDadosProxyInstalado = true;
+        if (typeof GM_addValueChangeListener !== 'function' || typeof GM_setValue !== 'function') return;
+
+        GM_addValueChangeListener(CHAVE_PROXY_REQ, function (_n, _o, req) {
+            if (!req || !req.id || !req.url) return;
+            var tok = _lerTokenSisb() || req.token || '';
+            var headers = Object.assign({ Accept: 'application/json' }, req.extraHeaders || {});
+            if (req.body !== undefined && req.body !== null) headers['Content-Type'] = 'application/json';
+            if (tok) headers.Authorization = 'Bearer ' + tok;
+            var path = String(req.url).replace(/^https?:\/\/[^/]+/, '');
+            fetch(location.origin + path, {
+                method: req.method || 'GET',
+                headers: headers,
+                credentials: 'include',
+                body: req.body !== undefined && req.body !== null ? JSON.stringify(req.body) : undefined,
+            }).then(function (r) {
+                return r.text().then(function (t) {
+                    GM_setValue(CHAVE_PROXY_RESP, { id: req.id, status: r.status, text: t, ts: Date.now() });
+                });
+            }).catch(function (err) {
+                GM_setValue(CHAVE_PROXY_RESP, { id: req.id, status: 0, text: String(err && err.message || err), ts: Date.now() });
+            });
+        });
+    }
+
+    function _reqSisbDirect(method, url, token, body, extraHeaders) {
+        return new Promise(function (resolve, reject) {
+            var headers = Object.assign({ Accept: 'application/json' }, extraHeaders || {});
+            if (body !== undefined && body !== null) headers['Content-Type'] = 'application/json';
             if (token) headers.Authorization = 'Bearer ' + token;
 
-            if (ehHost) {
+            if (_ehHostSisbajud()) {
                 var path = url.replace(/^https?:\/\/[^/]+/, '');
                 fetch(location.origin + path, {
                     method: method,
@@ -27467,6 +27579,24 @@ window.SisbRelatorios = {
             });
         });
     }
+
+    async function _reqSisb(method, url, token, body, extraHeaders) {
+        if (!_ehHostSisbajud()) {
+            // Prioriza delegação same-origin pela aba do SISBAJUD (evita 403 Invalid CORS no Firefox)
+            var viaAba = await _requisitarViaAbaSisbajud(method, url, token, body, extraHeaders, 12000);
+            if (viaAba && viaAba.status > 0) {
+                return viaAba;
+            }
+        }
+        var resp = await _reqSisbDirect(method, url, token, body, extraHeaders);
+        if (resp && resp.status === 403 && !_ehHostSisbajud()) {
+            var retryAba = await _requisitarViaAbaSisbajud(method, url, token, body, extraHeaders, 12000);
+            if (retryAba && retryAba.status > 0) return retryAba;
+        }
+        return resp;
+    }
+
+    _instalarProxyNaAbaSisbajud();
 
     async function _carregarDadosProcessoPje() {
         var api = window.PjeActionsApi;
@@ -27676,6 +27806,10 @@ window.SisbRelatorios = {
     }) {
         var st = function (m) { if (typeof onStatus === 'function') onStatus(m); log(m); };
         var token = _lerTokenSisb();
+        var jwt0 = token ? _decodeJwtPayload(token) : null;
+        if (!token || (jwt0 && jwt0.exp && jwt0.exp * 1000 < Date.now())) {
+            token = await _pedirTokenParaAbaSisbajud(1800) || token;
+        }
         if (!token) throw new Error('Token SISBAJUD ausente. Abra o SISBAJUD logado em outra aba e tente novamente.');
 
         var jwt = _decodeJwtPayload(token) || {};

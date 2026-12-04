@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PJe Tools Pro
 // @namespace    http://tampermonkey.net/
-// @version      2.6.111
+// @version      2.6.112
 // @description  Suite de ferramentas para PJe
 // @author       Silas
 // @updateURL    https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/pjetools.user.js
@@ -96,7 +96,7 @@
 // @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/modules/atalhos/atalhos.worker.js?v=2.1.70
 // @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/modules/atalhos/trt.js?v=1.0.0
 // @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/modules/atalhos/otp.js?v=1.1.0
-// @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/c60181570660/Script/ui/painel.js?v=2.3.110
+// @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/a1ed47d81734/Script/ui/painel.js?v=2.3.111
 // @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/71a0a7afeeac/Script/modules/infojud/infojud.js?v=2.3.3
 // @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/modules/sisbajud/core.js?v=2.6.2
 // @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/modules/sisbajud/relatorios.js?v=2.6.2

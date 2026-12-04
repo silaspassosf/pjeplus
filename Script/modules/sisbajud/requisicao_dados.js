@@ -144,22 +144,44 @@
         var ativos = Array.isArray(partes.ATIVO) ? partes.ATIVO : (Array.isArray(partes.ativo) ? partes.ativo : []);
         var passivos = Array.isArray(partes.PASSIVO) ? partes.PASSIVO : (Array.isArray(partes.passivo) ? partes.passivo : []);
 
-        var autor0 = ativos[0] || {};
-        var docAutor = digitos(autor0.documento || autor0.cpf || autor0.cnpj || '');
-        var passivosNorm = passivos.map(function (p) {
+        var normalizarParte = function (p) {
             var doc = digitos(p.documento || p.cpf || p.cnpj || '');
+            var repsRaw = Array.isArray(p.representantes) ? p.representantes
+                : (Array.isArray(p.advogados) ? p.advogados : []);
+            var advs = [];
+            var seenAdv = new Set();
+            repsRaw.forEach(function (r) {
+                if (!r || typeof r !== 'object') return;
+                var dAdv = digitos(r.documento || r.cpf || r.cnpj || '');
+                var nAdv = String(r.nome || '').trim();
+                if (!nAdv || !dAdv || seenAdv.has(dAdv)) return;
+                seenAdv.add(dAdv);
+                advs.push({
+                    nome: nAdv,
+                    cpfcnpj: dAdv,
+                    docFormatado: fmtDoc(dAdv),
+                    oab: String(r.numeroOab || r.oab || '').trim(),
+                });
+            });
             return {
                 nome: String(p.nome || '').trim(),
                 cpfcnpj: doc,
                 docFormatado: fmtDoc(doc),
+                advogados: advs,
             };
-        }).filter(function (p) { return p.nome && p.cpfcnpj; });
+        };
+
+        var autor0 = ativos[0] || {};
+        var docAutor = digitos(autor0.documento || autor0.cpf || autor0.cnpj || '');
+        var passivosNorm = passivos.map(normalizarParte).filter(function (p) { return p.nome && p.cpfcnpj; });
+        var ativosNorm = ativos.map(normalizarParte).filter(function (p) { return p.nome && p.cpfcnpj; });
 
         return {
             idProc: String(idProc),
             numero: String(proc.numero || proc.numeroProcesso || '').trim(),
             autor: { nome: String(autor0.nome || '').trim(), cpfcnpj: docAutor },
             passivos: passivosNorm,
+            ativos: ativosNorm,
         };
     }
 
@@ -549,16 +571,16 @@
         secDados.append(chkEnd.wrap, chkSaldo.wrap, chkRel.wrap, chkEnc.wrap);
         body.appendChild(secDados);
 
-        // 2) Quais partes pesquisar
+        // 2) Quais partes pesquisar (Reclamadas marcadas por padrão; Autores e Advogados desmarcados)
         var secPartes = document.createElement('div');
         secPartes.style.cssText = 'border:1px solid #e2e8f0;border-radius:8px;padding:10px;display:flex;flex-direction:column;gap:6px;';
         var hdrPartes = document.createElement('div');
         hdrPartes.style.cssText = 'display:flex;align-items:center;justify-content:space-between;';
-        hdrPartes.innerHTML = '<span style="font-weight:700;color:#1e293b;">2. Partes do polo passivo (' + dadosProc.passivos.length + ')</span>';
+        hdrPartes.innerHTML = '<span style="font-weight:700;color:#1e293b;">2. Partes e Advogados (' + dadosProc.passivos.length + ' recl. / ' + (dadosProc.ativos || []).length + ' autor)</span>';
         var grpToggle = document.createElement('div');
         grpToggle.style.cssText = 'display:flex;gap:6px;';
         var bAll = document.createElement('button');
-        bAll.type = 'button'; bAll.textContent = 'Todas';
+        bAll.type = 'button'; bAll.textContent = 'Reclamadas';
         bAll.style.cssText = 'font-size:11px;padding:2px 7px;border:1px solid #cbd5e1;border-radius:4px;background:#fff;cursor:pointer;';
         var bNone = document.createElement('button');
         bNone.type = 'button'; bNone.textContent = 'Nenhuma';
@@ -568,14 +590,57 @@
         secPartes.appendChild(hdrPartes);
 
         var listPartes = document.createElement('div');
-        listPartes.style.cssText = 'max-height:150px;overflow-y:auto;display:flex;flex-direction:column;gap:5px;padding-top:4px;';
-        var cbsPartes = dadosProc.passivos.map(function (p, idx) {
-            var item = mkChk('sisb-parte-' + idx, p.nome + ' — ' + p.docFormatado, true);
+        listPartes.style.cssText = 'max-height:210px;overflow-y:auto;display:flex;flex-direction:column;gap:6px;padding-top:4px;';
+        var cbsPartes = [];
+
+        function adicionarBlocoParte(p, prefixoId, checkedPadrao, ehPassivo) {
+            var bloco = document.createElement('div');
+            bloco.style.cssText = 'display:flex;flex-direction:column;gap:3px;';
+            var item = mkChk(prefixoId, p.nome + ' — ' + p.docFormatado, checkedPadrao);
             item.parte = p;
-            listPartes.appendChild(item.wrap);
-            return item;
+            item.ehPassivo = !!ehPassivo;
+            cbsPartes.push(item);
+            bloco.appendChild(item.wrap);
+
+            if (p.advogados && p.advogados.length) {
+                var det = document.createElement('details');
+                det.style.cssText = 'margin-left:20px;font-size:11.5px;color:#475569;';
+                var sum = document.createElement('summary');
+                sum.textContent = 'Advogados (' + p.advogados.length + ')';
+                sum.style.cssText = 'cursor:pointer;user-select:none;color:#0369a1;font-weight:600;';
+                det.appendChild(sum);
+                var advList = document.createElement('div');
+                advList.style.cssText = 'display:flex;flex-direction:column;gap:3px;padding:4px 0 2px 10px;';
+                p.advogados.forEach(function (adv, aIdx) {
+                    var rotAdv = adv.nome + ' — ' + adv.docFormatado + (adv.oab ? ' (OAB ' + adv.oab + ')' : '');
+                    var itAdv = mkChk(prefixoId + '-adv-' + aIdx, rotAdv, false);
+                    itAdv.wrap.style.fontSize = '11.5px';
+                    itAdv.parte = adv;
+                    itAdv.ehPassivo = false;
+                    cbsPartes.push(itAdv);
+                    advList.appendChild(itAdv.wrap);
+                });
+                det.appendChild(advList);
+                bloco.appendChild(det);
+            }
+            listPartes.appendChild(bloco);
+        }
+
+        dadosProc.passivos.forEach(function (p, idx) {
+            adicionarBlocoParte(p, 'sisb-pass-' + idx, true, true);
         });
-        bAll.onclick = function () { cbsPartes.forEach(function (x) { x.cb.checked = true; }); };
+
+        if (dadosProc.ativos && dadosProc.ativos.length) {
+            var sepAtivo = document.createElement('div');
+            sepAtivo.textContent = 'Polo Ativo (Autor)';
+            sepAtivo.style.cssText = 'margin-top:6px;padding-top:6px;border-top:1px dashed #cbd5e1;font-size:11px;font-weight:700;color:#64748b;text-transform:uppercase;letter-spacing:.3px;';
+            listPartes.appendChild(sepAtivo);
+            dadosProc.ativos.forEach(function (p, idx) {
+                adicionarBlocoParte(p, 'sisb-ativ-' + idx, false, false);
+            });
+        }
+
+        bAll.onclick = function () { cbsPartes.forEach(function (x) { x.cb.checked = !!x.ehPassivo; }); };
         bNone.onclick = function () { cbsPartes.forEach(function (x) { x.cb.checked = false; }); };
         secPartes.appendChild(listPartes);
         body.appendChild(secPartes);
@@ -629,7 +694,15 @@
         btnExec.style.cssText = 'padding:7px 14px;border:none;border-radius:6px;background:#0284c7;color:#fff;font-size:12px;font-weight:700;cursor:pointer;';
 
         btnExec.onclick = async function () {
-            var selecionadas = cbsPartes.filter(function (x) { return x.cb.checked; }).map(function (x) { return x.parte; });
+            var seenDocs = new Set();
+            var selecionadas = [];
+            cbsPartes.forEach(function (x) {
+                if (!x.cb.checked || !x.parte) return;
+                var d = digitos(x.parte.cpfcnpj);
+                if (!d || seenDocs.has(d)) return;
+                seenDocs.add(d);
+                selecionadas.push(x.parte);
+            });
             var optJuiz = selJuiz.options[selJuiz.selectedIndex];
             var jCpf = optJuiz ? optJuiz.value : '';
             var jNome = optJuiz ? optJuiz.textContent : '';

@@ -1854,6 +1854,20 @@
                     }
                 }
 
+                // Preencher esclarecimentos do perito Rogério (Apresentação de Esclarecimentos ao Laudo Pericial + Rogério)
+                if (prep && prep.esclarecimentosRogerio && prep.esclarecimentosRogerio.uid) {
+                    const colEscl = $('col-esclarecimentos');
+                    const chkEscl = $('calc-esclarecimentos');
+                    const inpPecaPerito = $('calc-peca-perito');
+                    if (colEscl) colEscl.classList.remove('hidden');
+                    if (chkEscl) chkEscl.checked = true;
+                    if (inpPecaPerito) {
+                        inpPecaPerito.classList.remove('hidden');
+                        inpPecaPerito.value = prep.esclarecimentosRogerio.uid;
+                    }
+                    dbg('Esclarecimentos do perito Rogério preenchidos:', prep.esclarecimentosRogerio.uid);
+                }
+
                 // Salva o rascunho atualizado já com os dados preenchidos da planilha
                 try { saveOverlayDraft(); } catch (e) {}
 

@@ -1535,6 +1535,32 @@
                 warn('[prep] Falha na detecção de perito contábil por planilha:', e.message);
             }
 
+            // 5.2 Esclarecimentos ao Laudo Pericial especificamente do perito Rogério
+            let esclarecimentosRogerio = null;
+            try {
+                const hitEscl = (rawItems || []).find(function(it) {
+                    const tipoNorm = _normalize((it && (it.tipo || it.tipoDocumento || '')) || '');
+                    const tituloNorm = _normalize((it && it.titulo) || '');
+                    const ehEsclarecimento =
+                        tipoNorm.includes('apresentacao de esclarecimentos ao laudo pericial') ||
+                        tituloNorm.includes('apresentacao de esclarecimentos ao laudo pericial');
+                    if (!ehEsclarecimento) return false;
+                    const respNorm = _normalize((it && (it.nomeResponsavel || it.nomeSignatario || '')) || '');
+                    return respNorm.includes('rogerio');
+                });
+                if (hitEscl) {
+                    esclarecimentosRogerio = {
+                        uid: String(hitEscl.idUnicoDocumento || hitEscl.id || '').trim(),
+                        id: hitEscl.id || null,
+                        data: hitEscl.data || null,
+                        responsavel: hitEscl.nomeResponsavel || hitEscl.nomeSignatario || '',
+                    };
+                    dbg('[prep] Esclarecimentos do perito Rogério encontrados:', esclarecimentosRogerio);
+                }
+            } catch (e) {
+                warn('[prep] Falha ao buscar esclarecimentos do perito Rogério:', e.message);
+            }
+
             // 6. Depositos - mesma funcao compartilhada com processo relacionado
             const { depositos, recursosPassivo } = await _extrairDepositosDaTimeline(items, passivo, null, advMap);
 
@@ -1588,6 +1614,7 @@
                 partesIntimadasEdital,
                 conferenciaAcordao,
                 temCalculoPje,
+                esclarecimentosRogerio,
             };
 
             console.log('[prep.js] prepResult montado:', {
@@ -1598,6 +1625,7 @@
                 partesIntimadasEdital: prepResult.partesIntimadasEdital.length,
                 conferenciaOk: prepResult.conferenciaAcordao ? prepResult.conferenciaAcordao.ok : null,
                 temCalculoPje: prepResult.temCalculoPje,
+                esclarecimentosRogerio: prepResult.esclarecimentosRogerio ? prepResult.esclarecimentosRogerio.uid : null,
             });
 
             window.hcalcPrepResult = prepResult;

@@ -11318,6 +11318,7 @@
             petBox.style.display = ehPet ? 'flex' : 'none';
             if (ehPet) syncPeticaoSubUI();
             else inpFiltro.style.display = '';
+            if (typeof renderAcoesModal === 'function') renderAcoesModal();
         }
         selEtapa2.addEventListener('change', syncEtapa2UI);
         renderCondicoes();
@@ -11344,64 +11345,262 @@
 
         const acoesState = Array.isArray(r.acoes) ? r.acoes.slice() : [];
 
+        function _acharMetaAcao(ac) {
+            if (!ac) return null;
+            for (const g of catalogo) {
+                for (const it of g.itens) {
+                    if (ac.id === it.id || (ac.origem === it.origem && ac.nome === it.nome)) {
+                        return { grupo: g.grupo, item: it };
+                    }
+                }
+            }
+            return null;
+        }
+
+        function abrirModalSelecionarAcao({ acaoAtual = null, onSelect } = {}) {
+            const PICKER_ID = 'pjeactions-robo-acao-picker';
+            const prevPicker = document.getElementById(PICKER_ID);
+            if (prevPicker) prevPicker.remove();
+
+            const ov = document.createElement('div');
+            ov.id = PICKER_ID;
+            ov.style.cssText = 'position:fixed;inset:0;background:rgba(15,23,42,.62);z-index:2147483647;display:flex;align-items:center;justify-content:center;padding:16px;';
+
+            const card = document.createElement('div');
+            card.style.cssText = 'width:min(740px,96vw);max-height:86vh;background:#fff;border-radius:12px;box-shadow:0 24px 60px rgba(0,0,0,.38);display:flex;flex-direction:column;overflow:hidden;font-family:system-ui,-apple-system,sans-serif;';
+
+            const hdrP = document.createElement('div');
+            hdrP.style.cssText = 'padding:12px 16px;background:#0f172a;color:#fff;display:flex;align-items:center;justify-content:space-between;gap:10px;';
+            const titP = document.createElement('div');
+            titP.textContent = '🎯 Selecionar Ação / Módulo';
+            titP.style.cssText = 'font:700 14px system-ui;';
+            const btnXP = document.createElement('button');
+            btnXP.type = 'button';
+            btnXP.textContent = '✕';
+            btnXP.style.cssText = 'background:transparent;border:none;color:#cbd5e1;font-size:16px;cursor:pointer;padding:2px 6px;border-radius:6px;';
+            hdrP.append(titP, btnXP);
+
+            const barBusca = document.createElement('div');
+            barBusca.style.cssText = 'padding:12px 16px 10px;background:#f8fafc;border-bottom:1px solid #e2e8f0;display:flex;flex-direction:column;gap:8px;';
+
+            const inpBusca = document.createElement('input');
+            inpBusca.type = 'search';
+            inpBusca.placeholder = '🔍 Buscar por nome, tipo ou grupo (ex.: rascunho, despacho, gigs, pec, sisbajud)...';
+            inpBusca.style.cssText = 'width:100%;box-sizing:border-box;padding:9px 12px;border:1.5px solid #93c5fd;border-radius:8px;font:500 13px system-ui;background:#fff;color:#0f172a;outline:none;';
+
+            const chipsRow = document.createElement('div');
+            chipsRow.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px;';
+
+            const bodyP = document.createElement('div');
+            bodyP.style.cssText = 'padding:12px 16px;overflow-y:auto;flex:1;display:flex;flex-direction:column;gap:14px;';
+
+            let grupoAtivo = '__todos__';
+
+            function fecharPicker() {
+                document.removeEventListener('keydown', onKeyPicker, true);
+                ov.remove();
+            }
+            function onKeyPicker(ev) {
+                if (ev.key === 'Escape') {
+                    ev.stopPropagation();
+                    fecharPicker();
+                }
+            }
+            document.addEventListener('keydown', onKeyPicker, true);
+            btnXP.onclick = fecharPicker;
+            ov.addEventListener('click', ev => { if (ev.target === ov) fecharPicker(); });
+
+            function renderChips(termoNorm) {
+                chipsRow.innerHTML = '';
+                const termos = termoNorm ? termoNorm.split(/\s+/).filter(Boolean) : [];
+                const contar = (g) => g.itens.filter(it => {
+                    if (!termos.length) return true;
+                    const alvo = _norm(`${g.grupo} ${it.nome} ${it.label} ${it.origem}`);
+                    return termos.every(t => alvo.includes(t));
+                }).length;
+
+                const totalGeral = catalogo.reduce((acc, g) => acc + contar(g), 0);
+                const listaChips = [{ id: '__todos__', label: `Todos (${totalGeral})` }];
+                for (const g of catalogo) {
+                    const n = contar(g);
+                    if (n > 0 || !termos.length) {
+                        listaChips.push({ id: g.grupo, label: `${g.grupo} (${n})` });
+                    }
+                }
+                for (const ch of listaChips) {
+                    const b = document.createElement('button');
+                    b.type = 'button';
+                    b.textContent = ch.label;
+                    const ativo = grupoAtivo === ch.id;
+                    b.style.cssText = `padding:4px 10px;border-radius:999px;font:600 11px system-ui;cursor:pointer;border:1px solid ${ativo ? '#1d4ed8' : '#cbd5e1'};background:${ativo ? '#1d4ed8' : '#fff'};color:${ativo ? '#fff' : '#334155'};`;
+                    b.onclick = () => {
+                        grupoAtivo = ch.id;
+                        renderListaPicker();
+                    };
+                    chipsRow.appendChild(b);
+                }
+            }
+
+            function renderListaPicker() {
+                const termoNorm = _norm(inpBusca.value || '');
+                const termos = termoNorm ? termoNorm.split(/\s+/).filter(Boolean) : [];
+                renderChips(termoNorm);
+                bodyP.innerHTML = '';
+
+                let totalExibidos = 0;
+                for (const g of catalogo) {
+                    if (grupoAtivo !== '__todos__' && grupoAtivo !== g.grupo) continue;
+                    const itens = g.itens.filter(it => {
+                        if (!termos.length) return true;
+                        const alvo = _norm(`${g.grupo} ${it.nome} ${it.label} ${it.origem}`);
+                        return termos.every(t => alvo.includes(t));
+                    });
+                    if (!itens.length) continue;
+                    totalExibidos += itens.length;
+
+                    const sec = document.createElement('div');
+                    sec.style.cssText = 'display:flex;flex-direction:column;gap:6px;';
+                    const secTit = document.createElement('div');
+                    secTit.textContent = `${g.grupo} (${itens.length})`;
+                    secTit.style.cssText = 'font:700 11.5px system-ui;color:#475569;text-transform:uppercase;letter-spacing:.3px;padding-bottom:3px;border-bottom:1px solid #e2e8f0;';
+
+                    const grid = document.createElement('div');
+                    grid.style.cssText = 'display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:6px;';
+
+                    for (const it of itens) {
+                        const ehAtual = acaoAtual && (acaoAtual.id === it.id || (acaoAtual.origem === it.origem && acaoAtual.nome === it.nome));
+                        const btn = document.createElement('button');
+                        btn.type = 'button';
+                        btn.style.cssText = `text-align:left;padding:8px 10px;border-radius:8px;border:1px solid ${ehAtual ? '#2563eb' : '#e2e8f0'};background:${ehAtual ? '#eff6ff' : '#fff'};cursor:pointer;display:flex;flex-direction:column;gap:2px;transition:border-color .12s,background .12s;`;
+                        btn.onmouseenter = () => { if (!ehAtual) { btn.style.background = '#f8fafc'; btn.style.borderColor = '#93c5fd'; } };
+                        btn.onmouseleave = () => { if (!ehAtual) { btn.style.background = '#fff'; btn.style.borderColor = '#e2e8f0'; } };
+
+                        const mTipo = String(it.label || '').match(/\[([^\]]+)\]\s*$/);
+                        const nomeLimpo = mTipo ? String(it.label).replace(/\s*\[[^\]]+\]\s*$/, '') : (it.label || it.nome);
+
+                        const ln1 = document.createElement('div');
+                        ln1.textContent = nomeLimpo;
+                        ln1.style.cssText = 'font:600 12.5px system-ui;color:#0f172a;line-height:1.25;';
+                        btn.appendChild(ln1);
+
+                        if (mTipo) {
+                            const tag = document.createElement('span');
+                            tag.textContent = mTipo[1];
+                            tag.style.cssText = 'align-self:flex-start;margin-top:2px;padding:1px 6px;border-radius:4px;background:#e2e8f0;color:#334155;font:700 10px system-ui;text-transform:uppercase;';
+                            btn.appendChild(tag);
+                        }
+
+                        btn.onclick = () => {
+                            const escolhida = { origem: it.origem, id: it.id, nome: it.nome };
+                            fecharPicker();
+                            if (typeof onSelect === 'function') onSelect(escolhida);
+                        };
+                        grid.appendChild(btn);
+                    }
+
+                    sec.append(secTit, grid);
+                    bodyP.appendChild(sec);
+                }
+
+                if (!totalExibidos) {
+                    const vazio = document.createElement('div');
+                    vazio.textContent = `Nenhuma ação encontrada para "${inpBusca.value}".`;
+                    vazio.style.cssText = 'padding:24px;text-align:center;color:#64748b;font:13px system-ui;';
+                    bodyP.appendChild(vazio);
+                }
+            }
+
+            inpBusca.addEventListener('input', () => renderListaPicker());
+            barBusca.append(inpBusca, chipsRow);
+            card.append(hdrP, barBusca, bodyP);
+            ov.appendChild(card);
+            document.body.appendChild(ov);
+            renderListaPicker();
+            setTimeout(() => inpBusca.focus(), 20);
+        }
+
         function renderAcoesModal() {
             listaAcoesEl.innerHTML = '';
             if (!acoesState.length) {
                 const vz = document.createElement('div');
-                vz.textContent = (selEtapa2.value === 'ler_ultima_peticao' && modoPetState === 'grupo')
-                    ? 'O Grupo em cascata já dispara os botões PJeActions de cada regra casada. Você pode adicionar ações extras aqui se desejar.'
-                    : 'Nenhuma ação adicionada. Escolha uma regra pronta acima ou clique em "➕ Adicionar ação" para encadear botões do PJeActions.';
+                if (selEtapa2.value === 'ler_rascunho_timeline') {
+                    vz.textContent = 'Com "Reconhecer rascunho na timeline", a tarefa respectiva já abre automaticamente em segundo plano. Você também pode clicar em "➕ Adicionar ação" para escolher "📂 Abrir tarefa do rascunho" ou encadear ações extras.';
+                } else if (selEtapa2.value === 'ler_ultima_peticao' && modoPetState === 'grupo') {
+                    vz.textContent = 'O Grupo em cascata já dispara os botões PJeActions de cada regra casada. Você pode adicionar ações extras aqui se desejar.';
+                } else {
+                    vz.textContent = 'Nenhuma ação adicionada. Clique em "➕ Adicionar ação" para buscar e encadear botões ou módulos do PJeActions.';
+                }
                 vz.style.cssText = 'font:11.5px system-ui;color:#64748b;padding:4px 2px;';
                 listaAcoesEl.appendChild(vz);
                 return;
             }
             acoesState.forEach((ac, idx) => {
                 const row = document.createElement('div');
-                row.style.cssText = 'display:flex;gap:6px;align-items:center;';
+                row.style.cssText = 'display:flex;gap:6px;align-items:center;padding:6px 8px;border:1px solid #cbd5e1;border-radius:7px;background:#fff;';
                 const badge = document.createElement('span');
                 badge.textContent = `#${idx + 1}`;
                 badge.style.cssText = 'font:700 11px system-ui;color:#64748b;min-width:22px;';
 
-                const sel = document.createElement('select');
-                sel.style.cssText = 'flex:1;padding:6px 8px;border:1px solid #cbd5e1;border-radius:6px;font-size:12px;background:#fff;';
-                let achou = false;
-                for (const g of catalogo) {
-                    const og = document.createElement('optgroup');
-                    og.label = g.grupo;
-                    for (const it of g.itens) {
-                        const o = document.createElement('option');
-                        o.value = JSON.stringify({ origem: it.origem, id: it.id, nome: it.nome });
-                        o.textContent = it.label;
-                        if (ac.id === it.id || (ac.origem === it.origem && ac.nome === it.nome)) {
-                            o.selected = true;
-                            achou = true;
-                        }
-                        og.appendChild(o);
-                    }
-                    sel.appendChild(og);
-                }
-                if (!achou && ac && ac.nome) {
-                    const oCust = document.createElement('option');
-                    oCust.value = JSON.stringify(ac);
-                    oCust.textContent = `⭐ ${ac.nome}`;
-                    oCust.selected = true;
-                    sel.insertBefore(oCust, sel.firstChild);
-                }
-                sel.addEventListener('change', () => {
-                    try { acoesState[idx] = JSON.parse(sel.value); } catch (_) {}
-                });
-                if (sel.value) {
-                    try { acoesState[idx] = JSON.parse(sel.value); } catch (_) {}
-                }
+                const meta = _acharMetaAcao(ac);
+                const info = document.createElement('div');
+                info.style.cssText = 'flex:1;min-width:0;display:flex;flex-direction:column;gap:1px;';
+                const nm = document.createElement('div');
+                nm.textContent = meta ? meta.item.label : (`⭐ ${ac.nome || 'Ação'}`);
+                nm.style.cssText = 'font:600 12px system-ui;color:#0f172a;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;';
+                const grp = document.createElement('div');
+                grp.textContent = meta ? meta.grupo : (ac.origem || 'ação');
+                grp.style.cssText = 'font:500 10.5px system-ui;color:#64748b;';
+                info.append(nm, grp);
+
+                const btnTrocar = document.createElement('button');
+                btnTrocar.type = 'button';
+                btnTrocar.textContent = '🔍 Trocar';
+                btnTrocar.title = 'Escolher outra ação';
+                btnTrocar.style.cssText = 'padding:4px 8px;border:1px solid #cbd5e1;border-radius:6px;background:#f8fafc;color:#334155;font:600 11px system-ui;cursor:pointer;';
+                btnTrocar.onclick = () => {
+                    abrirModalSelecionarAcao({
+                        acaoAtual: ac,
+                        onSelect: (nova) => {
+                            acoesState[idx] = nova;
+                            renderAcoesModal();
+                        },
+                    });
+                };
 
                 const btnRem = document.createElement('button');
                 btnRem.type = 'button';
                 btnRem.textContent = '✕';
                 btnRem.title = 'Remover ação';
-                btnRem.style.cssText = 'padding:5px 8px;border:1px solid #fecaca;border-radius:6px;background:#fff5f5;color:#b91c1c;font:700 11px system-ui;cursor:pointer;';
+                btnRem.style.cssText = 'padding:4px 8px;border:1px solid #fecaca;border-radius:6px;background:#fff5f5;color:#b91c1c;font:700 11px system-ui;cursor:pointer;';
                 btnRem.onclick = () => { acoesState.splice(idx, 1); renderAcoesModal(); };
 
-                row.append(badge, sel, btnRem);
+                row.append(badge, info);
+                if (acoesState.length > 1) {
+                    const btnUp = document.createElement('button');
+                    btnUp.type = 'button';
+                    btnUp.textContent = '↑';
+                    btnUp.title = 'Mover para cima';
+                    btnUp.disabled = idx === 0;
+                    btnUp.style.cssText = 'padding:4px 6px;border:1px solid #cbd5e1;border-radius:6px;background:#f8fafc;color:#334155;font:700 11px system-ui;cursor:pointer;opacity:' + (idx === 0 ? '.4' : '1') + ';';
+                    btnUp.onclick = () => {
+                        if (idx === 0) return;
+                        [acoesState[idx - 1], acoesState[idx]] = [acoesState[idx], acoesState[idx - 1]];
+                        renderAcoesModal();
+                    };
+                    const btnDn = document.createElement('button');
+                    btnDn.type = 'button';
+                    btnDn.textContent = '↓';
+                    btnDn.title = 'Mover para baixo';
+                    btnDn.disabled = idx === acoesState.length - 1;
+                    btnDn.style.cssText = 'padding:4px 6px;border:1px solid #cbd5e1;border-radius:6px;background:#f8fafc;color:#334155;font:700 11px system-ui;cursor:pointer;opacity:' + (idx === acoesState.length - 1 ? '.4' : '1') + ';';
+                    btnDn.onclick = () => {
+                        if (idx >= acoesState.length - 1) return;
+                        [acoesState[idx + 1], acoesState[idx]] = [acoesState[idx], acoesState[idx + 1]];
+                        renderAcoesModal();
+                    };
+                    row.append(btnUp, btnDn);
+                }
+                row.append(btnTrocar, btnRem);
                 listaAcoesEl.appendChild(row);
             });
         }
@@ -11430,11 +11629,12 @@
         };
 
         btnAddAcao.onclick = () => {
-            const primeiro = catalogo[0] && catalogo[0].itens[0]
-                ? { origem: catalogo[0].itens[0].origem, id: catalogo[0].itens[0].id, nome: catalogo[0].itens[0].nome }
-                : { origem: 'modulo', id: 'mod_hcalc', nome: 'Homologação de Cálculos' };
-            acoesState.push(primeiro);
-            renderAcoesModal();
+            abrirModalSelecionarAcao({
+                onSelect: (escolhida) => {
+                    acoesState.push(escolhida);
+                    renderAcoesModal();
+                },
+            });
         };
         renderAcoesModal();
         box3.append(hdr3, listaAcoesEl);

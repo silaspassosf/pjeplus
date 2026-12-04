@@ -1487,7 +1487,36 @@
                 }
             }
 
-            if (movs.length || querAssinar) {
+            if (!movs.length && querAssinar) {
+                try {
+                    const rTemp = await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/movimentos/temporario/documento/${metaRes.id}`);
+                    if (Array.isArray(rTemp && rTemp.data) && rTemp.data.length) {
+                        movs = rTemp.data
+                            .map(m => Number((m && (m.id || m.idEvento || m.codigo)) || 0))
+                            .filter(Boolean)
+                            .map(id => ({ id }));
+                    }
+                } catch (_) {}
+
+                if (!movs.length) {
+                    const possiveis = Array.isArray(params && params.movimentosPossiveis)
+                        ? params.movimentosPossiveis
+                            .map(x => Number(typeof x === 'object' && x ? (x.id || x.codigo) : x))
+                            .filter(Boolean)
+                        : [];
+                    const ehDespacho = Number(tipoObj && tipoObj.id) === 63
+                        || Number(tarefa && tarefa.idTarefa) === 503
+                        || _norm(cfg && cfg.tipo || (tipoObj && tipoObj.nomeTipoProcessoDocumento) || '').includes('despach');
+                    if (ehDespacho) {
+                        const idPadrao = possiveis.includes(11010) ? 11010 : (possiveis[0] || 11010);
+                        movs = [{ id: idPadrao }];
+                    } else if (possiveis.length) {
+                        movs = [{ id: possiveis[0] }];
+                    }
+                }
+            }
+
+            if (movs.length) {
                 movBodyEnviado = { idProcessoDocumento: Number(metaRes.id), assinar: querAssinar, movimentos: movs };
                 const rMov = await pjeFetch(`/pje-comum-api/api/lancadormovimentos/${idProc}`, {
                     method: 'POST',
@@ -1525,15 +1554,33 @@
             }
         }
 
+        // Enviar para assinatura: movimenta tarefa de Elaborar (ex.: 503) para Assinar (ex.: 506)
+        let tarefaFinal = tarefa;
+        let enviadoParaAssinatura = false;
+        if (querAssinar && tarefa && tarefa.idTarefa && !_norm(tarefa.nomeTarefa).includes('assinar')) {
+            const rVista = await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/tarefas/${tarefa.idTarefa}/conclusao/vista`, {
+                method: 'POST',
+            });
+            if (rVista && rVista.data && rVista.data.idTarefa) {
+                tarefaFinal = rVista.data;
+            }
+            enviadoParaAssinatura = true;
+        }
+
+        const rotaConferencia = enviadoParaAssinatura
+            ? (tarefaFinal.caminhoRecursoTarefa || 'assinar')
+            : 'minutar';
+
         return {
             ok: true,
             idDoc: metaRes.id,
-            idTarefa: tarefa.idTarefa,
-            tarefa: tarefa.nomeTarefa,
+            idTarefa: tarefaFinal.idTarefa,
+            tarefa: tarefaFinal.nomeTarefa,
             modelo: modelo.titulo,
             movimentos: movsLancados,
             assinarPendente: querAssinar,
-            urlConferencia: `${location.origin}/pjekz/processo/${idProc}/tarefa/${tarefa.idTarefa}/minutar`,
+            enviadoParaAssinatura,
+            urlConferencia: `${location.origin}/pjekz/processo/${idProc}/tarefa/${tarefaFinal.idTarefa}/${rotaConferencia}`,
         };
     }
 

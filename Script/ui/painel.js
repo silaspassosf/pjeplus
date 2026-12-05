@@ -309,20 +309,22 @@
                                 btn.textContent = '✅ Saldo copiado';
                                 if (card) card.finalizar(true, '✅ Saldo copiado — cole no editor com Ctrl+V.');
                                 showToast('✅ Saldo do Alvará copiado para o clipboard', '#1a7f37', 4000);
-                                // Saldo positivo: aciona o SISCON pelo menu do
-                                // Anexar (hover no ícone, clique no botão).
-                                if (window.maisPje && typeof window.maisPje.hover === 'function') {
-                                    window.maisPje.hover('anexar').clicar('siscon')
+                                // Saldo positivo: juntada SISCON via API nativa do
+                                // PJeActions (botão "Siscon" já existe em aaAnexar,
+                                // modelo xsiscon). Sem dependência da +PJe (DOM).
+                                const pjeApiSiscon = window.PjeActionsApi;
+                                if (pjeApiSiscon && typeof pjeApiSiscon.executarPorNome === 'function') {
+                                    pjeApiSiscon.executarPorNome('anexar', 'siscon', { silencioso: true })
                                         .then(r => {
                                             if (!r || !r.ok) {
-                                                showToast('Saldo copiado, mas o SISCON não abriu: '
-                                                    + (r && r.erro ? r.erro : 'botão não encontrado'),
+                                                showToast('Saldo copiado, mas o SISCON (API) não executou: '
+                                                    + (r && r.erro ? r.erro : 'ação não encontrada'),
                                                     '#ff9800', 5000);
                                             }
                                         })
-                                        .catch(err => console.warn('[PjeTools][Saldo] SISCON:', err));
+                                        .catch(err => console.warn('[PjeTools][Saldo] SISCON API:', err));
                                 } else {
-                                    showToast('Motor maisPje não carregado — SISCON não acionado',
+                                    showToast('PjeActionsApi não carregada — SISCON não acionado',
                                         '#ff9800', 4000);
                                 }
                             } else if (res && res.semSaldo) {

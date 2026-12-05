@@ -1705,8 +1705,23 @@
                                     if (b) b.textContent = '✅ Saldo copiado';
                                     if (card) card.finalizar(true, '✅ Saldo copiado — cole no editor com Ctrl+V.');
                                     toast('✅ Saldo do Alvará copiado para o clipboard', '#1a7f37', 4000);
-                                    if (window.maisPje && typeof window.maisPje.hover === 'function') {
-                                        window.maisPje.hover('anexar').clicar('siscon').catch(() => {});
+                                    // Juntada SISCON via API nativa do PJeActions (botão
+                                    // "Siscon" já existe em aaAnexar, modelo xsiscon).
+                                    // Sem dependência da +PJe (maisPje/DOM).
+                                    const pjeApiSiscon = window.PjeActionsApi;
+                                    if (pjeApiSiscon && typeof pjeApiSiscon.executarPorNome === 'function') {
+                                        pjeApiSiscon.executarPorNome('anexar', 'siscon', { silencioso: true })
+                                            .then(r => {
+                                                if (!r || !r.ok) {
+                                                    toast('Saldo copiado, mas SISCON (API) não executou: '
+                                                        + (r && r.erro ? r.erro : 'ação não encontrada'),
+                                                        '#ff9800', 5000);
+                                                }
+                                            })
+                                            .catch(err => console.warn('[Saldo] SISCON API:', err));
+                                    } else {
+                                        toast('PjeActionsApi não carregada — SISCON não acionado',
+                                            '#ff9800', 4000);
                                     }
                                 } else if (res && res.semSaldo) {
                                     if (b) b.textContent = 'Sem saldo';

@@ -329,19 +329,22 @@
                                 btn.textContent = 'Sem saldo';
                                 if (card) card.finalizar(true, 'ℹ️ Nenhuma conta com saldo disponível no Alvará.', 5000);
                                 showToast('ℹ️ Processo sem saldo disponível no Alvará', '#64748b', 4000);
-                                // Saldo negativo / sem saldo: aciona Concluso -> Parcela
-                                if (window.maisPje && typeof window.maisPje.hover === 'function') {
-                                    window.maisPje.hover('concluso').clicar('parcela')
+                                // Saldo negativo / sem saldo: despacho Parcela via
+                                // API nativa do PJeActions (botão "Parcela" já existe
+                                // em aaDespacho, modelo xsparcela). Sem DOM/hover.
+                                const pjeApi = window.PjeActionsApi;
+                                if (pjeApi && typeof pjeApi.executarPorNome === 'function') {
+                                    pjeApi.executarPorNome('concluso', 'parcela', { silencioso: true })
                                         .then(r => {
                                             if (!r || !r.ok) {
-                                                showToast('Sem saldo, mas Concluso -> Parcela não abriu: '
-                                                    + (r && r.erro ? r.erro : 'botão não encontrado'),
+                                                showToast('Sem saldo, mas despacho Parcela (API) não executou: '
+                                                    + (r && r.erro ? r.erro : 'ação não encontrada'),
                                                     '#ff9800', 5000);
                                             }
                                         })
-                                        .catch(err => console.warn('[PjeTools][Saldo] Concluso:', err));
+                                        .catch(err => console.warn('[PjeTools][Saldo] Parcela API:', err));
                                 } else {
-                                    showToast('Motor maisPje não carregado — Concluso não acionado',
+                                    showToast('PjeActionsApi não carregada — despacho Parcela não executado',
                                         '#ff9800', 4000);
                                 }
                             } else {

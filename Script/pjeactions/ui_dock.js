@@ -1712,8 +1712,23 @@
                                     if (b) b.textContent = 'Sem saldo';
                                     if (card) card.finalizar(true, 'ℹ️ Nenhuma conta com saldo disponível.', 5000);
                                     toast('ℹ️ Processo sem saldo disponível no Alvará', '#64748b', 4000);
-                                    if (window.maisPje && typeof window.maisPje.hover === 'function') {
-                                        window.maisPje.hover('concluso').clicar('parcela').catch(() => {});
+                                    // Despacho Parcela via API nativa do PJeActions (botão
+                                    // "Parcela" já existe em aaDespacho, modelo xsparcela).
+                                    // Não usar maisPje.hover/clicar (DOM).
+                                    const pjeApi = window.PjeActionsApi;
+                                    if (pjeApi && typeof pjeApi.executarPorNome === 'function') {
+                                        pjeApi.executarPorNome('concluso', 'parcela', { silencioso: true })
+                                            .then(r => {
+                                                if (!r || !r.ok) {
+                                                    toast('Sem saldo, mas despacho Parcela (API) não executou: '
+                                                        + (r && r.erro ? r.erro : 'ação não encontrada'),
+                                                        '#ff9800', 5000);
+                                                }
+                                            })
+                                            .catch(err => console.warn('[Saldo] Parcela API:', err));
+                                    } else {
+                                        toast('PjeActionsApi não carregada — despacho Parcela não executado',
+                                            '#ff9800', 4000);
                                     }
                                 } else {
                                     if (b) b.textContent = 'Falha ao copiar';

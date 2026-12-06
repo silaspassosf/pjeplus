@@ -798,6 +798,298 @@
         return html;
     }
 
+    // ── 2b. CAMADA DE MOVIMENTOS DE MINUTA (API — espelha atos/api_fluxos.py) ──
+    const _MOVIMENTOS_TEXTO = {
+        frustrada: 276,
+        'execucao frustrada': 276,
+        'sobrestamento frustrada': 276,
+        bloqueio: 11382,
+        'mero expediente': 11010,
+    };
+
+    function _achatarDefinicoesMovimento(lista, out) {
+        if (!Array.isArray(lista)) return out;
+        for (const item of lista) {
+            if (!item || typeof item !== 'object') continue;
+            if (item.id && !item.agrupamento) {
+                out.push(item);
+            }
+            if (Array.isArray(item.filhos) && item.filhos.length) {
+                _achatarDefinicoesMovimento(item.filhos, out);
+            }
+            if (Array.isArray(item.movimentos) && item.movimentos.length) {
+                _achatarDefinicoesMovimento(item.movimentos, out);
+            }
+        }
+        return out;
+    }
+
+    function _codigoDefinicaoMov(d) {
+        if (!d || typeof d !== 'object') return '';
+        const v = d.codigo !== undefined && d.codigo !== null
+            ? d.codigo
+            : (d.codEvento !== undefined && d.codEvento !== null ? d.codEvento : d.codigoEvento);
+        return v !== undefined && v !== null ? String(v).trim() : '';
+    }
+
+    function _temComplementoObrigatorio(d) {
+        if (!d || typeof d !== 'object') return false;
+        if (d.possuiComplemento === true || d.temComplemento === true || d.exigeComplemento === true) return true;
+        if (Array.isArray(d.complementos) && d.complementos.length > 0) return true;
+        return false;
+    }
+
+    async function _resolverComplementosMovimento(idProc, idMov, termos) {
+        if (!termos || !termos.length) return [];
+        let defsComp = [];
+        try {
+            const rc = await pjeFetch(`/pje-comum-api/api/lancadormovimentos/${idProc}/${idMov}/complementos`, {
+                params: { filtrarLancamentoManual: 'true' },
+            });
+            if (Array.isArray(rc && rc.data)) defsComp = rc.data;
+        } catch (eComp) {
+            console.warn('[PjeActions][Movimento] Falha ao buscar complementos:', eComp && eComp.message || eComp);
+        }
+
+        const out = [];
+        const usados = new Set();
+        const excluidos = new Set();
+
+        for (const termo of termos) {
+            const limpo = String(termo || '').replace(/[()]+/g, '').trim();
+            if (!limpo) continue;
+            const tNorm = _norm(limpo);
+            const tDig = limpo.replace(/\D+/g, '');
+
+            const buscarMatch = (modoExato) => {
+                for (const cdef of defsComp) {
+                    if (!cdef || typeof cdef !== 'object' || usados.has(cdef.id)) continue;
+                    const cdesc = _norm(cdef.descricao || cdef.nomeParametrizado || '');
+                    if (cdesc && excluidos.has(cdesc)) continue;
+                    const ops = Array.isArray(cdef.opcoes) ? cdef.opcoes : [];
+                    for (const op of ops) {
+                        if (!op || typeof op !== 'object') continue;
+                        const opCod = String(op.codigo || '').trim();
+                        const opId = String(op.id || '').trim();
+                        const opVal = _norm(op.valor || '');
+                        if (modoExato) {
+                            if ((tDig && (opCod === tDig || opId === tDig)) || (tNorm && opVal === tNorm)) {
+                                return { cdef, op };
+                            }
+                        } else if (tNorm && opVal.includes(tNorm)) {
+                            return { cdef, op };
+                        }
+                    }
+                }
+                return null;
+            };
+
+            const match = buscarMatch(true) || buscarMatch(false);
+            if (match) {
+                usados.add(match.cdef.id);
+                const pe = _norm(match.cdef.parExcludente || '');
+                if (pe) excluidos.add(pe);
+                out.push({
+                    id: match.cdef.id,
+                    idOpcao: match.op.id,
+                    tipoComplemento: match.cdef.tipoComplemento,
+                });
+            } else {
+                const livre = defsComp.find(c =>
+                    c && typeof c === 'object'
+                    && !usados.has(c.id)
+                    && String(c.tipoComplemento || '').toUpperCase() === 'LIVRE'
+                );
+                if (livre) {
+                    usados.add(livre.id);
+                    out.push({
+                        id: livre.id,
+                        valor: limpo,
+                        tipoComplemento: livre.tipoComplemento,
+                    });
+                } else {
+                    console.warn(`[PjeActions][Movimento] Complemento "${termo}" não encontrado para movimento ${idMov}`);
+                }
+            }
+        }
+        return out;
+    }
+
+    async function _lancarMovimentosMinuta({ idProc, idDoc, params, cfg, cmd, tarefa, tipoObj, querAssinar }) {
+        const rawMov = String((cmd && cmd.movimento) || '').trim();
+        const temMovExplicito = Boolean(rawMov) && _norm(rawMov) !== 'nenhum';
+        if (!temMovExplicito && !querAssinar) {
+            return { movsLancados: [], movBodyEnviado: null };
+        }
+
+        let _defsPossiveisCache = null;
+        const carregarDefsPossiveis = async () => {
+            if (_defsPossiveisCache !== null) return _defsPossiveisCache;
+            const rawPoss = Array.isArray(params && params.movimentosPossiveis) ? params.movimentosPossiveis : [];
+            if (!rawPoss.length) {
+                _defsPossiveisCache = [];
+                return _defsPossiveisCache;
+            }
+            try {
+                const rPoss = await pjeFetch('/pje-comum-api/api/definicaomovimentos', {
+                    method: 'POST',
+                    params: { agrupamento: 'true' },
+                    body: rawPoss,
+                });
+                const dados = Array.isArray(rPoss && rPoss.data) ? rPoss.data : [];
+                const achatados = _achatarDefinicoesMovimento(dados, []);
+                _defsPossiveisCache = achatados.length ? achatados : dados.filter(d => d && typeof d === 'object' && Number(d.id));
+            } catch (ePoss) {
+                console.warn('[PjeActions][Movimento] Falha ao expandir movimentosPossiveis:', ePoss && ePoss.message || ePoss);
+                _defsPossiveisCache = [];
+            }
+            return _defsPossiveisCache;
+        };
+
+        const resolverIdPorCodigo = async (codMov) => {
+            const codNum = Number(codMov);
+            if (!codNum) return null;
+            try {
+                const rDef = await pjeFetch('/pje-comum-api/api/definicaomovimentos', {
+                    method: 'POST',
+                    params: { agrupamento: 'false' },
+                    body: [codNum],
+                });
+                const defs = Array.isArray(rDef && rDef.data) ? rDef.data : [];
+                if (defs.length) {
+                    const exact = defs.find(d => _codigoDefinicaoMov(d) === String(codNum) || Number(d.id) === codNum) || defs[0];
+                    if (exact && Number(exact.id)) return Number(exact.id);
+                }
+            } catch (eDef) {
+                console.warn(`[PjeActions][Movimento] Falha em definicaomovimentos(${codNum}):`, eDef && eDef.message || eDef);
+            }
+            const poss = await carregarDefsPossiveis();
+            const foundPoss = poss.find(d => _codigoDefinicaoMov(d) === String(codNum) || Number(d.id) === codNum);
+            if (foundPoss && Number(foundPoss.id)) return Number(foundPoss.id);
+            console.warn(`[PjeActions][Movimento] Código ${codNum} não resolvido via definicaomovimentos`);
+            return null;
+        };
+
+        const resolverIdPorTexto = async (texto) => {
+            const movNorm = _norm(texto);
+            if (!movNorm) return null;
+            const poss = await carregarDefsPossiveis();
+            if (poss.length) {
+                const palavrasAlvo = movNorm.split(' ').filter(Boolean);
+                let melhor = null;
+                let melhorPrio = 99;
+                for (const item of poss) {
+                    if (!item || typeof item !== 'object' || !Number(item.id)) continue;
+                    const descNorm = _norm(item.descricao || item.nome || item.textoFinal || '');
+                    if (!descNorm) continue;
+                    let prio = 99;
+                    if (descNorm === movNorm) prio = 1;
+                    else if (descNorm.includes(movNorm)) prio = 2;
+                    else if (palavrasAlvo.length && palavrasAlvo.every(w => descNorm.includes(w))) prio = 3;
+                    if (prio < melhorPrio) {
+                        melhorPrio = prio;
+                        melhor = item;
+                        if (prio === 1) break;
+                    }
+                }
+                if (melhor) return Number(melhor.id);
+            }
+            for (const [kTxt, vCod] of Object.entries(_MOVIMENTOS_TEXTO)) {
+                if (movNorm.includes(kTxt)) {
+                    return resolverIdPorCodigo(vCod);
+                }
+            }
+            return null;
+        };
+
+        let movs = [];
+        if (temMovExplicito) {
+            // Espelha atos/api_fluxos.py: 1º token = movimento, demais = complementos
+            // Normaliza também separador ")-" presente em presets como "(220),(7637)-POLO ATIVO"
+            const partesMov = rawMov.replace(/\)\s*-\s*/g, '),').split(/[/,]/).map(s => s.trim()).filter(Boolean);
+            const primeiroTok = partesMov[0] || rawMov;
+            const termosComp = partesMov.slice(1);
+            const mCod = primeiroTok.match(/(\d+)/);
+            const idMov = mCod
+                ? await resolverIdPorCodigo(Number(mCod[1]))
+                : await resolverIdPorTexto(primeiroTok);
+
+            if (idMov) {
+                const comps = termosComp.length
+                    ? await _resolverComplementosMovimento(idProc, idMov, termosComp)
+                    : [];
+                const itemMov = { id: idMov };
+                if (comps.length) itemMov.complementos = comps;
+                movs.push(itemMov);
+            } else {
+                console.warn(`[PjeActions][Movimento] Movimento "${rawMov}" não reconhecido/resolvido — ignorado`);
+            }
+        }
+
+        if (!movs.length && querAssinar) {
+            // Se a minuta já possui movimento(s) temporário(s) salvo(s), preserva sem re-postar
+            try {
+                const rTemp = await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/movimentos/temporario/documento/${idDoc}`);
+                if (Array.isArray(rTemp && rTemp.data) && rTemp.data.length) {
+                    const existentes = rTemp.data
+                        .map(m => (m && (m.codEvento || m.codigo || m.idEvento || m.id)) || null)
+                        .filter(Boolean);
+                    return { movsLancados: existentes, movBodyEnviado: null };
+                }
+            } catch (_) {}
+
+            // Sem movimento temporário: escolhe movimento padrão REAL a partir das definições expandidas
+            const poss = await carregarDefsPossiveis();
+            const ehDespacho = Number(tipoObj && tipoObj.id) === 63
+                || Number(tarefa && tarefa.idTarefa) === 503
+                || _norm((cfg && cfg.tipo) || (tipoObj && tipoObj.nomeTipoProcessoDocumento) || '').includes('despach');
+
+            let idPadrao = null;
+            if (ehDespacho) {
+                const m11010 = poss.find(d =>
+                    _codigoDefinicaoMov(d) === '11010'
+                    || Number(d.id) === 11010
+                    || _norm(d.descricao || d.nome || '').includes('mero expediente')
+                );
+                idPadrao = (m11010 && Number(m11010.id)) || await resolverIdPorCodigo(11010);
+            }
+            if (!idPadrao && poss.length) {
+                const semComp = poss.find(d => Number(d.id) && !_temComplementoObrigatorio(d));
+                const primeiroValido = semComp || poss.find(d => Number(d.id));
+                if (primeiroValido) idPadrao = Number(primeiroValido.id);
+            }
+            if (idPadrao) {
+                movs.push({ id: idPadrao });
+            }
+        }
+
+        if (!movs.length) {
+            return { movsLancados: [], movBodyEnviado: null };
+        }
+
+        // No PJe-KZ, assinar:true no lancadormovimentos grava o movimento como temporário
+        // vinculado à assinatura da minuta (igual a atos/api_fluxos.py). Quem move para a
+        // tarefa Assinar é POST /tarefas/{idTarefa}/conclusao/vista.
+        const movBodyEnviado = {
+            idProcessoDocumento: Number(idDoc),
+            assinar: true,
+            movimentos: movs,
+        };
+        try {
+            const rMov = await pjeFetch(`/pje-comum-api/api/lancadormovimentos/${idProc}`, {
+                method: 'POST',
+                body: movBodyEnviado,
+            });
+            const movsLancados = Array.isArray(rMov.data)
+                ? rMov.data.map(m => m.codEvento || m.codigo || m.id)
+                : movs.map(m => m.id);
+            return { movsLancados, movBodyEnviado };
+        } catch (eMov) {
+            console.error('[PjeActions][Movimento] Erro ao lançar movimento:', movBodyEnviado, eMov);
+            throw eMov;
+        }
+    }
+
     // ── 2. DESPACHO / DECISÃO (API) ───────────────────────────────
     async function executarDespacho(cfg, idProc) {
         const cmd = parseComandosEspeciais(cfg.comandosEspeciais);
@@ -954,143 +1246,18 @@
             console.warn('[PjeActions][Despacho] Falha ao gravar intimações:', e.message);
         }
 
-        // Movimentos e assinatura usam o mesmo endpoint do PJe; a assinatura não depende de haver movimento.
+        // Movimentos da minuta via camada dedicada (espelha atos/api_fluxos.py)
         const querAssinar = _sim(cfg && cfg.assinar !== undefined ? cfg.assinar : cmd && cmd.assinar);
-        let movsLancados = [];
-        let movBodyEnviado = null;
-        if ((cmd.movimento && _norm(cmd.movimento) !== 'nenhum') || querAssinar) {
-            const _MOV_TEXTO = { frustrada: 276, 'execucao frustrada': 276, 'sobrestamento frustrada': 276 };
-            const rawMov = String(cmd.movimento || '').trim();
-            const ehMultiEstagio = rawMov.includes('/') || (/\(\d+\)\s*,\s*\(\d+\)\s*,\s*[a-zA-Z]/.test(rawMov)) || (/\(\d+\)\s*,\s*[a-zA-Z]/.test(rawMov));
-            const tokens = rawMov.split(/[/,]/).map(s => s.trim()).filter(Boolean);
-
-            const resolverComplementos = async (idMov, termos) => {
-                if (!termos || !termos.length) return [];
-                let defsComp = [];
-                try {
-                    const rc = await pjeFetch(`/pje-comum-api/api/lancadormovimentos/${idProc}/${idMov}/complementos`, {
-                        params: { filtrarLancamentoManual: 'true' },
-                    });
-                    if (Array.isArray(rc && rc.data)) defsComp = rc.data;
-                } catch (_) {}
-                const out = [];
-                const usados = new Set();
-                const excluidos = new Set();
-                for (const termo of termos) {
-                    const limpo = String(termo || '').replace(/[()]+/g, '').trim();
-                    if (!limpo) continue;
-                    const tNorm = _norm(limpo);
-                    const tDig = limpo.replace(/\D+/g, '');
-                    let match = null;
-                    for (const cdef of defsComp) {
-                        if (!cdef || usados.has(cdef.id)) continue;
-                        const cdesc = _norm(cdef.descricao || cdef.nomeParametrizado || '');
-                        if (cdesc && excluidos.has(cdesc)) continue;
-                        const ops = Array.isArray(cdef.opcoes) ? cdef.opcoes : [];
-                        for (const op of ops) {
-                            if (!op) continue;
-                            const opCod = String(op.codigo || '').trim();
-                            const opId = String(op.id || '').trim();
-                            const opVal = _norm(op.valor || '');
-                            if ((tDig && (opCod === tDig || opId === tDig)) || (tNorm && opVal.includes(tNorm))) {
-                                match = { cdef, op };
-                                break;
-                            }
-                        }
-                        if (match) break;
-                    }
-                    if (match) {
-                        usados.add(match.cdef.id);
-                        const pe = _norm(match.cdef.parExcludente || '');
-                        if (pe) excluidos.add(pe);
-                        out.push({ id: match.cdef.id, idOpcao: match.op.id, tipoComplemento: match.cdef.tipoComplemento });
-                    } else {
-                        const livre = defsComp.find(c => c && !usados.has(c.id) && String(c.tipoComplemento || '').toUpperCase() === 'LIVRE');
-                        if (livre) {
-                            usados.add(livre.id);
-                            out.push({ id: livre.id, valor: limpo, tipoComplemento: livre.tipoComplemento });
-                        }
-                    }
-                }
-                return out;
-            };
-
-            let movs = [];
-            if (ehMultiEstagio && tokens.length >= 2) {
-                const m0 = tokens[0].match(/\d+/);
-                const cod0 = m0 ? Number(m0[0]) : _MOV_TEXTO[_norm(tokens[0])] || null;
-                if (cod0) {
-                    const defs = (await pjeFetch('/pje-comum-api/api/definicaomovimentos', {
-                        method: 'POST',
-                        params: { agrupamento: 'false' },
-                        body: [cod0],
-                    })).data || [];
-                    const found = defs.find(d => String(d.codigo) === String(cod0) || Number(d.id) === cod0);
-                    const idMov = found ? Number(found.id) : cod0;
-                    const comps = await resolverComplementos(idMov, tokens.slice(1));
-                    const itemMov = { id: idMov };
-                    if (comps.length) itemMov.complementos = comps;
-                    movs.push(itemMov);
-                }
-            } else {
-                let cods = (rawMov.match(/\d+/g) || []).map(Number).filter(Boolean);
-                if (!cods.length) {
-                    const mNorm = _norm(rawMov);
-                    for (const [kTxt, vCod] of Object.entries(_MOV_TEXTO)) {
-                        if (mNorm.includes(kTxt)) { cods.push(vCod); break; }
-                    }
-                }
-                if (cods.length) {
-                    const defs = (await pjeFetch('/pje-comum-api/api/definicaomovimentos', {
-                        method: 'POST',
-                        params: { agrupamento: 'false' },
-                        body: cods,
-                    })).data || [];
-                    movs = cods.map(c => {
-                        const found = defs.find(d => String(d.codigo) === String(c) || Number(d.id) === c);
-                        return { id: found ? Number(found.id) : c };
-                    });
-                }
-            }
-
-            if (!movs.length && querAssinar) {
-                try {
-                    const rTemp = await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/movimentos/temporario/documento/${metaRes.id}`);
-                    if (Array.isArray(rTemp && rTemp.data) && rTemp.data.length) {
-                        movs = rTemp.data
-                            .map(m => Number((m && (m.id || m.idEvento || m.codigo)) || 0))
-                            .filter(Boolean)
-                            .map(id => ({ id }));
-                    }
-                } catch (_) {}
-
-                if (!movs.length) {
-                    const possiveis = Array.isArray(params && params.movimentosPossiveis)
-                        ? params.movimentosPossiveis
-                            .map(x => Number(typeof x === 'object' && x ? (x.id || x.codigo) : x))
-                            .filter(Boolean)
-                        : [];
-                    const ehDespacho = Number(tipoObj && tipoObj.id) === 63
-                        || Number(tarefa && tarefa.idTarefa) === 503
-                        || _norm(cfg && cfg.tipo || (tipoObj && tipoObj.nomeTipoProcessoDocumento) || '').includes('despach');
-                    if (ehDespacho) {
-                        const idPadrao = possiveis.includes(11010) ? 11010 : (possiveis[0] || 11010);
-                        movs = [{ id: idPadrao }];
-                    } else if (possiveis.length) {
-                        movs = [{ id: possiveis[0] }];
-                    }
-                }
-            }
-
-            if (movs.length) {
-                movBodyEnviado = { idProcessoDocumento: Number(metaRes.id), assinar: querAssinar, movimentos: movs };
-                const rMov = await pjeFetch(`/pje-comum-api/api/lancadormovimentos/${idProc}`, {
-                    method: 'POST',
-                    body: movBodyEnviado,
-                });
-                movsLancados = Array.isArray(rMov.data) ? rMov.data.map(m => m.codEvento) : movs.map(m => m.id);
-            }
-        }
+        let { movsLancados, movBodyEnviado } = await _lancarMovimentosMinuta({
+            idProc,
+            idDoc: metaRes.id,
+            params,
+            cfg,
+            cmd,
+            tarefa,
+            tipoObj,
+            querAssinar,
+        });
 
         // Sentença (tarefa 505 / conclusão Sentença): após gravar movimento, recarregar metadados (F5),
         // re-gravar o movimento e re-salvar a minuta para garantir persistência no PJe.

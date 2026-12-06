@@ -357,6 +357,7 @@
             if (idTarefa === 333) {
                 await reservarTarefa(idTarefa);
                 await pjeFetch(`${base}/sobrestamentos/tarefa/333/`, { method: 'POST', body: {} });
+                await _verificarMovimentoReativadoPosFimsob(idProc);
                 etapas.push({ de: tarefa.nomeTarefa, para: 'Análise (encerrar sobrestamento)' });
                 tarefa = await obterTarefaAtual(idProc);
                 if (!tarefa) throw new Error('Tarefa atual não encontrada após encerrar sobrestamento');
@@ -1442,6 +1443,56 @@
             prazo: (rAtv.data && rAtv.data.dataPrazo) || dataPrazo,
             observacao: cfg.observacao,
         };
+    }
+
+    const _GIGS_REATIVADO_FALTANTE_OBS = 'xs Abrir chamado - movimento reativado faltante';
+
+    async function _verificarMovimentoReativadoPosFimsob(idProc) {
+        const checar = async () => {
+            const r = await pjeFetch(`/pje-comum-api/api/processos/id/${idProc}/timeline`, {
+                params: { buscarDocumentos: 'false', buscarMovimentos: 'true' },
+            });
+            const itens = Array.isArray(r && r.data) ? r.data : null;
+            if (!itens) return null;
+            const agora = new Date();
+            const hojeLocal = `${agora.getFullYear()}-${String(agora.getMonth() + 1).padStart(2, '0')}-${String(agora.getDate()).padStart(2, '0')}`;
+            const hojeUtc = agora.toISOString().slice(0, 10);
+            for (let i = 0; i < itens.length; i++) {
+                const it = itens[i];
+                if (!it || typeof it !== 'object') continue;
+                const txt = _norm(it.titulo || it.descricao || it.texto || '');
+                if (!txt.includes('reativado o processo')) continue;
+                const dt = String(it.data || it.dataHora || it.dataInclusao || '').slice(0, 10);
+                if (!dt) {
+                    if (i < 3) return true;
+                } else if (dt === hojeLocal || dt === hojeUtc) {
+                    return true;
+                }
+            }
+            return false;
+        };
+
+        try {
+            let encontrado = await checar();
+            if (encontrado === false) {
+                await new Promise(resolve => setTimeout(resolve, 500));
+                encontrado = await checar();
+            }
+            if (encontrado === false) {
+                await executarGigs({
+                    tipo: 'prazo',
+                    tipo_atividade: 'Prazo',
+                    prazo: '-1',
+                    responsavel: '',
+                    observacao: _GIGS_REATIVADO_FALTANTE_OBS,
+                }, idProc);
+                return { verificado: true, encontrado: false, gigsCriado: true };
+            }
+            return { verificado: encontrado !== null, encontrado: !!encontrado, gigsCriado: false };
+        } catch (e) {
+            console.warn('[PjeActions] Falha ao checar movimento Reativado o processo:', e && e.message ? e.message : e);
+            return { verificado: false, encontrado: false, gigsCriado: false };
+        }
     }
 
     // ── 4. MOVIMENTO (API) ────────────────────────────────────────
@@ -2776,8 +2827,13 @@
             }
             await pjeFetch(`${base}/tarefas/333/`, { method: 'PUT', body: { idProcesso: Number(idProc) } }).catch(() => {});
             await pjeFetch(`${base}/sobrestamentos/tarefa/333/`, { method: 'POST', body: {} });
-            await atualizarDomParcial(['tarefa', 'timeline'], idProc);
-            return { ok: true, acao: 'Encerrar Sobrestamento', aviso: 'Sobrestamento encerrado → Análise (500)' };
+            const chk = await _verificarMovimentoReativadoPosFimsob(idProc);
+            const escopos = chk && chk.gigsCriado ? ['tarefa', 'timeline', 'gigsAtividades'] : ['tarefa', 'timeline'];
+            await atualizarDomParcial(escopos, idProc);
+            const aviso = chk && chk.gigsCriado
+                ? 'Sobrestamento encerrado → Análise (500) | Movimento "Reativado o processo" ausente — GIGS criado'
+                : 'Sobrestamento encerrado → Análise (500)';
+            return { ok: true, acao: 'Encerrar Sobrestamento', aviso };
         }
         if (n.includes('limpar gigs silas')) {
             const hojeLocal = new Date();

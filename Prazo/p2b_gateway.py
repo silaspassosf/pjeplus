@@ -795,7 +795,7 @@ def inicar_exec(driver, texto_normalizado: Optional[str] = None):
                     driver,
                     client=client,
                     id_processo=str(id_processo),
-                    arquivos_pdf=arquivos_poupa,
+                    arquivos_pdf=[(a.get('caminho') if isinstance(a, dict) else a) for a in arquivos_poupa],
                 )
                 logger.info(
                     '[FLUXO_PZ] inicar_exec: upload PDFs poupa concluido (ok=%s | atualizados=%d/%d | sigilosos=%d | salvo=%s)',

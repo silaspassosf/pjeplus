@@ -38,6 +38,9 @@ def _normalizar_resultado_acao(resultado: Any) -> Any:
     """Converte sucesso implicito em retorno explicito sem esconder False."""
     if resultado is None:
         return True
+    if isinstance(resultado, tuple) and resultado and isinstance(resultado[0], bool):
+        # wrappers de ato retornam (sucesso, sigilo_ativado): só o 1º item indica sucesso
+        return resultado[0]
     return resultado
 
 

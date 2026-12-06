@@ -450,7 +450,7 @@ def _preparar_relatorio_sisbajud_argos(driver, debug=False):
 
         # Busca na timeline a data mais recente da expedição da "Ordem de pesquisa"
         data_ordem_pesquisa = None
-        tl = client.timeline(str(id_proc), buscar_documentos=True, buscar_movimentos=False) or []
+        tl = client.timeline(str(id_proc), buscarDocumentos=True, buscarMovimentos=False) or []
         for doc in tl:
             if not isinstance(doc, dict):
                 continue

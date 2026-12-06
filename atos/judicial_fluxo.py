@@ -606,6 +606,7 @@ def ato_judicial(
             except Exception as e:
                 logger.error(f'[ATO][COLETA] Erro na coleta de conteúdo: {e} — prosseguindo')
 
+        _api_gravou_minuta = False
         if modelo_nome:
             # ── Via API-first (sem risco): apenas quando não há assinatura, CKEditor custom,
             # visibilidade de sigilo ou GIGS acoplado. Qualquer erro cai no fluxo DOM abaixo.
@@ -656,6 +657,7 @@ def ato_judicial(
                             dur_api = time.time() - timing_inicio
                             try:
                                 driver._pje_api_moveu_para_elaborar = None
+                                driver._pje_api_gravou_minuta = None
                             except Exception:
                                 pass
                             logger.info(
@@ -677,6 +679,7 @@ def ato_judicial(
                 return False, False
 
             _api_moveu = bool(getattr(driver, '_pje_api_moveu_para_elaborar', None))
+            _api_gravou_minuta = bool(getattr(driver, '_pje_api_gravou_minuta', None))
             if _api_moveu:
                 logger.warning('[ATO][API-FIRST] API já moveu o processo para Elaborar — fallback DOM vai abrir a minuta (não é ato cumprido)')
             res_cls = fluxo_cls(
@@ -689,6 +692,7 @@ def ato_judicial(
             )
             try:
                 driver._pje_api_moveu_para_elaborar = None
+                driver._pje_api_gravou_minuta = None
             except Exception:
                 pass
             if isinstance(res_cls, tuple):
@@ -726,19 +730,28 @@ def ato_judicial(
                     logger.error(f'[ATO][DESCRICAO]  Erro ao preencher descrição: {e}')
 
             espera.ate_aparecer(driver, SEL_EDITOR_FALLBACKS, teto=10)
-            logger.info(f'[ATO][MODELO] Inserindo modelo "{modelo_nome}"...')
-            if not inserir_modelo_no_editor(driver, modelo_nome, log=logger.info):
-                logger.error('[ATO][MODELO] Modelo não confirmado no editor-alvo — abortando antes do Salvar')
-                return False, False
+            if _api_gravou_minuta:
+                logger.info(
+                    '[ATO][MODELO] API já gravou o modelo "%s" na minuta antes do fallback — pulando reinserção para evitar duplicação',
+                    modelo_nome,
+                )
+            else:
+                logger.info(f'[ATO][MODELO] Inserindo modelo "{modelo_nome}"...')
+                if not inserir_modelo_no_editor(driver, modelo_nome, log=logger.info):
+                    logger.error('[ATO][MODELO] Modelo não confirmado no editor-alvo — abortando antes do Salvar')
+                    return False, False
 
         if inserir_conteudo:
-            logger.info('[ATO][INSERIR] Executando inserção de conteúdo...')
-            try:
-                inserir_conteudo(driver)
-                logger.info('[ATO][INSERIR]  Conteúdo inserido')
-            except Exception as e:
-                logger.error(f'[ATO][INSERIR]  Erro ao inserir conteúdo: {e}')
-                return False, False
+            if _api_gravou_minuta:
+                logger.info('[ATO][INSERIR] API já gravou o corpo com substituições antes do fallback — pulando inserir_conteudo')
+            else:
+                logger.info('[ATO][INSERIR] Executando inserção de conteúdo...')
+                try:
+                    inserir_conteudo(driver)
+                    logger.info('[ATO][INSERIR]  Conteúdo inserido')
+                except Exception as e:
+                    logger.error(f'[ATO][INSERIR]  Erro ao inserir conteúdo: {e}')
+                    return False, False
 
         logger.info('[ATO][SALVAR] Salvando minuta após inserção...')
         try:
@@ -1192,8 +1205,11 @@ def ato_judicial(
             if sigilo_ativado and atribuir_visibilidade_autor:
                 logger.info('[ATO][VISIBILIDADE] Sigilo ativado e wrapper solicitou visibilidade — executando visibilidade canônica')
                 try:
-                    executar_visibilidade_sigilosos_se_necessario(driver, sigilo_ativado, debug=debug)
-                    logger.info('[ATO][VISIBILIDADE] Execução da visibilidade concluída')
+                    ok_vis = executar_visibilidade_sigilosos_se_necessario(driver, sigilo_ativado, debug=debug)
+                    if ok_vis:
+                        logger.info('[ATO][VISIBILIDADE] Execução da visibilidade concluída')
+                    else:
+                        logger.warning('[ATO][VISIBILIDADE] Visibilidade DOM retornou False (minuta não assinada ou botão indisponível)')
                 except Exception as e:
                     logger.error(f'[ATO][VISIBILIDADE] Falha ao executar visibilidade: {e}')
             elif sigilo_ativado and not atribuir_visibilidade_autor:

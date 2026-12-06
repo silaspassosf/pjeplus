@@ -16,6 +16,34 @@ from .wrappers_utils import executar_visibilidade_sigilosos_se_necessario
 from Fix import espera
 
 
+def _tentar_otp_automatico(driver: Any, timeout_fechar: float = 20.0) -> bool:
+    """Preenche input.codigo-otp com o TOTP do Credential Manager e confirma; True se o dialog fechou."""
+    try:
+        from Fix.sessao import obter_totp_pje
+        codigo = obter_totp_pje()
+    except Exception as e:
+        log(f'[COMUNICACAO][OTP_AUTO] TOTP indisponivel: {e}')
+        return False
+    if not codigo:
+        log('[COMUNICACAO][OTP_AUTO] Sem segredo TOTP — seguindo para confirmacao manual.')
+        return False
+    try:
+        page = getattr(driver, 'page', None)
+        if page is None:
+            return False
+        campo = page.locator('input.codigo-otp').first
+        campo.fill(codigo, timeout=5000)
+        btn = page.locator('mat-dialog-container button:has-text("Confirmar"), mat-dialog-container button:has-text("Validar"), mat-dialog-container button:has-text("Assinar")').first
+        try:
+            btn.click(timeout=4000)
+        except Exception:
+            campo.press('Enter')
+        log('[COMUNICACAO][OTP_AUTO] Codigo TOTP enviado — aguardando dialog fechar...')
+        return bool(aguardar_renderizacao_nativa(driver, 'mat-dialog-container', modo='sumir', timeout=timeout_fechar))
+    except Exception as e:
+        log(f'[COMUNICACAO][OTP_AUTO] Falha ao preencher OTP: {e}')
+        return False
+
 def _detectar_tipo_ato_para_modelo(driver, debug=False, log=None):
     if log is None:
         def log(_msg):
@@ -1187,7 +1215,10 @@ def salvar_minuta_final(driver, sigilo, gigs_extra=None, debug=False, log=None, 
             except Exception:
                 _tem_cache = False
 
-            if _tem_cache:
+            _otp_auto_ok = _tentar_otp_automatico(driver)
+            if _otp_auto_ok:
+                log('[COMUNICACAO] Validacao movel concluida via TOTP automatico.')
+            elif _tem_cache:
                 log('[COMUNICACAO] Cache de assinatura com cookies — tentando reconfirmar via "Utilizar certificado digital nesta sessao"...')
                 _dialog_fechou_auto = False
                 try:

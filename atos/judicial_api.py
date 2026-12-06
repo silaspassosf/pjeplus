@@ -289,7 +289,14 @@ class _ApiTarefas:
     def encerrar_sobrestamento(self, id_tarefa: int = 333) -> Optional[Dict[str, Any]]:
         """Encerra todos os motivos de sobrestamento via POST /sobrestamentos/tarefa/333/ → Análise (500)."""
         res = self._chamar('POST', f'/sobrestamentos/tarefa/{id_tarefa}/', '{}', 'application/json')
-        return res if isinstance(res, dict) and res.get('idTarefa') else None
+        if isinstance(res, dict) and res.get('idTarefa'):
+            try:
+                from atos.movimentos_fimsob import verificar_movimento_reativado_pos_fimsob
+                verificar_movimento_reativado_pos_fimsob(self.driver, self.id, api_tarefas=self)
+            except Exception as e:
+                logger.warning('[CLS-API][FIMSOB] Falha ao checar movimento Reativado o processo: %s', e)
+            return res
+        return None
 
     def dados_conclusao(self) -> Optional[Dict[str, Any]]:
         """Retorna `idMagistradoSugerido` e `tipos` em uma única chamada GET."""

@@ -51,6 +51,7 @@ logs/
 .cache/
 probe_*.json
 probe_*.txt
+colab-mcp-logs-*/
 
 # Project specific
 cookies_sessoes/*.json

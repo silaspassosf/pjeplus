@@ -1,9 +1,9 @@
 {
   "version": "1.0",
   "description": "Baseline de migracao Playwright nativo (ratchet)",
-  "total_files": 404,
-  "files_with_patterns": 26,
-  "total_patterns": 661,
+  "total_files": 388,
+  "files_with_patterns": 10,
+  "total_patterns": 81,
   "migrados": [
     "Fix/browser_suporte.py",
     "Fix/core.py",
@@ -121,89 +121,6 @@
     "x.py"
   ],
   "files": {
-    "Andrei/atos_helpers.py": {
-      "total": 108,
-      "breakdown": {
-        "from_selenium": 7,
-        "find_element": 18,
-        "find_elements": 8,
-        "execute_script": 26,
-        "send_keys": 2,
-        "window_handles": 6,
-        "webdriver_wait": 12,
-        "expected_conditions": 7,
-        "time_sleep": 7,
-        "webdriver_type": 15
-      }
-    },
-    "Andrei/atos_judicial.py": {
-      "total": 38,
-      "breakdown": {
-        "from_selenium": 6,
-        "find_element": 7,
-        "execute_script": 18,
-        "send_keys": 1,
-        "webdriver_wait": 2,
-        "expected_conditions": 2,
-        "webdriver_type": 2
-      }
-    },
-    "Andrei/driver.py": {
-      "total": 8,
-      "breakdown": {
-        "from_selenium": 4,
-        "time_sleep": 1,
-        "webdriver_type": 3
-      }
-    },
-    "Andrei/extracao.py": {
-      "total": 81,
-      "breakdown": {
-        "from_selenium": 7,
-        "find_element": 6,
-        "find_elements": 4,
-        "execute_script": 1,
-        "send_keys": 5,
-        "window_handles": 4,
-        "webdriver_wait": 16,
-        "expected_conditions": 14,
-        "time_sleep": 16,
-        "webdriver_type": 8
-      }
-    },
-    "Andrei/helpers.py": {
-      "total": 25,
-      "breakdown": {
-        "from_selenium": 2,
-        "find_element": 9,
-        "find_elements": 4,
-        "time_sleep": 1,
-        "webdriver_type": 9
-      }
-    },
-    "Andrei/pipeline.py": {
-      "total": 19,
-      "breakdown": {
-        "from_selenium": 4,
-        "find_element": 1,
-        "execute_script": 1,
-        "webdriver_wait": 2,
-        "webdriver_type": 11
-      }
-    },
-    "Andrei/utils_selenium.py": {
-      "total": 58,
-      "breakdown": {
-        "from_selenium": 6,
-        "find_elements": 1,
-        "execute_script": 14,
-        "window_handles": 5,
-        "webdriver_wait": 9,
-        "expected_conditions": 3,
-        "time_sleep": 4,
-        "webdriver_type": 16
-      }
-    },
     "Play/pjeplay/__init__.py": {
       "total": 2,
       "breakdown": {
@@ -264,60 +181,10 @@
         "expected_conditions": 9
       }
     },
-    "Script/modules/Aud/aud_server.py": {
-      "total": 2,
-      "breakdown": {
-        "time_sleep": 2
-      }
-    },
-    "Triagem/analise_execucao.py": {
-      "total": 54,
-      "breakdown": {
-        "from_selenium": 6,
-        "find_element": 10,
-        "execute_script": 5,
-        "send_keys": 1,
-        "window_handles": 4,
-        "webdriver_wait": 4,
-        "expected_conditions": 4,
-        "time_sleep": 11,
-        "webdriver_type": 9
-      }
-    },
-    "Triagem/dom.py": {
-      "total": 81,
-      "breakdown": {
-        "from_selenium": 7,
-        "find_element": 3,
-        "find_elements": 10,
-        "execute_script": 6,
-        "send_keys": 3,
-        "window_handles": 5,
-        "webdriver_wait": 22,
-        "expected_conditions": 20,
-        "time_sleep": 2,
-        "webdriver_type": 3
-      }
-    },
-    "Triagem/runtime_triagem.py": {
-      "total": 11,
-      "breakdown": {
-        "from_selenium": 2,
-        "webdriver_type": 9
-      }
-    },
     "tests/test_sisbajud_autenticacao.py": {
       "total": 4,
       "breakdown": {
         "execute_script": 4
-      }
-    },
-    "tools/grab.py": {
-      "total": 7,
-      "breakdown": {
-        "execute_script": 4,
-        "window_handles": 2,
-        "time_sleep": 1
       }
     },
     "tools/monitor.py": {
@@ -325,40 +192,6 @@
       "breakdown": {
         "from_selenium": 1,
         "find_element": 2
-      }
-    },
-    "tools/pre_xcode_proc.py": {
-      "total": 79,
-      "breakdown": {
-        "from_selenium": 12,
-        "find_element": 13,
-        "find_elements": 12,
-        "execute_script": 7,
-        "send_keys": 3,
-        "window_handles": 3,
-        "webdriver_wait": 5,
-        "expected_conditions": 3,
-        "time_sleep": 17,
-        "webdriver_type": 4
-      }
-    },
-    "tools/probe.py": {
-      "total": 1,
-      "breakdown": {
-        "time_sleep": 1
-      }
-    },
-    "tools/probe_endpoint.py": {
-      "total": 1,
-      "breakdown": {
-        "time_sleep": 1
-      }
-    },
-    "tools/probe_triagem.py": {
-      "total": 7,
-      "breakdown": {
-        "execute_script": 4,
-        "time_sleep": 3
       }
     },
     "tools/selector_learning.py": {

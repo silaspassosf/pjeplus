@@ -52,7 +52,7 @@ def executar_coleta_conteudo(driver: Any, config_coleta: Any, debug: bool = Fals
                     sucesso_coleta = True
 
             try:
-                from Prazo.p2b_documentos import _encontrar_documento_relevante
+                from fluxos.prazo.p2b_documentos import _encontrar_documento_relevante
                 from Fix.core import aguardar_renderizacao_nativa
                 doc_encontrado, doc_link, doc_idx = _encontrar_documento_relevante(driver)
                 if doc_link:

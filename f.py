@@ -165,7 +165,7 @@ def _profiler_tracer(frame, event, arg):
     if event == 'call':
         module = frame.f_globals.get('__name__') or ''
         # Monitora apenas módulos do próprio projeto, ignorando internas e terceiros
-        if module and (module.startswith(('atos.', 'Fix.', 'PEC.', 'Mandado.', 'Prazo.', 'bianca.')) or module == 'core'):
+        if module and (module.startswith(('atos.', 'Fix.', 'fluxos.pec.', 'fluxos.mandado.', 'fluxos.prazo.', 'fluxos.triagem.')) or module == 'core'):
             _PROFILE_CALLS[frame] = time.perf_counter()
     elif event == 'return' or event == 'exception':
         if frame in _PROFILE_CALLS:
@@ -337,7 +337,7 @@ def _navegar(driver, url: str):
 
 def teste_buscar_sequenciais(id_processo=None):
     """Teste do fluxo completo Argos usando o entrypoint real de Mandado."""
-    from Mandado.entrada_api import processar_mandado_detalhe
+    from fluxos.mandado.entrada_api import processar_mandado_detalhe
 
     configurar_logging_debug()
     url, pid = _resolver(PROCESS_ID_ARGOS, id_processo)
@@ -430,7 +430,7 @@ def teste_sisbajud_minuta(id_processo=None):
             LOGGER.warning('[SISB_TEST] Falha ao salvar dadosatuais.json: %s', e)
 
         with etapa('iniciar_sisbajud'):
-            from SISB.core import iniciar_sisbajud, minuta_bloqueio, minuta_bloqueio_60
+            from browser_quarantine.sisb.core import iniciar_sisbajud, minuta_bloqueio, minuta_bloqueio_60
             driver_sisb = iniciar_sisbajud(driver_pje=driver, extrair_dados=False)
             if not driver_sisb:
                 LOGGER.error('[SISB_TEST] Falha ao iniciar SISBAJUD')
@@ -647,7 +647,7 @@ def teste_sisbajud_ordem(id_processo=None):
             LOGGER.warning('[ORDEM_TEST] Falha ao salvar dadosatuais.json: %s', e)
 
         with etapa('iniciar_sisbajud'):
-            from SISB.core import iniciar_sisbajud, processar_ordem_sisbajud
+            from browser_quarantine.sisb.core import iniciar_sisbajud, processar_ordem_sisbajud
             driver_sisb = iniciar_sisbajud(driver_pje=driver, extrair_dados=False)
             if not driver_sisb:
                 LOGGER.error('[ORDEM_TEST] Falha ao iniciar SISBAJUD')
@@ -705,8 +705,8 @@ def teste_sisbajud_conferencia(id_processo=None):
     """
     from datetime import datetime, timedelta
 
-    from SISB import helpers
-    from SISB.conferencia_teimosinha import conferir_fluxo, resumo
+    from browser_quarantine.sisb import helpers
+    from browser_quarantine.sisb.conferencia_teimosinha import conferir_fluxo, resumo
 
     configurar_logging_debug()
     url, pid = _resolver(PROCESS_ID_SISB, id_processo)
@@ -749,7 +749,7 @@ def teste_sisbajud_conferencia(id_processo=None):
         LOGGER.info('[SISB_CONF] Numero do processo: %s', numero_processo)
 
         with etapa('iniciar_sisbajud'):
-            from SISB.core import iniciar_sisbajud
+            from browser_quarantine.sisb.core import iniciar_sisbajud
             driver_sisb = iniciar_sisbajud(driver_pje=driver, extrair_dados=False)
             if not driver_sisb:
                 LOGGER.error('[SISB_CONF] Falha ao iniciar SISBAJUD')
@@ -964,7 +964,7 @@ def teste_mddid(id_processo=None):
 
     Chama a MESMA função registrada no RuleRegistry (sem lógica própria).
     """
-    from PEC.regras_execucao import _mddid
+    from fluxos.pec.regras_execucao import _mddid
     configurar_logging_debug()
     url, pid = _resolver(PROCESS_ID_PEC, id_processo)
 
@@ -1159,8 +1159,8 @@ def teste_triagem_peticao(id_processo=None):
     Nao usa a fila da API -- navega direto para o processo e roda o pipeline.
     Uso: py f.py triagem [id_processo]
     """
-    from bianca.triagem.service import triagem_peticao
-    from bianca.triagem.acoes import (
+    from fluxos.triagem.service import triagem_peticao
+    from fluxos.triagem.acoes import (
         _aplicar_acao_pos_triagem,
         _determinar_acao_pos_triagem,
         _RE_BUCKET_B2,
@@ -1210,7 +1210,7 @@ def teste_triagem_peticao(id_processo=None):
                 pass
 
         with etapa('triagem_peticao'):
-            from bianca.triagem.coleta import _coletar_textos_processo
+            from fluxos.triagem.coleta import _coletar_textos_processo
             _coleta_debug = _coletar_textos_processo(driver)
 
             cnj_coletado = _coleta_debug.get('capa_dados', {}).get('numero_processo')
@@ -1264,7 +1264,7 @@ def teste_triagem_peticao(id_processo=None):
                 elif bucket == 'd_docs':
                     status_str = 'Falta de documentos'
                 else:
-                    from bianca.triagem.acoes import _tem_audiencia_marcada
+                    from fluxos.triagem.acoes import _tem_audiencia_marcada
                     tem_aud = _tem_audiencia_marcada(driver, proc)
                     tem_100 = bool(proc.get('digital', proc.get('tem_100', False)))
 
@@ -1446,8 +1446,8 @@ def teste_triagem_debug(url_processo: str = None):
     Uso: py f.py tdbg [url_ou_id_processo]
     """
     import io as _io
-    from api.variaveis_client import PjeApiClient, session_from_driver
-    from bianca.triagem.coleta import _extrair_id_processo_da_url, _norm
+    from Fix.variaveis import PjeApiClient, session_from_driver
+    from fluxos.triagem.coleta import _extrair_id_processo_da_url, _norm
     configurar_logging_debug()
 
     if url_processo and url_processo.isdigit():
@@ -1597,9 +1597,9 @@ def _teste_dom_eletronico_1_proc(id_processo=None):
     Teste SEM mocks do fluxo DOM por 1 processo especifico:
     - cria driver, login, navega para /processo/{id}/detalhe
     - extrai tipo do processo via JS (ATOrd/ATSum/ACum)
-    - chama diretamente bianca.dom_engine.callback_bucket2
+    - chama diretamente fluxos.domicilio.engine.callback_bucket2
     """
-    from bianca import dom_engine as _dom_engine
+    from fluxos.triagem import dom_engine as _dom_engine
 
     configurar_logging_debug()
 
@@ -1693,7 +1693,7 @@ def _teste_dom_api_comentario_lembrete(id_processo=None):
 
     Uso: py f.py dom_api [id_processo]
     """
-    from bianca import dom_engine as _dom_engine
+    from fluxos.triagem import dom_engine as _dom_engine
     from Fix.extracao import criar_comentario, criar_lembrete_posit
 
     configurar_logging_debug()
@@ -1863,9 +1863,9 @@ def teste_p2b(id_processo=None):
     Tambem testa a logica de verificar data < 5 dias.
     Uso: py f.py p2b [id_processo]
     """
-    from Prazo.p2b_gateway import extrair_documento_relevante
-    from Prazo.p2b_documentos import _definir_regras_processamento
-    from Prazo.p2b_core import normalizar_texto, gerar_regex_geral
+    from fluxos.prazo.p2b_gateway import extrair_documento_relevante
+    from fluxos.prazo.p2b_documentos import _definir_regras_processamento
+    from fluxos.prazo.p2b_core import normalizar_texto, gerar_regex_geral
 
     configurar_logging_debug()
     url, pid = _resolver(PROCESS_ID_PEC, id_processo)
@@ -2043,7 +2043,7 @@ def teste_sisbajud_direto(numero_processo=None):
                 return
 
         with etapa('iniciar_sisbajud'):
-            from SISB.core import iniciar_sisbajud, processar_ordem_sisbajud
+            from browser_quarantine.sisb.core import iniciar_sisbajud, processar_ordem_sisbajud
             driver_sisb = iniciar_sisbajud(driver_pje=driver_pje, extrair_dados=False)
             if not driver_sisb:
                 LOGGER.error('[SISBAJUD_DIRETO_TEST] Falha ao iniciar SISBAJUD')
@@ -2108,7 +2108,7 @@ def teste_sisbajud_minuta_direto(prazo_dias=None):
     driver_sisb = None
     try:
         with etapa('iniciar_sisbajud'):
-            from SISB.core import iniciar_sisbajud, minuta_bloqueio_amanha
+            from browser_quarantine.sisb.core import iniciar_sisbajud, minuta_bloqueio_amanha
             driver_sisb = iniciar_sisbajud(driver_pje=None, extrair_dados=False)
             if not driver_sisb:
                 LOGGER.error('[MINUTA_DIR_TEST] Falha ao iniciar SISBAJUD')
@@ -2157,7 +2157,7 @@ def teste_carta_completa(id_processo=None):
     Diferente de teste_anex_carta (que so testa a juntada isolada, assumindo
     conteudo ja pronto no clipboard), este roda o fluxo completo do zero.
     """
-    from PEC.carta_execucao import carta
+    from fluxos.pec.carta_execucao import carta
 
     configurar_logging_debug()
     url, pid = _resolver(PROCESS_ID_ANEX_CARTA, id_processo)
@@ -2373,7 +2373,7 @@ def teste_marcar_aud(id_processo=None, numero_cnj=None, rito=None, hora=None):
          py f.py aud 1002072-78.2026.5.02.0703 ATVARI 08:35
     """
     import re as _re
-    from bianca.triagem import acoes as _acoes
+    from fluxos.triagem import acoes as _acoes
 
     configurar_logging_debug()
     logging.getLogger('bianca').setLevel(logging.DEBUG)
@@ -2727,7 +2727,7 @@ def teste_sisbajud_minuta_com_probe(id_processo=None):
 
         # ===== ETAPA 4: Login SISBAJUD (com probe ativo) =====
         with etapa('login_sisbajud'):
-            from SISB.core import login_automatico_sisbajud
+            from browser_quarantine.sisb.core import login_automatico_sisbajud
             LOGGER.info('[SISB_PROBE_TEST] Executando login SISBAJUD na URL /minuta...')
             if not login_automatico_sisbajud(driver_sisb):
                 LOGGER.error('[SISB_PROBE_TEST] Falha no login SISBAJUD')
@@ -2739,7 +2739,7 @@ def teste_sisbajud_minuta_com_probe(id_processo=None):
         # minuta_bloqueio_amanha executa a 1ª minuta (prazo normal) E a 2ª ordem em
         # repetição com AGENDAMENTO (offset 1 dia; 2 dias se pendencia == 'sem_calculo').
         with etapa('minuta_bloqueio_amanha'):
-            from SISB.core import minuta_bloqueio_amanha
+            from browser_quarantine.sisb.core import minuta_bloqueio_amanha
             LOGGER.info('[SISB_PROBE_TEST] Chamando minuta_bloqueio_amanha(...) — 1ª minuta + 2ª com agendamento')
             resultado = minuta_bloqueio_amanha(driver_sisb, dados_processo=dados_processo,
                                                driver_pje=driver, log=True, fechar_driver=False)
@@ -3214,7 +3214,7 @@ def teste_sisbajud_laco_minuta(id_processo=None):
                         dados_processo.get('id_processo'))
 
         with etapa('iniciar_sisbajud'):
-            from SISB.core import iniciar_sisbajud
+            from browser_quarantine.sisb.core import iniciar_sisbajud
             driver_sisb = iniciar_sisbajud(driver_pje=driver, extrair_dados=False)
             if not driver_sisb:
                 LOGGER.error('[LACO_TEST] Falha ao iniciar driver SISBAJUD')
@@ -3223,7 +3223,7 @@ def teste_sisbajud_laco_minuta(id_processo=None):
                         getattr(driver_sisb, 'current_url', ''))
 
         with etapa('minuta_e_laco'):
-            from SISB.core import minuta_bloqueio_amanha
+            from browser_quarantine.sisb.core import minuta_bloqueio_amanha
             LOGGER.info('[LACO_TEST] minuta_bloqueio_amanha(...) com driver_pje — laco completo')
             resultado = minuta_bloqueio_amanha(
                 driver_sisb,

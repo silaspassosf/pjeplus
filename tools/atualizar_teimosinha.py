@@ -42,8 +42,8 @@ def listar_teimosinhas_vencidas(
     data_minima: Optional[str] = None,
 ) -> list[dict[str, Any]]:
     """Retorna processos unicos do bucket 'sisbajud_teimosinha' na fila vencida do PEC."""
-    from PEC.regras_execucao import determinar_regra
-    from PEC.runtime_pec import PECAPIClient, _dia_util_anterior
+    from fluxos.pec.regras_execucao import determinar_regra
+    from fluxos.pec.runtime_pec import PECAPIClient, _dia_util_anterior
 
     atividades = PECAPIClient().fetch_atividades_vencidas(driver)
     if atividades is None:
@@ -82,7 +82,7 @@ def atualizar_teimosinhas_vencidas(
 ) -> dict[str, Any]:
     """Avalia cada TEIMOSINHA vencida e executa atualizacao rapida nos calculos > 45 dias."""
     from Fix import espera
-    from Fix.atualizacao_rapida import (
+    from browser_quarantine.atualizacao_rapida import (
         AtualizacaoRapidaErro,
         _divida_mais_recente_api,
         calculo_antigo,

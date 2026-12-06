@@ -50,7 +50,7 @@ class ExecutionContext:
         )
 
     def renovar_sessao(self, permitir_headless: bool = True) -> Any:
-        from core.session import obter_cliente_http_puro
+        from pje_api.session import obter_cliente_http_puro
 
         self.api = obter_cliente_http_puro(
             grau=self.grau,

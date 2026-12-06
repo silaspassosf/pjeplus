@@ -133,9 +133,9 @@ class ElementoNaoEncontradoError(PJePlusError):
 class NavegacaoError(PJePlusError):
     pass
 
-from api.variaveis_client import PjeApiClient, session_from_driver
+from Fix.variaveis import PjeApiClient, session_from_driver
 
-from api.variaveis_helpers import (
+from Fix.variaveis import (
     obter_gigs_com_fase,
     obter_texto_documento,
     buscar_atividade_gigs_por_observacao,
@@ -144,7 +144,7 @@ from api.variaveis_helpers import (
     verificar_bndt,
 )
 
-from api.variaveis_resolvers import (
+from Fix.variaveis import (
     obter_codigo_validacao_documento,
     obter_peca_processual_da_timeline,
     resolver_variavel,

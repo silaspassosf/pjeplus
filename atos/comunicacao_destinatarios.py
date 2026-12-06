@@ -1265,7 +1265,7 @@ def detectar_pjdp_processo(driver: Any) -> bool:
     try:
         from Fix.variaveis import cliente_para
         from Fix.core import extrair_id_processo
-        from bianca.triagem.regras import _detectar_pjdp_api
+        from fluxos.triagem.regras import _detectar_pjdp_api
 
         id_proc = extrair_id_processo(driver)
         if not id_proc:

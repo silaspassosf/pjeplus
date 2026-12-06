@@ -57,19 +57,19 @@ def _imprimir_fluxos() -> int:
 
 def _executar_api_only_direto(slug: str) -> int:
     from core.context import ExecutionContext
-    from core.session import obter_cliente_http_puro
+    from pje_api.session import obter_cliente_http_puro
 
     os.chdir(RAIZ)
     client = obter_cliente_http_puro(permitir_renovar_headless=True, validar=True)
     ctx = ExecutionContext(api=client)
     if slug == "prazo":
-        from Prazo import loop_prazo
+        from fluxos.prazo import loop_prazo
 
         res = loop_prazo(ctx)
         print(f"[API-ONLY] prazo: sucesso={res.sucesso} status={res.status}")
         return 0 if res.sucesso else 1
     if slug == "peticao-dry":
-        from Peticao.buscador_padroes import executar_busca_padroes
+        from fluxos.peticao.buscador_padroes import executar_busca_padroes
 
         res = executar_busca_padroes(client=client)
         print(f"[API-ONLY] peticao-dry: {res}")

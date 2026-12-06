@@ -13,7 +13,7 @@ import unittest
 from datetime import datetime
 from unittest.mock import MagicMock, patch
 
-from SISB import conferencia_teimosinha as ct
+from browser_quarantine.sisb import conferencia_teimosinha as ct
 
 try:
     sys.stdout.reconfigure(encoding='utf-8', errors='replace')

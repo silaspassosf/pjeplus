@@ -1,6 +1,6 @@
 # PJePlus — Índice de Navegação Precisa (IDX)
 
-Atualizado: 2026-11-20 (campanha de limpeza e simplificação Playwright ativa)
+Atualizado: 2026-12-06 (Fases 0–4 concluídas: API-first + Browser Lazy + reorganização física em `fluxos/`, `pje_api/`, `browser_quarantine/`, `core/context.py`; scripts de navegador extraídos para `RoboPJE`!)
 
 > **PROCESSO DE LIMPEZA E CENTRALIZAÇÃO CONCLUÍDO NA BRANCH `refactor/pw-limpeza` (pronto para revisão e merge em `main`):**
 > - **Branch de trabalho desta campanha:** `refactor/pw-limpeza` (base `main` preservada intacta em `657cb84`).
@@ -127,21 +127,26 @@ Atualizado: 2026-11-20 (campanha de limpeza e simplificação Playwright ativa)
 
 | Fluxo | Arquivo | Função |
 |---|---|---|
-| Mandado | `Mandado/entrada_api.py` | `processar_mandados_devolvidos_api` |
-| Prazo | `Prazo/loop_orquestrador.py` | `loop_prazo` |
-| P2B (GIGS sem prazo) | `Prazo/p2b_gateway.py` | `processar_gigs_sem_prazo_p2b` |
-| PEC | `PEC/orquestrador.py` | `executar_fluxo_novo_simplificado` |
-| Triagem | `bianca/triagem_engine.py` | `run_triagem` |
-| Petição | `Peticao/runtime_pet.py` | `run_pet` |
-| SISBAJUD | `SISB/core.py` | `iniciar_sisbajud` |
-| DOM (Domicílio Eletrônico) | `bianca/dom_engine.py` | `run_dom_api` ← entry point real (não `run_dom`) |
-| Atualização Rápida (PJe-Calc) | `Fix/atualizacao_rapida.py` | `executar_atualizacao_rapida` (motor JS: `Fix/atualizacao_rapida.js`; fluxo K em `x.py`; `somente_busca=True` só abre e confere o CNJ) |
+| Registro declarativo & CLI | `fluxos/registry.py` / `pw.py` | `resolver_fluxo`, `py pw.py run <fluxo> [--api-only]` / `--list-fluxos` |
+| Sessão HTTP Pura (sem browser) | `pje_api/session.py` / `core/context.py` | `obter_cliente_http_puro`, `session_from_cookies_file`, `session_from_bidi`, `ExecutionContext` |
+| Mandado | `fluxos/mandado/entrada_api.py` | `processar_mandados_devolvidos_api` |
+| Prazo (100% API) | `fluxos/prazo/loop_orquestrador.py` | `loop_prazo` |
+| P2B (GIGS sem prazo) | `fluxos/prazo/p2b_gateway.py` | `processar_gigs_sem_prazo_p2b` |
+| PEC | `fluxos/pec/orquestrador.py` | `executar_fluxo_novo_simplificado` |
+| Triagem | `fluxos/triagem/triagem_engine.py` | `run_triagem` |
+| Petição | `fluxos/peticao/runtime_pet.py` | `run_pet` |
+| Citação | `fluxos/citacao.py` | `executar_citacao_fluxo` |
+| CHIPADV | `fluxos/chipadv.py` | `run_chipadv` |
+| DOM (Domicílio Eletrônico) | `fluxos/domicilio/engine.py` | `run_dom_api` ← entry point real (não `run_dom`) |
+| SISBAJUD (Quarentena DOM) | `browser_quarantine/sisb/core.py` | `iniciar_sisbajud` |
+| Atualização Rápida (Quarentena PJe-Calc) | `browser_quarantine/atualizacao_rapida.py` | `executar_atualizacao_rapida` (JS: `browser_quarantine/atualizacao_rapida.js`; fluxo K) |
+| PJeOffice PIN (Quarentena) | `browser_quarantine/pjeoffice_pin.py` | Automação de PIN PJeOffice |
 | Teste isolado da Atualização Rápida | `f.py` | `teste_ar_atualizacao` — `py f.py ar` (só busca); `--executar` atualiza de verdade |
-| Gap cálculo antigo (>3 meses) teimosinha | `SISB/core.py` | `_atualizar_calculo_antigo` — roda a Atualização Rápida e repuxa o valor via API no ponto `calculo_antigo` das duas minutas |
-| Abrir cadastro de minuta (sem reload da SPA) | `SISB/core.py` | `_abrir_cadastro_minuta` — reaproveita página já pronta; renavegar destruía o contexto |
-| Porta de prontidão do cadastro (OIDC/"Carregando") | `SISB/core.py` | `_aguardar_cadastro_renderizado` — exige sair de "Carregando", campo utilizável e URL estável (evita "falhar primeiro e dar certo no retry") |
-| Juntada: limpeza de abas e editor vazio | `atos/anexos/anexos_juntador_base.py` + `anexos_juntador_helpers.py` | `wrapper_juntada_com_navegacao` passa `fechar_aba_apos=False` ao wrapper interno (não fechar o `/detalhe`); `substituir_marcador_por_conteudo` espera o CKEditor ficar utilizável e retenta 1x |
-| Preencher campos da minuta (retry de contexto) | `SISB/processamento/minutas_campos.py` | `_executar_campos_resiliente` — retenta 1x em "Execution context was destroyed"; `_snapshot_cadastro` + `window.__pjeplusCamposLog` dizem o passo exato da falha |
+| Gap cálculo antigo (>3 meses) teimosinha | `browser_quarantine/sisb/core.py` | `_atualizar_calculo_antigo` — roda a Atualização Rápida e repuxa o valor via API no ponto `calculo_antigo` das duas minutas |
+| Abrir cadastro de minuta (sem reload da SPA) | `browser_quarantine/sisb/core.py` | `_abrir_cadastro_minuta` — reaproveita página já pronta; renavegar destruía o contexto |
+| Porta de prontidão do cadastro (OIDC/"Carregando") | `browser_quarantine/sisb/core.py` | `_aguardar_cadastro_renderizado` — exige sair de "Carregando", campo utilizável e URL estável |
+| Juntada: limpeza de abas e editor vazio | `atos/anexos/anexos_juntador_base.py` + `anexos_juntador_helpers.py` | `wrapper_juntada_com_navegacao` passa `fechar_aba_apos=False` ao wrapper interno; `substituir_marcador_por_conteudo` retenta 1x |
+| Preencher campos da minuta (retry de contexto) | `browser_quarantine/sisb/processamento/minutas_campos.py` | `_executar_campos_resiliente` — retenta 1x em "Execution context was destroyed" |
 
 ### Atos Judiciais & Comunicação
 
@@ -155,23 +160,9 @@ Atualizado: 2026-11-20 (campanha de limpeza e simplificação Playwright ativa)
 | Movimentar processo | `atos/movimentos_fluxo.py` | `mov`, `mov_simples`, `movimentar_inteligente` |
 | Navegar entre tarefas | `atos/movimentos_navegacao.py` | `navegar_para_tarefa` |
 
-### Scripts JS & PJeTools (pastas `scripts/` e `Script/`)
-
-| Tarefa | Arquivo |
-|---|---|
-| Cliente API REST PJe (JS) | `scripts/pjeapi.js` |
-| Auditor de triagem | `scripts/aud_triagem_buckets_iife.js` |
-| Probe de painel/API | `scripts/probe_painel_api_iife.js` |
-| Gerar bookmarklets | `scripts/gerar_bookmarklets.py` |
-| **PJeTools Orquestrador TM** | `Script/pjetools.user.js` |
-| **Suite1 — Orquestrador enxuto TM** | `Script/suite1.user.js` (só Alvará + Argos + hcalc; painel próprio de 3 botões) |
-| ↳ Armadilha do Suite1: pool de `@require` | Redeclarado no header (TM ignora `@require` aninhado). `alv.user.js` É exigido (único definidor de `window.PjeAlvara`) e deve vir DEPOIS de todo `Script/alvara/*`; `Script/hcalc.user.js` NÃO é exigido (boot replicado). |
-| **Motor de Ações Automatizadas (AutoActions)** | `Script/autoactions/autoactions.js` (`window.PjeAutoActions`) |
-| ↳ Submotor GIGS (criar/concluir atividade) | `Script/autoactions/gigs_engine.js` |
-| ↳ Submotor Despacho (conclusão/minuta/modelo) | `Script/autoactions/despacho_engine.js` |
-| ↳ Submotor Anexar (certidão/editor/assinatura) | `Script/autoactions/anexar_engine.js` |
-| **Elaboração de Alvará (Orquestrador TM)** | `alv.user.js` / `alv.js` |
-| ↳ Módulos de Alvará (extração, estado, minuta) | `Script/alvara/` (`minuta.js`, `overlay.js`, `extracao.js`) |
+### Userscripts & Extensão (`RoboPJE` + `+pje/`)
+- Userscripts (`PJeTools` / `PJeActions` / `Alvará` / `HCalc`) foram extraídos para o repositório próprio `RoboPJE` (`d:\PjePlus\RoboPJE`, ignorado no `.gitignore`).
+- `+pje/` permanece em `main` exclusivamente como referência documental de seletores e endpoints.
 
 ---
 
@@ -211,13 +202,16 @@ Q7: X envolve click/espera/preenchimento em modais PJe?
   → NÃO: continue
 
 Q8: X é um fluxo de negócio específico?
-  → Mandado (Argos/Outros): Mandado/entrada_api.py → Mandado/fluxo_argos.py → Mandado/apoio_fluxos.py → Mandado/regras.py
-  → Prazo (ciclo1+2+3): Prazo/loop_orquestrador.py → Prazo/loop_lote.py → Prazo/loop_execucao_final.py
-  → P2B (GIGS sem prazo): Prazo/p2b_gateway.py → Prazo/p2b_regras_execucao.py → Prazo/p2b_documentos.py
-  → PEC (comunicações/cartas): PEC/runtime_pec.py → PEC/regras_execucao.py → atos/comunicacao*.py
-  → Triagem: bianca/triagem_engine.py (runner)
-  → Petição: Peticao/runtime_pet.py
-  → SISBAJUD: SISB/core.py
+  → Mandado (Argos/Outros): fluxos/mandado/entrada_api.py → fluxo_argos.py → apoio_fluxos.py → regras.py
+  → Prazo (100% API): fluxos/prazo/loop_orquestrador.py
+  → P2B (GIGS sem prazo): fluxos/prazo/p2b_gateway.py → p2b_regras_execucao.py → p2b_documentos.py
+  → PEC (comunicações/cartas): fluxos/pec/runtime_pec.py → regras_execucao.py → atos/comunicacao*.py
+  → Triagem: fluxos/triagem/triagem_engine.py (runner)
+  → Domicílio Eletrônico: fluxos/domicilio/engine.py
+  → Petição: fluxos/peticao/runtime_pet.py (buscador_padroes/)
+  → Citação: fluxos/citacao.py
+  → CHIPADV: fluxos/chipadv.py
+  → SISBAJUD / Atualização Rápida / PJeOffice PIN: browser_quarantine/sisb/core.py, browser_quarantine/atualizacao_rapida.py, browser_quarantine/pjeoffice_pin.py
   → NÃO: continue
 
 Q9: X é um ato judicial (conclusão, minutar, assinar)?

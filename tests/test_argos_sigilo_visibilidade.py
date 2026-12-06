@@ -80,7 +80,7 @@ def test_buscar_documentos_sequenciais_usa_devolucao_mais_recente(monkeypatch):
 
 
 def test_buscar_documentos_sequenciais_via_api_usa_devolucao_mais_recente(monkeypatch):
-    from Mandado import apoio_fluxos
+    from fluxos.mandado import apoio_fluxos
 
     api_timeline = [
         {'idUnicoDocumento': 'uid_2026_dev', 'tipo': 'Certidão', 'titulo': 'Certidão de devolução de ordem de pesquisa patrimonial'},
@@ -121,7 +121,7 @@ def test_buscar_documentos_sequenciais_via_api_usa_devolucao_mais_recente(monkey
 
 def test_buscar_documentos_sequenciais_para_no_despacho_recente_sem_invadir_decisao_antiga(monkeypatch):
     from Fix import documentos_cp
-    from Mandado import apoio_fluxos
+    from fluxos.mandado import apoio_fluxos
 
     # Timeline decrescente: decisão posterior no topo (idx=0) + bloco atual com Despacho (idx=1..3)
     # + bloco antigo com Decisão (idx=4..5). Não pode puxar bloco antigo.
@@ -161,7 +161,7 @@ def test_buscar_documentos_sequenciais_para_no_despacho_recente_sem_invadir_deci
 
 
 def test_casa_regra_argos_identifica_regras_e_ignora_atos_intermediarios():
-    from Mandado.regras import casa_regra_argos
+    from fluxos.mandado.regras import casa_regra_argos
 
     assert casa_regra_argos('Decisão', 'Defiro a instauração de incidente de desconsideração...') == 'idpj'
     assert casa_regra_argos('Decisão', 'Tendo em vista que a reclamada permanece inerte...') == 'decisao+tendo_em_vista'
@@ -173,7 +173,7 @@ def test_casa_regra_argos_identifica_regras_e_ignora_atos_intermediarios():
 
 
 def test_ancora_real_atravessa_despacho_intermediario_e_para_na_primeira_regra_argos(monkeypatch):
-    from Mandado import apoio_fluxos
+    from fluxos.mandado import apoio_fluxos
 
     api_timeline = [
         {'id': '1', 'idUnicoDocumento': 'dev2026', 'tipo': 'Certidão', 'titulo': 'Certidão de devolução de ordem de pesquisa patrimonial', 'sigiloso': True},
@@ -226,7 +226,7 @@ def test_ancora_real_atravessa_despacho_intermediario_e_para_na_primeira_regra_a
 
 
 def test_retirar_sigilo_fluxo_argos_remove_todos_sem_caps_e_com_retry(monkeypatch):
-    from Mandado import apoio_fluxos
+    from fluxos.mandado import apoio_fluxos
 
     docs = [
         _FakeDocElem('Certidão de devolução de ordem de pesquisa patrimonial', sigiloso=True, clear_on_click=1),
@@ -340,7 +340,7 @@ def test_aguardar_visibilidade_concluida_retorna_false_no_timeout(monkeypatch):
 
 
 def test_processar_argos_trata_anexos_de_todas_as_certidoes_de_pesquisa(monkeypatch):
-    from Mandado import fluxo_argos
+    from fluxos.mandado import fluxo_argos
     from atos import anexos_sigilo
     from core.resultado_execucao import ResultadoExecucao
 
@@ -414,7 +414,7 @@ def test_processar_argos_trata_anexos_de_todas_as_certidoes_de_pesquisa(monkeypa
 
 
 def test_tratar_anexos_argos_escopo_doc_espera_no_doc_e_pula_multi_sem_especiais(monkeypatch):
-    from Mandado import anexos_argos
+    from fluxos.mandado import anexos_argos
     from atos import anexos_sigilo
 
     doc = _FakeDocElem('Certidão de pesquisa patrimonial - pesq2')
@@ -449,7 +449,7 @@ def test_tratar_anexos_argos_escopo_doc_espera_no_doc_e_pula_multi_sem_especiais
 
 
 def test_tratar_anexos_argos_escopo_doc_aplica_sigilo_e_visibilidade_em_infojud(monkeypatch):
-    from Mandado import anexos_argos
+    from fluxos.mandado import anexos_argos
     from atos import anexos_sigilo
 
     doc = _FakeDocElem('Certidão de pesquisa patrimonial - pesq3')

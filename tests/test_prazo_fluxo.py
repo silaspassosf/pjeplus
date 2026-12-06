@@ -1,5 +1,5 @@
 """Testes unitários do fluxo Prazo 100% API (4 etapas sequenciais)."""
-import Prazo.loop_orquestrador as lo
+import fluxos.prazo.loop_orquestrador as lo
 
 
 class _FakeDriver:
@@ -10,7 +10,7 @@ class _FakeDriver:
 def test_loop_prazo_4_etapas_100_porcento_api(monkeypatch):
     """Fluxo Prazo completo via API: Vencidos→Análise, Análise não-livres→Cumprimento, Análise livres→Ag.Prazo/xs1, Cumprimento livres→xs1."""
     import Fix.variaveis as fv
-    import api.filtro_analise as fa
+    import pje_api.filtro_analise as fa
 
     eventos = []
 
@@ -86,7 +86,7 @@ def test_loop_prazo_retorna_erro_quando_cliente_falha(monkeypatch):
 
 def test_movimentar_processos_api_fallback_transicao_direta(monkeypatch):
     """Se movimentar_tarefa_lote_api falhar (não bloqueado), cai para transitar_tarefa_processo."""
-    import api.paralelo as ap
+    import pje_api.paralelo as ap
 
     monkeypatch.setattr(ap, "executar_lote_api", lambda client, procs, fn, max_workers=4: [fn(client, p) for p in procs])
 

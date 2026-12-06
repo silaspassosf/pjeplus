@@ -133,7 +133,7 @@ def test_abrir_detalhe_acesso_negado_retorna_critical():
 
 def test_session_from_cookies_file_carrega_xsrf_e_host(tmp_path):
     import json
-    from core.session import session_from_cookies_file
+    from pje_api.session import session_from_cookies_file
 
     arq = tmp_path / "cookies_sessao_teste.json"
     arq.write_text(

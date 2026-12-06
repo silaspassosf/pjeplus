@@ -234,7 +234,7 @@ class TestIntegracaoOrquestrador(unittest.TestCase):
         x = _import_x()
         driver = MagicMock()
         with patch.dict(os.environ, {"PJEPLUS_AR_PROCESSO": CNJ}, clear=False), \
-             patch("Fix.atualizacao_rapida.executar_atualizacao_rapida", return_value=True):
+             patch("browser_quarantine.atualizacao_rapida.executar_atualizacao_rapida", return_value=True):
             res = x.executar_atualizacao_rapida_fluxo(driver)
         self.assertTrue(res["sucesso"])
         self.assertFalse(res.get("pos_envio"))
@@ -244,7 +244,7 @@ class TestIntegracaoOrquestrador(unittest.TestCase):
         driver = MagicMock()
         erro = ar.AtualizacaoRapidaErro("envio desconhecido", fase="sucesso", pos_envio=True)
         with patch.dict(os.environ, {"PJEPLUS_AR_PROCESSO": CNJ}, clear=False), \
-             patch("Fix.atualizacao_rapida.executar_atualizacao_rapida", side_effect=erro):
+             patch("browser_quarantine.atualizacao_rapida.executar_atualizacao_rapida", side_effect=erro):
             res = x.executar_atualizacao_rapida_fluxo(driver)
         self.assertFalse(res["sucesso"])
         self.assertTrue(res["pos_envio"])
@@ -345,7 +345,7 @@ class TestIntegracaoTeimosinha(unittest.TestCase):
             dados["divida"] = nova
             return "calculo_antigo"
 
-        with patch("Fix.atualizacao_rapida.atualizar_calculo_se_antigo", side_effect=motor):
+        with patch("browser_quarantine.atualizacao_rapida.atualizar_calculo_se_antigo", side_effect=motor):
             pendencia, valor = sisb._atualizar_calculo_antigo(MagicMock(), dados, "R$ 1.000,00")
         self.assertIsNone(pendencia)              # GIGS sem sufixo CALC
         self.assertEqual(valor, "R$ 9.999,00")    # minuta usa valor novo
@@ -353,7 +353,7 @@ class TestIntegracaoTeimosinha(unittest.TestCase):
     def test_sisb_ponte_falha_mantem_calc(self):
         sisb = _import_sisb_core()
         dados = self._dados("01/01/2020")
-        with patch("Fix.atualizacao_rapida.atualizar_calculo_se_antigo",
+        with patch("browser_quarantine.atualizacao_rapida.atualizar_calculo_se_antigo",
                    side_effect=ar.AtualizacaoRapidaErro("falha", pos_envio=False)):
             pendencia, valor = sisb._atualizar_calculo_antigo(MagicMock(), dados, "R$ 1.000,00")
         self.assertEqual(pendencia, "calculo_antigo")  # GIGS 'xs resultado CALC' segue
@@ -370,7 +370,7 @@ def _import_sisb_core():
         return real_open(file, mode, *a, **k)
 
     with patch.object(builtins, "open", _open):
-        import SISB.core as sisb_core
+        import browser_quarantine.sisb.core as sisb_core
     return sisb_core
 
 
@@ -570,7 +570,7 @@ class TestNavegacaoSisbajud(unittest.TestCase):
         self.assertFalse(ok)
 
     def test_preenchimento_retenta_apos_contexto_destruido(self):
-        from SISB.processamento import minutas_campos as mc
+        from browser_quarantine.sisb.processamento import minutas_campos as mc
         driver = MagicMock()
         driver.execute_async_script.side_effect = [
             RuntimeError("Page.evaluate_handle: Execution context was destroyed, "
@@ -586,7 +586,7 @@ class TestNavegacaoSisbajud(unittest.TestCase):
 
     def test_falha_loga_passo_exato(self):
         """Diagnóstico: o progresso em window é lido mesmo quando a avaliação morre."""
-        from SISB.processamento import minutas_campos as mc
+        from browser_quarantine.sisb.processamento import minutas_campos as mc
         driver = MagicMock()
         driver.execute_async_script.side_effect = ValueError("erro de script")
         scripts = []

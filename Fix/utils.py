@@ -287,7 +287,7 @@ def coletar_link_ato_timeline(driver, numero_processo: str, debug: bool = False)
             log_msg(f"Procurando por '{tipo_ato}'...")
 
             try:
-                from Prazo.p2b_core import SCRIPT_ANALISE_TIMELINE
+                from fluxos.prazo.p2b_core import SCRIPT_ANALISE_TIMELINE
                 try:
                     resultados_js = _executar_script(driver, SCRIPT_ANALISE_TIMELINE)
                 except Exception as e_js_exec:

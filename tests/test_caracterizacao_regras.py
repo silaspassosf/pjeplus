@@ -24,7 +24,7 @@ class TestCaracterizacaoPEC(unittest.TestCase):
     """Caracterização de regras e decisões puras do fluxo PEC."""
 
     def test_determinar_regra_carta(self):
-        from PEC.regras_execucao import determinar_regra
+        from fluxos.pec.regras_execucao import determinar_regra
         match = determinar_regra("cumprir xs carta urgente")
         self.assertIsNotNone(match)
         _, bucket, acao = match
@@ -32,7 +32,7 @@ class TestCaracterizacaoPEC(unittest.TestCase):
         self.assertTrue(callable(acao))
 
     def test_determinar_regra_comunicacoes_ord_sum(self):
-        from PEC.regras_execucao import determinar_regra
+        from fluxos.pec.regras_execucao import determinar_regra
         for obs in ["xs ord", "c.ord", "notificar xs ord"]:
             match = determinar_regra(obs)
             self.assertIsNotNone(match, f"Falha ao casar '{obs}'")
@@ -44,7 +44,7 @@ class TestCaracterizacaoPEC(unittest.TestCase):
             self.assertEqual(match[1], "comunicacoes")
 
     def test_determinar_regra_notificacao_v(self):
-        from PEC.regras_execucao import determinar_regra
+        from fluxos.pec.regras_execucao import determinar_regra
         from atos import wrappers_pec as w
 
         # XS ordv -> pec_ordv (troca de modelo para arvord)
@@ -78,7 +78,7 @@ class TestCaracterizacaoPEC(unittest.TestCase):
         self.assertFalse(hasattr(w, 'pec_ar_sumv'))
 
     def test_determinar_regra_pec_id_e_mddid_removido(self):
-        from PEC.regras_execucao import determinar_regra
+        from fluxos.pec.regras_execucao import determinar_regra
         # mddid deve ter sido removido das regras
         self.assertIsNone(determinar_regra("xs mddid"))
         self.assertIsNone(determinar_regra("mdd id"))
@@ -97,7 +97,7 @@ class TestCaracterizacaoPEC(unittest.TestCase):
         self.assertIn("idpj", match_idpj[0].pattern)
 
     def test_determinar_regra_pagto_desp(self):
-        from PEC.regras_execucao import determinar_regra
+        from fluxos.pec.regras_execucao import determinar_regra
         for obs in [
             "pagto desp",
             "xs pagto desp",
@@ -115,7 +115,7 @@ class TestCaracterizacaoPEC(unittest.TestCase):
             self.assertTrue(callable(match[2]))
 
     def test_determinar_regra_sobrestamento(self):
-        from PEC.regras_execucao import determinar_regra
+        from fluxos.pec.regras_execucao import determinar_regra
         match = determinar_regra("sobrestamento vencido")
         self.assertIsNotNone(match)
         self.assertEqual(match[1], "sobrestamento")
@@ -125,7 +125,7 @@ class TestCaracterizacaoPEC(unittest.TestCase):
         self.assertEqual(match_sob[1], "xs_sob")
 
     def test_determinar_regra_sisbajud(self):
-        from PEC.regras_execucao import determinar_regra
+        from fluxos.pec.regras_execucao import determinar_regra
         match_t2 = determinar_regra("rodar teimosinha no processo")
         self.assertIsNotNone(match_t2)
         self.assertEqual(match_t2[1], "sisbajud_teimosinha")
@@ -135,7 +135,7 @@ class TestCaracterizacaoPEC(unittest.TestCase):
         self.assertEqual(match_res[1], "sisbajud_resultado")
 
     def test_determinar_regra_sigilo_e_chip(self):
-        from PEC.regras_execucao import determinar_regra, BUCKET_ORDEM
+        from fluxos.pec.regras_execucao import determinar_regra, BUCKET_ORDEM
         self.assertEqual(BUCKET_ORDEM[0], "xs_sigilo")
         match_sigilo = determinar_regra("xs sigilo documentos")
         self.assertIsNotNone(match_sigilo)
@@ -146,7 +146,7 @@ class TestCaracterizacaoPEC(unittest.TestCase):
         self.assertEqual(match_chip[1], "xs_sob")
 
     def test_determinar_regra_xs_pesq_e_xs_pesquisa(self):
-        from PEC.regras_execucao import determinar_regra
+        from fluxos.pec.regras_execucao import determinar_regra
         # Aceita estritamente 'xs pesq' ou 'xs pesquisa'
         match_pesq = determinar_regra("xs pesq")
         self.assertIsNotNone(match_pesq)
@@ -161,7 +161,7 @@ class TestCaracterizacaoPEC(unittest.TestCase):
         self.assertIsNone(determinar_regra("pesquisa"))
 
     def test_calculo_dias_uteis_ecarta(self):
-        from PEC.runtime_pec import _parse_data_ecarta, _somar_dias_uteis
+        from fluxos.pec.runtime_pec import _parse_data_ecarta, _somar_dias_uteis
         dt = _parse_data_ecarta("15/05/2025")
         self.assertIsNotNone(dt)
         self.assertEqual(dt.day, 15)
@@ -184,7 +184,7 @@ class TestCaracterizacaoMandado(unittest.TestCase):
     """Caracterização de regras e decisões puras do fluxo Mandado."""
 
     def test_identificar_tipo_anexo(self):
-        from Mandado.anexos_argos import _identificar_tipo_anexo
+        from fluxos.mandado.anexos_argos import _identificar_tipo_anexo
         self.assertEqual(_identificar_tipo_anexo("DECLARACAO INFOJUD 2024"), "infojud")
         self.assertEqual(_identificar_tipo_anexo("Comprovante DOI Receita"), "doi")
         self.assertEqual(_identificar_tipo_anexo("Copia IRPF 2023"), "irpf")
@@ -192,7 +192,7 @@ class TestCaracterizacaoMandado(unittest.TestCase):
         self.assertIsNone(_identificar_tipo_anexo("peticao simples de juntada"))
 
     def test_processar_sisbajud_positivo_negativo(self):
-        from Mandado.anexos_argos import processar_sisbajud
+        from fluxos.mandado.anexos_argos import processar_sisbajud
 
         # Texto sem marcador deve levantar ValueError
         with self.assertRaises(ValueError):
@@ -225,13 +225,13 @@ class TestCaracterizacaoMandado(unittest.TestCase):
         self.assertEqual(res_neg, "negativo")
 
     def test_termos_timeline_mandado(self):
-        from Mandado.entrada_api import _TERMOS_ARGOS, _TERMOS_OUTROS
+        from fluxos.mandado.entrada_api import _TERMOS_ARGOS, _TERMOS_OUTROS
         self.assertIn("argos", _TERMOS_ARGOS)
         self.assertIn("pesquisa patrimonial", _TERMOS_ARGOS)
         self.assertIn("certidao de oficial de justica", _TERMOS_OUTROS)
 
     def test_extrair_nome_destinatario_certidao(self):
-        from Mandado.apoio_fluxos import _extrair_nome_destinatario_certidao
+        from fluxos.mandado.apoio_fluxos import _extrair_nome_destinatario_certidao
         texto_real_1000397 = (
             "PODER JUDICIÁRIO JUSTIÇA DO TRABALHO\n"
             "ATOrd 1000397-80.2026.5.02.0703\n"
@@ -251,7 +251,7 @@ class TestCaracterizacaoMandado(unittest.TestCase):
     def test_escolha_certidao_por_data_nao_por_posicao(self):
         """Entre 2 certidões de oficial, escolhe a de DATA mais recente (ordem da timeline não é contrato)."""
         from unittest.mock import patch, MagicMock
-        import Mandado.apoio_fluxos as af
+        import fluxos.mandado.apoio_fluxos as af
 
         def _tl(ordem):
             docs = {
@@ -279,15 +279,15 @@ class TestCaracterizacaoMandado(unittest.TestCase):
 
     def test_arquivar_mandado_positivo_registra_gigs_sem_prazo(self):
         from unittest.mock import patch, MagicMock
-        from Mandado.apoio_fluxos import arquivar_mandado_positivo_reconhecido
+        from fluxos.mandado.apoio_fluxos import arquivar_mandado_positivo_reconhecido
 
         driver_mock = MagicMock()
         texto_certidao = "DESTINATÁRIO: EMPRESA TESTE LTDA\nCertifico..."
 
-        with patch("Mandado.apoio_fluxos._extrair_texto_certidao_oficial_via_api", return_value=texto_certidao), \
-             patch("Mandado.apoio_fluxos._criar_gigs_xs1_uma_vez") as mock_xs1, \
+        with patch("fluxos.mandado.apoio_fluxos._extrair_texto_certidao_oficial_via_api", return_value=texto_certidao), \
+             patch("fluxos.mandado.apoio_fluxos._criar_gigs_xs1_uma_vez") as mock_xs1, \
              patch("Fix.extracao.criar_gigs", return_value=True) as mock_criar_gigs, \
-             patch("Mandado.apoio_fluxos._apagar_mandado_do_escaninho", return_value=True) as mock_apagar:
+             patch("fluxos.mandado.apoio_fluxos._apagar_mandado_do_escaninho", return_value=True) as mock_apagar:
 
             res = arquivar_mandado_positivo_reconhecido(
                 driver=driver_mock,
@@ -308,7 +308,7 @@ class TestCaracterizacaoMandado(unittest.TestCase):
             mock_apagar.assert_called_once_with(driver_mock, "1000397-80.2026.5.02.0703", "h1", False)
 
     def test_classificar_certidao_oficial_negativo_padroes(self):
-        from Mandado.apoio_fluxos import _classificar_certidao_oficial
+        from fluxos.mandado.apoio_fluxos import _classificar_certidao_oficial
 
         # Caso real do processo 1001090-35.2024.5.02.0703
         texto_real = (
@@ -337,7 +337,7 @@ class TestCaracterizacaoMandado(unittest.TestCase):
         self.assertEqual(_classificar_certidao_oficial("certidao de intimacao negativa"), "negativo")
 
     def test_classificar_certidao_oficial_positivo_padroes(self):
-        from Mandado.apoio_fluxos import _classificar_certidao_oficial, _extrair_nome_destinatario_certidao
+        from fluxos.mandado.apoio_fluxos import _classificar_certidao_oficial, _extrair_nome_destinatario_certidao
 
         texto_exemplo = (
             "CERTIDÃO DE DEVOLUÇÃO DE MANDADO\n\n"
@@ -366,7 +366,7 @@ class TestCaracterizacaoP2B(unittest.TestCase):
     """Caracterização de regras e decisões puras do fluxo P2B."""
 
     def test_parse_gigs_param(self):
-        from Prazo.p2b_regras_execucao import parse_gigs_param
+        from fluxos.prazo.p2b_regras_execucao import parse_gigs_param
         dias, resp, obs = parse_gigs_param("1/Ana Lucia/Argos")
         self.assertEqual(dias, "1")
         self.assertEqual(resp, "Ana Lucia")
@@ -378,14 +378,14 @@ class TestCaracterizacaoP2B(unittest.TestCase):
         self.assertEqual(o2, "xs sigilo")
 
     def test_gerar_regex_geral(self):
-        from Prazo.p2b_regras_execucao import gerar_regex_geral
+        from fluxos.prazo.p2b_regras_execucao import gerar_regex_geral
         from Fix.utils import normalizar_texto
         padrao = gerar_regex_geral("iniciar execucao")
         self.assertIsNotNone(padrao.search("iniciar - execucao"))
         self.assertIsNotNone(padrao.search(normalizar_texto("INICIAR   EXECUÇÃO")))
 
     def test_decidir_rota_iniciar_exec_mock(self):
-        from Prazo.p2b_gateway import decidir_rota_iniciar_exec
+        from fluxos.prazo.p2b_gateway import decidir_rota_iniciar_exec
 
         mock_client = MagicMock()
 
@@ -412,7 +412,7 @@ class TestCaracterizacaoP2B(unittest.TestCase):
         self.assertEqual(rota, "mock_pesquisas")
 
     def test_decidir_ato_despacho_argos(self):
-        from Mandado.regras import decidir_ato_despacho_argos
+        from fluxos.mandado.regras import decidir_ato_despacho_argos
         self.assertEqual(decidir_ato_despacho_argos("positivo", False), "ato_bloq")
         self.assertEqual(decidir_ato_despacho_argos("positivo", True), "ato_bloq")
         self.assertEqual(decidir_ato_despacho_argos("negativo", True), "ato_termoS")
@@ -420,7 +420,7 @@ class TestCaracterizacaoP2B(unittest.TestCase):
         self.assertEqual(decidir_ato_despacho_argos("outro", False), "ato_meios")
 
     def test_mandado_anterior_penhora_helper(self):
-        from Mandado.apoio_fluxos import _mandado_contem_penhora
+        from fluxos.mandado.apoio_fluxos import _mandado_contem_penhora
         # Casos positivos
         doc1 = {"tipo": "Mandado de Penhora", "descricao": "(Mandado de Penhora e avaliação de veículo placa FAV5939)"}
         self.assertTrue(_mandado_contem_penhora(doc1))
@@ -449,8 +449,8 @@ class TestCaracterizacaoP2B(unittest.TestCase):
         self.assertTrue(res)
     def test_p2b_admito_parcelamento_prevalencia_sobre_iniciar_exec(self):
         """Valida que 'admito o parcelamento' cai no grupo 'xs saldo' e tem prevalência sobre iniciar_exec."""
-        from Prazo.p2b_documentos import _definir_regras_processamento
-        from Prazo.p2b_regras_execucao import gerar_regex_geral
+        from fluxos.prazo.p2b_documentos import _definir_regras_processamento
+        from fluxos.prazo.p2b_regras_execucao import gerar_regex_geral
 
         regras = _definir_regras_processamento()
 
@@ -477,8 +477,8 @@ class TestCaracterizacaoP2B(unittest.TestCase):
 
     def test_p2b_regra_arquivar_devendo_diligenciar_cartorio(self):
         """Valida que 'devendo diligenciar junto ao cartório' aciona a ação de arquivamento guardada."""
-        from Prazo.p2b_documentos import _definir_regras_processamento
-        from Prazo.p2b_regras_execucao import gerar_regex_geral
+        from fluxos.prazo.p2b_documentos import _definir_regras_processamento
+        from fluxos.prazo.p2b_regras_execucao import gerar_regex_geral
         from Fix.utils import normalizar_texto
 
         regras = _definir_regras_processamento()
@@ -505,7 +505,7 @@ class TestCaracterizacaoP2B(unittest.TestCase):
     def test_p2b_arquivar_pula_com_gigs_prazo_pendente(self):
         """GIGS com prazo pendente (vencido ou em aberto) no painel impede o mov_arquivar."""
         from unittest.mock import patch, MagicMock
-        import Prazo.p2b_documentos as doc
+        import fluxos.prazo.p2b_documentos as doc
 
         driver = MagicMock()
         mov = MagicMock(return_value=True)
@@ -520,7 +520,7 @@ class TestCaracterizacaoP2B(unittest.TestCase):
     def test_p2b_arquivar_executa_sem_prazo_pendente(self):
         """Painel com atividades mas sem selo de prazo: arquivamento roda normalmente."""
         from unittest.mock import patch, MagicMock
-        import Prazo.p2b_documentos as doc
+        import fluxos.prazo.p2b_documentos as doc
 
         driver = MagicMock()
         mov = MagicMock(return_value=True)
@@ -535,13 +535,13 @@ class TestCaracterizacaoP2B(unittest.TestCase):
     def test_p2b_arquivar_nao_executa_se_consulta_falhar(self):
         """Sem painel e com falha na API: não arquiva por segurança (mas não marca falha)."""
         from unittest.mock import patch, MagicMock
-        import Prazo.p2b_documentos as doc
+        import fluxos.prazo.p2b_documentos as doc
 
         driver = MagicMock()
         mov = MagicMock(return_value=True)
         with patch.object(doc.espera, 'elementos', return_value=[]), \
              patch('Fix.navegacao_espera.extrair_id_processo', return_value='1234567'), \
-             patch('Prazo.p2b_gateway._criar_api_client', side_effect=RuntimeError('sem sessao')), \
+             patch('fluxos.prazo.p2b_gateway._criar_api_client', side_effect=RuntimeError('sem sessao')), \
              patch.object(doc, '_lazy_import', return_value={'mov_arquivar': mov}):
             res = doc._mov_arquivar_se_sem_prazo(driver)
 
@@ -551,7 +551,7 @@ class TestCaracterizacaoP2B(unittest.TestCase):
     def test_p2b_arquivar_fallback_api_com_prazo_vencido(self):
         """Sem painel, a API confirma prazo vencido (status VENCIDO) e bloqueia o arquivamento."""
         from unittest.mock import patch, MagicMock
-        import Prazo.p2b_documentos as doc
+        import fluxos.prazo.p2b_documentos as doc
 
         driver = MagicMock()
         client = MagicMock()
@@ -561,7 +561,7 @@ class TestCaracterizacaoP2B(unittest.TestCase):
         mov = MagicMock(return_value=True)
         with patch.object(doc.espera, 'elementos', return_value=[]), \
              patch('Fix.navegacao_espera.extrair_id_processo', return_value='1234567'), \
-             patch('Prazo.p2b_gateway._criar_api_client', return_value=client), \
+             patch('fluxos.prazo.p2b_gateway._criar_api_client', return_value=client), \
              patch.object(doc, '_lazy_import', return_value={'mov_arquivar': mov}):
             res = doc._mov_arquivar_se_sem_prazo(driver)
 
@@ -570,7 +570,7 @@ class TestCaracterizacaoP2B(unittest.TestCase):
 
     def test_p2b_casas_regra_sem_acao_aplicavel(self):
         """`_casas_regra` não casa nada em texto sem regra (base do filtro API-first)."""
-        from Prazo.p2b_documentos import _casas_regra
+        from fluxos.prazo.p2b_documentos import _casas_regra
         from Fix.utils import normalizar_texto
 
         self.assertIsNone(_casas_regra(normalizar_texto('Vistos etc. Homologo o acordo entre as partes.')))
@@ -580,8 +580,8 @@ class TestCaracterizacaoP2B(unittest.TestCase):
 
     def test_p2b_incidente_instaurado_em_face_exige_cenario_posterior(self):
         """A regra IDPJ aceita cenário 1 ou 2 somente após a sentença-âncora."""
-        from Prazo.p2b_documentos import _incidente_posteriores, _incidente_cenario, _casas_regra
-        import Prazo.p2b_documentos as doc
+        from fluxos.prazo.p2b_documentos import _incidente_posteriores, _incidente_cenario, _casas_regra
+        import fluxos.prazo.p2b_documentos as doc
         from Fix.utils import normalizar_texto
 
         timeline = [
@@ -627,15 +627,15 @@ class TestCaracterizacaoP2B(unittest.TestCase):
         )
 
         from unittest.mock import patch, MagicMock
-        from Prazo.p2b_documentos import _ato_incidente_instaurado_em_face
+        from fluxos.prazo.p2b_documentos import _ato_incidente_instaurado_em_face
         driver = MagicMock()
         client = MagicMock()
         client.timeline.return_value = timeline
         client.documento_por_id.return_value = {'anexos': [{'tipo': 'INFOJUD'}]}
         ato_termo = MagicMock(return_value=True)
-        with patch('Prazo.p2b_gateway._criar_api_client', return_value=client), patch(
+        with patch('fluxos.prazo.p2b_gateway._criar_api_client', return_value=client), patch(
             'Fix.variaveis.obter_texto_documento', return_value='certidão com rastreamento'
-        ), patch('Mandado.anexos_argos._identificar_tipo_anexo', return_value='infojud'), patch.object(
+        ), patch('fluxos.mandado.anexos_argos._identificar_tipo_anexo', return_value='infojud'), patch.object(
             doc, '_lazy_import', return_value={'ato_termoS': ato_termo}
         ):
             self.assertTrue(_ato_incidente_instaurado_em_face(
@@ -646,7 +646,7 @@ class TestCaracterizacaoP2B(unittest.TestCase):
     def test_p2b_engine_api_classifica_por_regra(self):
         """Camada API-first: texto da decisão vindo da API decide se abre o processo."""
         from unittest.mock import patch
-        import Prazo.p2b_engine_api as eng
+        import fluxos.prazo.p2b_engine_api as eng
 
         texto_com_regra = ('Transcrição do(a) Sentença (ID 123): \n"Julgo extinta a presente execução, '
                            'nos termos do art. 924 do CPC."')
@@ -669,7 +669,7 @@ class TestCaracterizacaoP2B(unittest.TestCase):
     def test_p2b_xs_saldo_apaga_xs1(self):
         """Regra de xs saldo apaga o xs1 (qualquer estado de prazo) e não aborta em falha."""
         from unittest.mock import patch, MagicMock
-        import Prazo.p2b_documentos as doc
+        import fluxos.prazo.p2b_documentos as doc
 
         # 1) regra declara a remoção depois de criar o xs saldo
         regras = doc._definir_regras_processamento()
@@ -696,8 +696,8 @@ class TestCaracterizacaoP2B(unittest.TestCase):
 
     def test_p2b_regra_iniciar_exec_comprovar_recolhimento_sob_pena_execucao(self):
         """Valida que intimação com comprovação de recolhimento sob pena de execução dispara _inicar_exec."""
-        from Prazo.p2b_documentos import _definir_regras_processamento
-        from Prazo.p2b_regras_execucao import gerar_regex_geral
+        from fluxos.prazo.p2b_documentos import _definir_regras_processamento
+        from fluxos.prazo.p2b_regras_execucao import gerar_regex_geral
         from Fix.utils import normalizar_texto
 
         regras = _definir_regras_processamento()
@@ -725,7 +725,7 @@ class TestCaracterizacaoP2B(unittest.TestCase):
 
     def test_p2b_eh_despacho_2_dias_execucao_casos(self):
         """Valida que _eh_despacho_2_dias_execucao detecta apenas despachos de 2 dias/48h com execução."""
-        from Prazo.p2b_gateway import _eh_despacho_2_dias_execucao
+        from fluxos.prazo.p2b_gateway import _eh_despacho_2_dias_execucao
 
         texto_real = (
             "Vistos, etc. Vencido o prazo estipulado para pagamento do acordo e ausente manifestação "
@@ -766,7 +766,7 @@ class TestCaracterizacaoP2B(unittest.TestCase):
     def test_p2b_extrair_documento_relevante_excecao_2_dias(self):
         """Valida que extrair_documento_relevante abre exceção para despacho de 2 dias/48h sob pena de execução."""
         from unittest.mock import MagicMock, patch
-        from Prazo.p2b_gateway import extrair_documento_relevante
+        from fluxos.prazo.p2b_gateway import extrair_documento_relevante
 
         driver = MagicMock()
         driver.current_url = 'https://pje.trt2.jus.br/pjekz/processo/5023436/detalhe/'
@@ -803,15 +803,15 @@ class TestCaracterizacaoP2B(unittest.TestCase):
         )
 
         # Caso 1: Despacho de 2 dias com 5 dias de idade -> DEVE PROCESSAR (sucesso = True)
-        with patch('Prazo.p2b_gateway.session_from_driver', return_value=(mock_sess, 'pje.trt2.jus.br')), \
-             patch('Mandado.apoio_fluxos._extrair_texto_pdf_bytes', return_value=texto_2d):
+        with patch('fluxos.prazo.p2b_gateway.session_from_driver', return_value=(mock_sess, 'pje.trt2.jus.br')), \
+             patch('fluxos.mandado.apoio_fluxos._extrair_texto_pdf_bytes', return_value=texto_2d):
             res1 = extrair_documento_relevante(driver)
             self.assertTrue(res1.get('sucesso'))
             self.assertEqual(res1.get('conteudo'), texto_2d)
 
         # Caso 2: Despacho comum com 5 dias de idade -> DEVE PULAR (decisao_recente_menos_5_dias)
-        with patch('Prazo.p2b_gateway.session_from_driver', return_value=(mock_sess, 'pje.trt2.jus.br')), \
-             patch('Mandado.apoio_fluxos._extrair_texto_pdf_bytes', return_value=texto_comum):
+        with patch('fluxos.prazo.p2b_gateway.session_from_driver', return_value=(mock_sess, 'pje.trt2.jus.br')), \
+             patch('fluxos.mandado.apoio_fluxos._extrair_texto_pdf_bytes', return_value=texto_comum):
             res2 = extrair_documento_relevante(driver)
             self.assertFalse(res2.get('sucesso'))
             self.assertEqual(res2.get('erro'), 'decisao_recente_menos_5_dias')

@@ -175,3 +175,64 @@ def test_api_fluxos_criar_client_aceita_pje_api_client_sem_session_from_driver()
 
     assert cli_out is client
     assert host_out == "pje.trt2.jus.br"
+
+
+def test_fluxo_spec_modo_api_only_nao_abre_browser():
+    from Fix.motor_fluxo import FluxoSpec, executar_fluxo_lote
+    from core.context import ExecutionContext
+
+    ctx = ExecutionContext(api=object())
+    processados = []
+    spec = FluxoSpec(
+        nome="TesteApiOnly",
+        modo="api_only",
+        executar=lambda c, item: (processados.append(item["id"]), True)[1],
+    )
+
+    with patch("Fix.motor_fluxo.abrir_detalhe_processo", side_effect=AssertionError("nao deveria abrir browser")), \
+         patch("Fix.motor_fluxo._fechar_abas_seguro", side_effect=AssertionError("nao deveria mexer em abas")):
+        out = executar_fluxo_lote(ctx, [{"id": 10, "numero": "CNJ-10"}], spec)
+
+    assert out["sucesso"] is True
+    assert processados == [10]
+
+
+def test_fluxo_spec_modo_api_lazy_dom_abre_driver_apenas_em_precisa_browser():
+    from Fix.motor_fluxo import FluxoSpec, executar_fluxo_lote
+    from core.context import ExecutionContext, PrecisaBrowserError
+
+    fake_driver = MagicMock()
+    chamadas_factory = []
+    ctx = ExecutionContext(
+        api=object(),
+        driver_factory=lambda: (chamadas_factory.append(1), fake_driver)[1],
+    )
+
+    def _exec(alvo, item):
+        if item["id"] == 1:
+            return True
+        if isinstance(alvo, ExecutionContext):
+            raise PrecisaBrowserError("fallback dom")
+        return alvo is fake_driver
+
+    spec = FluxoSpec(nome="TesteLazy", modo="api_lazy_dom", executar=_exec)
+
+    with patch("Fix.motor_fluxo.abrir_detalhe_processo", return_value={"ok": True}) as mock_abrir, \
+         patch("Fix.motor_fluxo._fechar_abas_seguro"):
+        out = executar_fluxo_lote(ctx, [{"id": 1, "numero": "A"}, {"id": 2, "numero": "B"}], spec)
+
+    assert out["sucesso"] is True
+    assert out["processados"] == 2
+    assert chamadas_factory == [1]
+    mock_abrir.assert_called_once()
+
+
+def test_fluxos_registry_resolve_chave_e_slug():
+    from fluxos.registry import listar_fluxos, resolver_fluxo
+
+    assert len(listar_fluxos()) >= 12
+    assert resolver_fluxo("D").slug == "p2b"
+    assert resolver_fluxo("p2b").chave == "D"
+    assert resolver_fluxo("prazo").modo == "api_only"
+    assert resolver_fluxo("domicilio").chave == "H"
+    assert resolver_fluxo("triagem").chave == "F"

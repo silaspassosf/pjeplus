@@ -180,6 +180,7 @@ class FluxoSpec:
     marcar_em_erro: bool = False
     fechar_abas_ao_final: bool = True
     stop_on_critical: bool = True
+    modo: str = "dom"  # "dom" | "api_only" | "api_lazy_dom"
     erros_criticos_extras: Tuple[str, ...] = ()
     on_critical_exception: Optional[Callable[[Exception], bool]] = None
 
@@ -221,6 +222,8 @@ def executar_fluxo_lote(
     def _open_item(item: Any) -> Dict[str, Any]:
         if spec.open_item_fn is not None:
             return spec.open_item_fn(driver, item)
+        if spec.modo in ("api_only", "api_lazy_dom"):
+            return resultado_ok()
         url = spec.obter_url(item)
         res = abrir_detalhe_processo(
             driver,
@@ -241,18 +244,66 @@ def executar_fluxo_lote(
             _fechar_abas_seguro(driver, spec.aba_ancora)
         return res
 
+    def _deve_fechar_abas() -> bool:
+        if not spec.fechar_abas_ao_final or spec.modo == "api_only":
+            return False
+        if hasattr(driver, "tem_driver") and not driver.tem_driver:
+            return False
+        return True
+
+    def _abrir_no_browser_lazy(item: Any) -> Any:
+        drv = driver.ensure_driver() if hasattr(driver, "ensure_driver") else driver
+        if spec.open_item_fn is not None:
+            res_open = spec.open_item_fn(drv, item)
+        else:
+            res_open = abrir_detalhe_processo(
+                drv,
+                spec.obter_url(item),
+                modo_aba=spec.modo_aba,
+                aba_ancora=spec.aba_ancora,
+                seletor_pronto=spec.seletor_pronto,
+                seletor_pos_load=spec.seletor_pos_load,
+                usar_garantir_carregamento=spec.usar_garantir_carregamento,
+                timeout_load=spec.timeout_load,
+                validar_conexao=spec.validar_conexao,
+                validar_url_invalida=spec.validar_url_invalida,
+                recuperar_sessao=spec.recuperar_sessao,
+                erros_criticos_extras=spec.erros_criticos_extras,
+                tag_log=spec.tag_log,
+            )
+        if not res_open.get("ok"):
+            return res_open, drv
+        return None, drv
+
     def _execute_item(item: Any) -> Dict[str, Any]:
+        from core.context import PrecisaBrowserError
+
         try:
             res = spec.executar(driver, item)
             return _normalizar_execucao(res, getattr(spec.executar, "__name__", spec.nome))
+        except PrecisaBrowserError:
+            if spec.modo != "api_lazy_dom":
+                raise
+            try:
+                falha_open, drv = _abrir_no_browser_lazy(item)
+                if falha_open is not None:
+                    return falha_open
+                res_lazy = spec.executar(drv, item)
+                return _normalizar_execucao(res_lazy, getattr(spec.executar, "__name__", spec.nome))
+            except Exception as exc_lazy:
+                crit = bool(spec.on_critical_exception(exc_lazy)) if spec.on_critical_exception else False
+                crit = crit or eh_erro_critico_driver(exc_lazy, spec.erros_criticos_extras)
+                logger.error("%s Erro lazy-DOM em %s: %s", spec.tag_log, spec.obter_chave(item), exc_lazy)
+                return resultado_falha(str(exc_lazy), critical=crit, _exception=exc_lazy)
         except Exception as exc:
             crit = bool(spec.on_critical_exception(exc)) if spec.on_critical_exception else False
             crit = crit or eh_erro_critico_driver(exc, spec.erros_criticos_extras)
             logger.error("%s Erro em %s: %s", spec.tag_log, spec.obter_chave(item), exc)
             return resultado_falha(str(exc), critical=crit, _exception=exc)
         finally:
-            if spec.fechar_abas_ao_final:
-                _fechar_abas_seguro(driver, spec.aba_ancora)
+            if _deve_fechar_abas():
+                drv_abas = driver.driver if hasattr(driver, "driver") else driver
+                _fechar_abas_seguro(drv_abas, spec.aba_ancora)
 
     def _persist_result(item: Any, result: Dict[str, Any]) -> None:
         if spec.persist_result is not None:

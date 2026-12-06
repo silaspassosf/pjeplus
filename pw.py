@@ -3,6 +3,7 @@
 import os
 import sys
 from datetime import datetime
+from typing import Optional
 
 AQUI = os.path.dirname(os.path.abspath(__file__))
 RAIZ = AQUI
@@ -45,10 +46,73 @@ def _atalho_atualizacao_rapida():
     return 0
 
 
+def _imprimir_fluxos() -> int:
+    from fluxos.registry import listar_fluxos
+
+    print("Fluxos disponiveis:")
+    for f in listar_fluxos():
+        print(f"  {f.chave}  {f.slug:<18} [{f.modo:<12}]  {f.nome}")
+    return 0
+
+
+def _executar_api_only_direto(slug: str) -> int:
+    from core.context import ExecutionContext
+    from core.session import obter_cliente_http_puro
+
+    os.chdir(RAIZ)
+    client = obter_cliente_http_puro(permitir_renovar_headless=True, validar=True)
+    ctx = ExecutionContext(api=client)
+    if slug == "prazo":
+        from Prazo import loop_prazo
+
+        res = loop_prazo(ctx)
+        print(f"[API-ONLY] prazo: sucesso={res.sucesso} status={res.status}")
+        return 0 if res.sucesso else 1
+    if slug == "peticao-dry":
+        from Peticao.buscador_padroes import executar_busca_padroes
+
+        res = executar_busca_padroes(client=client)
+        print(f"[API-ONLY] peticao-dry: {res}")
+        return 0
+    return 2
+
+
+def _configurar_subcomando_run() -> Optional[int]:
+    """Trata `py pw.py run <fluxo> [--headless|--visible] [--api-only]`."""
+    if len(sys.argv) < 2 or sys.argv[1] != "run":
+        return None
+    if len(sys.argv) < 3 or sys.argv[2].startswith("-"):
+        print("uso: py pw.py run <fluxo|chave> [--headless|--visible] [--api-only]")
+        return 2
+
+    from fluxos.registry import resolver_fluxo
+
+    alvo = sys.argv[2]
+    fluxo_def = resolver_fluxo(alvo)
+    if not fluxo_def:
+        print(f"Fluxo desconhecido: {alvo!r}. Use `py pw.py --list-fluxos`.")
+        return 2
+
+    api_only = "--api-only" in sys.argv
+    if api_only and fluxo_def.slug in ("prazo", "peticao-dry"):
+        return _executar_api_only_direto(fluxo_def.slug)
+
+    os.environ["PJEPLUS_FLUXO"] = fluxo_def.chave
+    os.environ["PJEPLUS_DRIVER"] = "PC_VISIBLE" if "--visible" in sys.argv else "PC_HEADLESS"
+    return -1
+
+
 def main():
+    if "--list-fluxos" in sys.argv:
+        return _imprimir_fluxos()
+
     if "--comparar" in sys.argv:
         i = sys.argv.index("--comparar")
         return _comparar(sys.argv[i + 1], sys.argv[i + 2])
+
+    codigo_run = _configurar_subcomando_run()
+    if codigo_run is not None and codigo_run >= 0:
+        return codigo_run
 
     if "--atualizacao-rapida" in sys.argv:
         codigo = _atalho_atualizacao_rapida()

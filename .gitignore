@@ -135,3 +135,6 @@ dados_tse_2026/
 
 # Memoria persistente local do agente (SQLite FTS5 + briefing cache)
 .agents/mem/
+
+# Repositorio independente do userscript/extensao (possui .git proprio)
+RoboPJE/

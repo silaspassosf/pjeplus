@@ -1613,7 +1613,11 @@ class _RequestContextComoSessao:
 
 
 def cliente_para(driver, grau: int = 1) -> PjeApiClient:
-    """Devolve um `PjeApiClient` adequado ao motor corrente."""
+    """Devolve um `PjeApiClient` adequado ao motor corrente (ou reutiliza cliente já pronto)."""
+    if isinstance(driver, PjeApiClient):
+        return driver
+    if driver is not None and hasattr(driver, "api") and isinstance(driver.api, PjeApiClient):
+        return driver.api
     if hasattr(driver, "page") and hasattr(driver, "context"):
         try:
             from pjeplay import api as _pjeplay_api
@@ -1631,6 +1635,26 @@ def cliente_para(driver, grau: int = 1) -> PjeApiClient:
 
     sess, trt_host = session_from_driver(driver, grau=grau)
     return PjeApiClient(sess, trt_host, grau=grau)
+
+
+def session_from_cookies_file(*args, **kwargs):
+    from core.session import session_from_cookies_file as _impl
+    return _impl(*args, **kwargs)
+
+
+def session_from_bidi(*args, **kwargs):
+    from core.session import session_from_bidi as _impl
+    return _impl(*args, **kwargs)
+
+
+def validar_sessao_http(*args, **kwargs):
+    from core.session import validar_sessao_http as _impl
+    return _impl(*args, **kwargs)
+
+
+def obter_cliente_http_puro(*args, **kwargs):
+    from core.session import obter_cliente_http_puro as _impl
+    return _impl(*args, **kwargs)
 
 
 def obter_codigo_validacao_documento(client: PjeApiClient, id_processo: str, id_documento: str) -> Optional[str]:

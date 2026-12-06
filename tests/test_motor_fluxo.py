@@ -129,3 +129,49 @@ def test_abrir_detalhe_acesso_negado_retorna_critical():
     assert res["ok"] is False
     assert res["erro"] == "acesso_negado_sessao"
     assert (res.get("dados") or {}).get("critical") is True
+
+
+def test_session_from_cookies_file_carrega_xsrf_e_host(tmp_path):
+    import json
+    from core.session import session_from_cookies_file
+
+    arq = tmp_path / "cookies_sessao_teste.json"
+    arq.write_text(
+        json.dumps(
+            {
+                "url_base": "https://pje.trt2.jus.br/pjekz/gigs/meu-painel",
+                "cookies": [
+                    {"name": "Xsrf-Token", "value": "abc%2B123%3D%3D", "domain": "pje.trt2.jus.br"},
+                    {"name": "access_token", "value": "jwt-fake", "domain": "pje.trt2.jus.br"},
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    sess, host = session_from_cookies_file(pasta=str(tmp_path), grau=2, max_idade_horas=24.0)
+    assert host == "pje.trt2.jus.br"
+    assert sess.headers["X-XSRF-TOKEN"] == "abc+123=="
+    assert sess.headers["X-Grau-Instancia"] == "2"
+    assert sess.cookies.get("access_token") == "jwt-fake"
+
+
+def test_cliente_para_reutiliza_pje_api_client_sem_driver():
+    import requests
+    from Fix.variaveis import PjeApiClient, cliente_para
+
+    client = PjeApiClient(requests.Session(), "pje.trt2.jus.br")
+    assert cliente_para(client) is client
+
+
+def test_api_fluxos_criar_client_aceita_pje_api_client_sem_session_from_driver():
+    import requests
+    from Fix.variaveis import PjeApiClient
+    from atos.api_fluxos import _criar_client
+
+    client = PjeApiClient(requests.Session(), "pje.trt2.jus.br")
+    with patch("Fix.variaveis.session_from_driver", side_effect=AssertionError("nao deveria chamar session_from_driver")):
+        cli_out, host_out = _criar_client(client)
+
+    assert cli_out is client
+    assert host_out == "pje.trt2.jus.br"

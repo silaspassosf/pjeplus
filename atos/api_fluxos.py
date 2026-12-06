@@ -45,13 +45,25 @@ def _extrair_id_processo(driver: Any, id_processo: Optional[str] = None) -> Opti
     return m.group(1) if m else None
 
 
-def _criar_client(driver: Any):
+def _criar_client(driver_ou_client: Any):
     from Fix.variaveis import PjeApiClient, session_from_driver
 
-    sess, trt_host = session_from_driver(driver)
+    if isinstance(driver_ou_client, PjeApiClient):
+        return driver_ou_client, driver_ou_client.trt_host
+    if driver_ou_client is not None and isinstance(getattr(driver_ou_client, "api", None), PjeApiClient):
+        cli = driver_ou_client.api
+        return cli, cli.trt_host
+
+    sess, trt_host = session_from_driver(driver_ou_client)
     if not sess or not trt_host:
         raise RuntimeError("Sessão HTTP do PJe indisponível no driver")
     return PjeApiClient(sess, trt_host), trt_host
+
+
+def _driver_tem_estado(driver: Any) -> bool:
+    from Fix.variaveis import PjeApiClient
+
+    return driver is not None and not isinstance(driver, PjeApiClient)
 
 
 def _achatar_modelos(nodo: Any, saida: List[Dict[str, Any]]) -> None:
@@ -322,8 +334,9 @@ def _iso_utc_agora() -> str:
 # ============================================================================
 
 def anexar_documento_api(
-    driver: Any,
+    driver: Any = None,
     *,
+    client: Optional[Any] = None,
     id_processo: Optional[str] = None,
     tipo_doc: str = "Certidão",
     titulo: str = "Certidão",
@@ -332,10 +345,11 @@ def anexar_documento_api(
     sigilo: bool = False,
 ) -> Dict[str, Any]:
     """Cria e salva uma minuta de juntada (codTipoMinuta='A') 100% via API (sem assinar)."""
-    pid = _extrair_id_processo(driver, id_processo)
+    alvo_ctx = client if client is not None else driver
+    pid = _extrair_id_processo(alvo_ctx, id_processo)
     if not pid:
         raise ValueError("id_processo não identificado")
-    client, trt_host = _criar_client(driver)
+    client, trt_host = _criar_client(alvo_ctx)
 
     # 1) Parâmetros da minuta A
     res_param = client.request_gateway("GET", f"/pje-comum-api/api/processos/id/{pid}/documentos/minuta/A/parametros")
@@ -476,12 +490,13 @@ def _cls_api_puro(
         _achar_transicao,
     )
 
-    try:
-        driver._pje_api_moveu_para_elaborar = None
-        driver._pje_api_gravou_minuta = None
-    except Exception:
-        pass
-    api = _ApiTarefas(driver, int(id_processo))
+    if _driver_tem_estado(driver):
+        try:
+            driver._pje_api_moveu_para_elaborar = None
+            driver._pje_api_gravou_minuta = None
+        except Exception:
+            pass
+    api = _ApiTarefas(driver if driver is not None else client, int(id_processo))
     tarefa = api.tarefa_atual()
     if not tarefa or not isinstance(tarefa.get("idTarefa"), int):
         raise RuntimeError(f"Não foi possível obter tarefa atual do processo {id_processo}")
@@ -569,7 +584,8 @@ def _cls_api_puro(
         # Marca que a própria API moveu o processo para Elaborar: se o restante do ato falhar,
         # o fallback DOM NÃO pode tratar "já em elaborar" como ato cumprido.
         try:
-            driver._pje_api_moveu_para_elaborar = str(id_processo)
+            if _driver_tem_estado(driver):
+                driver._pje_api_moveu_para_elaborar = str(id_processo)
         except Exception:
             pass
 
@@ -584,8 +600,9 @@ def _cls_api_puro(
 
 
 def ato_judicial_api(
-    driver: Any,
+    driver: Any = None,
     *,
+    client: Optional[Any] = None,
     id_processo: Optional[str] = None,
     conclusao_tipo: str = "Decisão Geral",
     conclusao_api: Optional[str] = None,
@@ -604,10 +621,12 @@ def ato_judicial_api(
     atribuir_visibilidade_autor: bool = False,
 ) -> Dict[str, Any]:
     """Executa fluxo completo de ato judicial (minuta M + intimações + movimento) 100% via API (sem assinar)."""
-    pid = _extrair_id_processo(driver, id_processo)
+    alvo_ctx = client if client is not None else driver
+    pid = _extrair_id_processo(alvo_ctx, id_processo)
     if not pid:
         raise ValueError("id_processo não identificado")
-    client, trt_host = _criar_client(driver)
+    client, trt_host = _criar_client(alvo_ctx)
+    driver_ou_client = driver if driver is not None else client
     sigilo_bool = (
         sigilo.strip().lower() in ("sim", "true", "1", "s")
         if isinstance(sigilo, str)
@@ -620,7 +639,7 @@ def ato_judicial_api(
             prazo_int = int(m_p.group(1))
 
     # 1) CLS até a tarefa de minutar
-    id_tarefa = _cls_api_puro(driver, client, pid, conclusao_tipo, conclusao_api=conclusao_api)
+    id_tarefa = _cls_api_puro(driver_ou_client, client, pid, conclusao_tipo, conclusao_api=conclusao_api)
 
     # 2) Parâmetros da minuta M
     res_param = client.request_gateway("GET", f"/pje-comum-api/api/processos/id/{pid}/documentos/minuta/M/parametros")
@@ -692,7 +711,8 @@ def ato_judicial_api(
     if not res_put.get("ok"):
         raise RuntimeError(f"Erro em PUT minuta/{id_doc}: {res_put.get('error')}")
     try:
-        driver._pje_api_gravou_minuta = str(pid)
+        if _driver_tem_estado(driver):
+            driver._pje_api_gravou_minuta = str(pid)
     except Exception:
         pass
 
@@ -962,7 +982,7 @@ def ato_judicial_api(
     # 8) Visibilidade ao polo ativo (quando sigiloso + atribuir_visibilidade_autor=True)
     visibilidade_autor_ok = False
     if atribuir_visibilidade_autor and sigilo_bool:
-        atribuir_visibilidade_sigilo_api(driver, [id_doc], id_processo=pid, polo="ATIVO", visibilidade=True)
+        atribuir_visibilidade_sigilo_api(driver_ou_client, [id_doc], id_processo=pid, polo="ATIVO", visibilidade=True)
         visibilidade_autor_ok = True
 
     return {
@@ -1114,8 +1134,9 @@ def _resolver_endereco_trt(
 
 
 def comunicacao_judicial_api(
-    driver: Any,
+    driver: Any = None,
     *,
+    client: Optional[Any] = None,
     id_processo: Optional[str] = None,
     tipo_expediente: str = "Notificação inicial",
     subtipo: str = "Notificação",
@@ -1143,10 +1164,12 @@ def comunicacao_judicial_api(
     Correios (`endereco_tipo='correios'`), descarte de endereço inválido e troca
     automática de modelo para linhas de Correios (`trocar_modelo=True`).
     """
-    pid = _extrair_id_processo(driver, id_processo)
+    alvo_ctx = client if client is not None else driver
+    pid = _extrair_id_processo(alvo_ctx, id_processo)
     if not pid:
         raise ValueError("id_processo não identificado")
-    client, trt_host = _criar_client(driver)
+    client, trt_host = _criar_client(alvo_ctx)
+    driver_ou_client = driver if driver is not None else client
 
     # 1) Dados básicos do processo
     res_proc = client.request_gateway("GET", f"/pje-comum-api/api/processos/id/{pid}")
@@ -1359,7 +1382,7 @@ def comunicacao_judicial_api(
     if infojud_auto and alvos:
         try:
             from .infojud_api import preparar_enderecos_infojud_para_destinatarios
-            infojud_res = preparar_enderecos_infojud_para_destinatarios(driver, client, alvos)
+            infojud_res = preparar_enderecos_infojud_para_destinatarios(driver_ou_client, client, alvos)
         except Exception as e_ij:
             logger.warning("[API_FLUXOS][INFOJUD] Falha na pré-consulta INFOJUD (mantendo fallback padrão): %s", e_ij)
             infojud_res = {"ativo": False, "enderecos_por_pessoa": {}, "itens_certidao": []}

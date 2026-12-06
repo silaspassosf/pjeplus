@@ -67,10 +67,12 @@ def _gerar_relatorio_ordem(tipo_fluxo, series_processadas, ordens_processadas, d
             if dados_bloqueios and dados_bloqueios.get('executados'):
                 if log:
                     erros_bloq = dados_bloqueios.get('ordens_com_erro_bloqueio', [])
-                    logger.error(f'[SISBAJUD]    - ordens_com_erro_bloqueio: {len(erros_bloq)} erros')
                     if erros_bloq:
+                        logger.error(f'[SISBAJUD]    - ordens_com_erro_bloqueio: {len(erros_bloq)} erros')
                         for idx, erro in enumerate(erros_bloq):
                             logger.error(f'[SISBAJUD]      Erro {idx+1}: {erro}')
+                    else:
+                        logger.info('[SISBAJUD]    - ordens_com_erro_bloqueio: 0 erros')
 
                 titulo_disc = (
                     'DISCRIMINACAO DE BLOQUEIOS DESBLOQUEADOS:'

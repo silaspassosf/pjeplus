@@ -781,21 +781,31 @@ def inicar_exec(driver, texto_normalizado: Optional[str] = None):
             logger.error('[FLUXO_PZ] inicar_exec: falha em argos_poupa (seguindo para juntada/ato_*): %s', e)
 
     arquivos_poupa = res_poupa.get('arquivos_gerados') or []
-    poupa_wrapper = m.get('poupa') if arquivos_poupa else (m.get('poupb') or m.get('poupa'))
-    if not arquivos_poupa:
+
+    def _extrair_caminho_poupa(item: Any) -> Optional[str]:
+        if isinstance(item, dict):
+            val = item.get('caminho') or item.get('path') or item.get('arquivo')
+            return str(val) if isinstance(val, (str, Path)) and str(val).strip() else None
+        if isinstance(item, (str, Path)) and str(item).strip():
+            return str(item)
+        return None
+
+    caminhos_poupa = [c for c in (_extrair_caminho_poupa(a) for a in arquivos_poupa) if c]
+    poupa_wrapper = m.get('poupa') if caminhos_poupa else (m.get('poupb') or m.get('poupa'))
+    if not caminhos_poupa:
         logger.info('[FLUXO_PZ] inicar_exec: sem PDFs poupa -> usando anex_poupb (sem pesquisas aproveitaveis)')
     if poupa_wrapper:
         try:
             ok_poupa = poupa_wrapper(driver)
             logger.info('[FLUXO_PZ] inicar_exec: juntada poupa concluida (ok=%s)', ok_poupa)
-            if ok_poupa and id_processo and client is not None and arquivos_poupa:
+            if ok_poupa and id_processo and client is not None and caminhos_poupa:
                 from Prazo.argos_poupa import anexar_pdfs_poupa_na_minuta
 
                 res_up = anexar_pdfs_poupa_na_minuta(
                     driver,
                     client=client,
                     id_processo=str(id_processo),
-                    arquivos_pdf=[(a.get('caminho') if isinstance(a, dict) else a) for a in arquivos_poupa],
+                    arquivos_pdf=caminhos_poupa,
                 )
                 logger.info(
                     '[FLUXO_PZ] inicar_exec: upload PDFs poupa concluido (ok=%s | atualizados=%d/%d | sigilosos=%d | salvo=%s)',

@@ -167,6 +167,53 @@ def _obter_conteudo_bloqueio_via_api(driver: Any, numero_processo: Optional[str]
     return None
 
 
+def _obter_link_ato_via_api(driver: Any, numero_processo: Optional[str] = None, log: Any = None) -> Optional[str]:
+    """Obtém link de validação + transcrição condensada via API, espelhando `inserir_link_ato`."""
+    if log is None:
+        def log(_msg): return None
+    try:
+        from Fix.variaveis import cliente_para, obter_chave_ultimo_despacho_decisao_sentenca
+        from Fix.core import extrair_id_processo
+    except Exception as e:
+        log(f'[COMUNICACAO][API-FIRST][LINK_ATO] Falha ao importar helpers: {e}')
+        return None
+
+    try:
+        client = cliente_para(driver)
+        id_processo = extrair_id_processo(driver)
+        if not id_processo and numero_processo:
+            id_processo = client.id_processo_por_numero(str(numero_processo))
+    except Exception as e:
+        log(f'[COMUNICACAO][API-FIRST][LINK_ATO] Falha ao resolver processo: {e}')
+        return None
+    if not id_processo:
+        log('[COMUNICACAO][API-FIRST][LINK_ATO] id_processo não disponível para coleta de link_ato')
+        return None
+
+    try:
+        resultado = obter_chave_ultimo_despacho_decisao_sentenca(
+            client, str(id_processo), driver=driver, incluir_conteudo_condensado=True
+        )
+    except Exception as e:
+        log(f'[COMUNICACAO][API-FIRST][LINK_ATO] Falha ao obter link_ato via API: {e}')
+        return None
+
+    if isinstance(resultado, tuple):
+        link_validacao, conteudo_condensado = resultado
+    else:
+        link_validacao, conteudo_condensado = resultado, None
+
+    if not link_validacao:
+        log('[COMUNICACAO][API-FIRST][LINK_ATO] Link de validação não encontrado via API')
+        return None
+
+    import html as _html
+    partes = [str(link_validacao).strip()]
+    if conteudo_condensado:
+        partes.extend([p.strip() for p in str(conteudo_condensado).splitlines() if p.strip()])
+    return '<br>'.join(_html.escape(p) for p in partes)
+
+
 def _resolver_informados_via_api(driver: Any, destinatarios_param: Any, numero_processo: Optional[str] = None, log: Any = None) -> List[Dict[str, Any]]:
     """Resolve destinatários 'informado' (sentença/decisão/despacho) 100% via API."""
     if log is None:
@@ -357,6 +404,7 @@ def make_comunicacao_wrapper(
         _trocar_modelo_api = bool(overrides.get('trocar_modelo', trocar_modelo))
         _modelo_troca_api = overrides.get('modelo_troca_correios', modelo_troca_correios)
         _conteudo_api: Optional[str] = None
+        _substituir_termos_api: Optional[Dict[str, str]] = None
         _destinatarios_api: Optional[List[Dict[str, Any]]] = None
         _polos_candidatos_api: Optional[List[str]] = None
         _exigir_sp_api = False
@@ -370,11 +418,33 @@ def make_comunicacao_wrapper(
             if _conteudo_api:
                 log_fn('[COMUNICACAO][API-FIRST][BLOQ] Conteúdo do despacho obtido via API — usando camada API para a minuta')
 
+        _eh_link_ato = (
+            str(coleta_conteudo or '').strip().lower() in ('link_ato', 'link_ato_validacao', 'link_ato_timeline')
+            and str(inserir_conteudo or '').strip().lower() in ('', 'link_ato', 'link_ato_validacao')
+        )
+        if _eh_link_ato:
+            try:
+                _link_ato_html = _obter_link_ato_via_api(driver, numero_processo=numero_processo, log=log_fn)
+            except Exception as e_link:
+                log_fn(f'[COMUNICACAO][API-FIRST][LINK_ATO] Falha ao obter link_ato via API: {e_link}')
+                _link_ato_html = None
+            if _link_ato_html:
+                _substituir_termos_api = {'--': _link_ato_html}
+                log_fn('[COMUNICACAO][API-FIRST][LINK_ATO] Link de validação obtido via API — usando camada API para a minuta')
+
         if wrapper_name == 'pec_cpgeral':
             _polos_candidatos_api = ['T', 'P']
             _exigir_sp_api = True
 
-        if wrapper_name in ('pec_sid', 'pec_idpj'):
+        if wrapper_name in (
+            'pec_sid',
+            'pec_idpj',
+            'pec_editalidpj',
+            'pec_mddpg',
+            'pec_mddsent',
+            'pec_editalpg',
+            'pec_editalsent',
+        ) or _dest_norm_api.startswith('informado'):
             try:
                 _destinatarios_api = _resolver_informados_via_api(driver, destinatarios_param, numero_processo=numero_processo, log=log_fn)
             except Exception as e_inf:
@@ -386,10 +456,11 @@ def make_comunicacao_wrapper(
             else:
                 log_fn('[COMUNICACAO][API-FIRST][INFORMADO] Nenhum destinatário informado via API — mantendo fluxo DOM')
 
+        _tem_conteudo_api = bool(_conteudo_api) or bool(_substituir_termos_api)
         _pode_pec_api = (
             not _em_aquecimento
-            and (not coleta_conteudo or bool(_conteudo_api))
-            and (not inserir_conteudo or bool(_conteudo_api))
+            and (not coleta_conteudo or _tem_conteudo_api)
+            and (not inserir_conteudo or _tem_conteudo_api)
             and not _pjdp_ativo_api
             and (not _trocar_modelo_api or bool(_modelo_troca_api))
             and (destinatarios_override is None or bool(_destinatarios_api))
@@ -428,6 +499,7 @@ def make_comunicacao_wrapper(
                         exigir_endereco_sp=_exigir_sp_api,
                         tipo_prazo=str(tipo_prazo_efetivo or 'dias uteis'),
                         conteudo_texto=_conteudo_api,
+                        substituir_termos=_substituir_termos_api,
                         destinatarios_alvo=_destinatarios_api,
                         polos_candidatos=_polos_candidatos_api,
                         repeticoes_destinatario=_repeticoes_api,

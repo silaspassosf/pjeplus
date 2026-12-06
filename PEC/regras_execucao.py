@@ -34,13 +34,22 @@ logger = logging.getLogger(__name__)
 BUCKET_ORDEM = ['xs_sigilo', 'xs_sob', 'carta', 'comunicacoes', 'outros', 'sobrestamento', 'sisbajud_teimosinha', 'sisbajud_resultado']
 
 
+def _atv_get(atv: Any, chave: str, default: Any = None) -> Any:
+    """Lê atributo de `AtividadePEC` ou chave de `dict` sem assumir tipo."""
+    if atv is None:
+        return default
+    if isinstance(atv, dict):
+        return atv.get(chave, default)
+    return getattr(atv, chave, default)
+
+
 def _normalizar_resultado_acao(resultado: Any) -> Any:
     """Converte sucesso implicito em retorno explicito sem esconder False."""
     if resultado is None:
         return True
-    if isinstance(resultado, tuple) and resultado and isinstance(resultado[0], bool):
+    if isinstance(resultado, tuple):
         # wrappers de ato retornam (sucesso, sigilo_ativado): só o 1º item indica sucesso
-        return resultado[0]
+        return len(resultado) > 0 and bool(resultado[0])
     return resultado
 
 
@@ -48,7 +57,12 @@ def _executar_passos(*passos) -> Any:
     """Executa passos em sequencia, interrompendo em False explicito."""
     ultimo_resultado: Any = True
     for passo in passos:
-        resultado = _normalizar_resultado_acao(passo())
+        raw = passo()
+        if isinstance(raw, tuple):
+            if not (len(raw) > 0 and bool(raw[0])):
+                return False
+            continue
+        resultado = _normalizar_resultado_acao(raw)
         if resultado is False:
             return False
         if resultado is not True:
@@ -105,7 +119,7 @@ def _xs_sumv(driver, atv=None):
 
 def _def_sob(driver, atv):
     """Sobrestamento vencido — requer numero_processo e observacao do atv."""
-    return def_sob(driver, atv.numero_processo, atv.observacao)
+    return def_sob(driver, _atv_get(atv, 'numero_processo'), _atv_get(atv, 'observacao'))
 
 
 def _pz_idpj(driver, atv):
@@ -170,7 +184,7 @@ def _xs_dev_cp(driver, atv=None):
     from Fix.browser_suporte import forcar_fechamento_abas_extras
     from atos.anexos.anexos_wrappers import anex_devcp
 
-    numero_processo = getattr(atv, 'numero_processo', None) if atv is not None else None
+    numero_processo = _atv_get(atv, 'numero_processo')
 
     if not baixarCP(driver, log=True, numero_processo=numero_processo):
         logger.error('[PEC][XS_DEV_CP] baixarCP() retornou False para %s — abortando', numero_processo)
@@ -238,15 +252,17 @@ def _sob_n(driver, atv):
     except Exception as e:
         _log.warning(f'[SOB] def_chip falhou (não crítico): {e}')
 
+    num_proc = _atv_get(atv, 'numero_processo')
+    obs = _atv_get(atv, 'observacao')
     try:
-        ok = mov_sob(driver, atv.numero_processo, atv.observacao, debug=True)
+        ok = mov_sob(driver, num_proc, obs, debug=True)
         if not ok:
-            _log.error(f'[SOB] mov_sob FALHOU para {atv.numero_processo} com obs="{atv.observacao}"')
+            _log.error(f'[SOB] mov_sob FALHOU para {num_proc} com obs="{obs}"')
             return False
         apagar_gigs_alvo(driver, atv)
         return True
     except Exception as e:
-        _log.error(f'[SOB] mov_sob EXCEÇÃO para {atv.numero_processo}: {e}')
+        _log.error(f'[SOB] mov_sob EXCEÇÃO para {num_proc}: {e}')
         import traceback
         _log.error(traceback.format_exc())
         return False
@@ -294,7 +310,7 @@ def _executar_sisbajud(driver, atv, fn_sisb):
     # LACO PJe -> SISB -> PJe: o callback roda no driver SISBAJUD, mas a juntada e
     try:
         logger.info('[SISBAJUD][LACO] fim do item %s — PJe em: %s',
-                    getattr(atv, 'numero_processo', '?'), getattr(driver, 'current_url', ''))
+                    _atv_get(atv, 'numero_processo', '?'), getattr(driver, 'current_url', ''))
     except Exception:
         pass
 
@@ -318,11 +334,7 @@ def fechar_driver_sisbajud_compartilhado():
 
 
 def _obs_da_atividade(atv) -> str:
-    if atv is None:
-        return ''
-    if isinstance(atv, dict):
-        return str(atv.get('observacao') or '')
-    return str(getattr(atv, 'observacao', '') or '')
+    return str(_atv_get(atv, 'observacao', '') or '')
 
 
 def _minuta_bloqueio_api_first(driver, atv, prazo_dias):
@@ -468,18 +480,9 @@ def apagar_gigs_alvo(
     from Fix.core import extrair_id_processo
     from Fix.variaveis import cliente_para
 
-    if isinstance(atv, dict):
-        id_atv = atv.get('id_atividade') or atv.get('id')
-        id_proc = atv.get('id_processo')
-        obs_atv = str(atv.get('observacao') or '')
-    elif atv is not None:
-        id_atv = getattr(atv, 'id_atividade', None)
-        id_proc = getattr(atv, 'id_processo', None)
-        obs_atv = str(getattr(atv, 'observacao', '') or '')
-    else:
-        id_atv = None
-        id_proc = None
-        obs_atv = ''
+    id_atv = _atv_get(atv, 'id_atividade') or (_atv_get(atv, 'id') if isinstance(atv, dict) else None)
+    id_proc = _atv_get(atv, 'id_processo')
+    obs_atv = str(_atv_get(atv, 'observacao', '') or '')
 
     obs_alvo_bruta = observacao if observacao is not None else obs_atv
     obs_alvo = _norm_obs_gigs(obs_alvo_bruta)
@@ -639,7 +642,7 @@ def _xs_saldo_alvara(driver, atv):
     consulta saldo no Alvará Eletrônico (SISCONDJ) via API e executa Siscon+Lib0 (com saldo)
     ou Despacho Parcela xsparcela (sem saldo), 100% via camada API."""
     from PEC.saldo_alvara import executar_saldo_alvara_api
-    num_proc = getattr(atv, 'numero_processo', None) if atv is not None else None
+    num_proc = _atv_get(atv, 'numero_processo')
     return executar_saldo_alvara_api(driver, numero_processo=num_proc)
 
 

@@ -93,6 +93,7 @@ Atualizado: 2026-11-20 (campanha de limpeza e simplificação Playwright ativa)
 | Domicílio eletrônico | `Fix/variaveis.py` | `obter_domicilio_eletronico_parte`, `verificar_domicilio_eletronico_partes` |
 | BNDT (API) | `Fix/variaveis.py` | `verificar_bndt` |
 | Timeline/documentos | `Fix/variaveis.py` | `PjeApiClient` (métodos) |
+| Buscador de padrões de petições (pós-Vistos + fuzzy) | `Peticao/buscador_padroes/` | `executar_busca_padroes`, `py -m Peticao.buscador_padroes` (usa `/pje-pesquisatextual-api/api/documentos/` + `/modelosdocumentos/pastas/raiz`) |
 
 ### Extração & Dados
 

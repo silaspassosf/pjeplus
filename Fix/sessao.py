@@ -517,14 +517,33 @@ def login_pc(driver):
         logger.error("ERRO em login_pc: %s: %s", type(e).__name__, e)
         return False
 
+def limpar_cookies_antigos(pasta=None, manter: int = 5) -> int:
+    """Remove arquivos `cookies_sessao*.json` excedentes mantendo os `manter` mais recentes."""
+    pasta = pasta or os.path.join(os.getcwd(), 'cookies_sessoes')
+    if not os.path.exists(pasta):
+        return 0
+    arquivos = glob.glob(os.path.join(pasta, 'cookies_sessao*.json'))
+    arquivos.sort(key=os.path.getmtime, reverse=True)
+    removidos = 0
+    for arq in arquivos[max(0, int(manter)):]:
+        try:
+            os.remove(arq)
+            removidos += 1
+        except OSError as e:
+            logger.debug('[COOKIES] Falha ao remover cookie antigo %s: %s', arq, e)
+    return removidos
+
+
 def salvar_cookies_sessao(driver, caminho_arquivo=None, info_extra=None):
-    """Salva todos os cookies da sessão Selenium em um arquivo JSON."""
+    """Salva todos os cookies da sessão Playwright em um arquivo JSON."""
     try:
         cookies = driver.get_cookies()
         if not cookies:
             logger.debug('[COOKIES] Nenhum cookie encontrado para salvar')
             return False
-        if not caminho_arquivo:
+        usando_padrao = not caminho_arquivo
+        pasta = None
+        if usando_padrao:
             pasta = os.path.join(os.getcwd(), 'cookies_sessoes')
             os.makedirs(pasta, exist_ok=True)
             timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
@@ -540,6 +559,8 @@ def salvar_cookies_sessao(driver, caminho_arquivo=None, info_extra=None):
         with open(caminho_arquivo, 'w', encoding='utf-8') as f:
             json.dump(dados_cookies, f, ensure_ascii=False, indent=2)
         logger.debug('[COOKIES] Cookies salvos em: %s', caminho_arquivo)
+        if usando_padrao:
+            limpar_cookies_antigos(pasta=pasta, manter=5)
         return True
     except Exception as e:
         logger.error("ERRO em salvar_cookies_sessao: %s: %s", type(e).__name__, e)

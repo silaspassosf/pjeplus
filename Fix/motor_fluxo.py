@@ -187,7 +187,7 @@ class FluxoSpec:
 def _normalizar_execucao(retorno: Any, nome_acao: str = "acao") -> Dict[str, Any]:
     if isinstance(retorno, dict) and "ok" in retorno:
         return retorno
-    if retorno is None or retorno is False or (isinstance(retorno, tuple) and not all(retorno)):
+    if retorno is None or retorno is False or (isinstance(retorno, tuple) and (len(retorno) == 0 or not retorno[0])):
         return resultado_falha(f"Acao {nome_acao} retornou {retorno!r}")
     return resultado_ok(retorno=retorno)
 

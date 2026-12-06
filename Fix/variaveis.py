@@ -1351,6 +1351,57 @@ class PjeApiClient:
         except Exception:
             return None
 
+    def listar_postits(self, id_processo: Any) -> List[Dict[str, Any]]:
+        """Lista lembretes/post-its do processo (`GET /pje-comum-api/api/processos/id/{pid}/postits/`)."""
+        if not id_processo:
+            return []
+        pid = int(id_processo)
+        res = self.gateway_get(f"/pje-comum-api/api/processos/id/{pid}/postits/")
+        if not res.get("ok"):
+            return []
+        data = res.get("data")
+        if isinstance(data, list):
+            return data
+        if isinstance(data, dict):
+            return data.get("resultado") or data.get("content") or []
+        return []
+
+    def criar_postit(
+        self,
+        id_processo: Any,
+        titulo: str,
+        texto_postit: str,
+        id_orgao_julgador: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """Cria lembrete/post-it no processo (`POST /pje-comum-api/api/processos/id/{pid}/postits/`)."""
+        pid = int(id_processo)
+        id_oj = id_orgao_julgador
+        if id_oj is None:
+            try:
+                proc_data = self.processo_por_id(str(pid))
+                if isinstance(proc_data, dict):
+                    oj_obj = proc_data.get("orgaoJulgador")
+                    id_oj = (
+                        (oj_obj.get("id") if isinstance(oj_obj, dict) else None)
+                        or proc_data.get("idOrgaoJulgador")
+                    )
+            except Exception:
+                id_oj = None
+
+        payload: Dict[str, Any] = {
+            "processo": {"id": pid},
+            "instancia": 1,
+            "titulo": str(titulo or "")[:100],
+            "textoPostit": str(texto_postit or "")[:200],
+        }
+        if id_oj is not None:
+            payload["idOrgaoJulgador"] = int(id_oj)
+
+        return self.gateway_post(
+            f"/pje-comum-api/api/processos/id/{pid}/postits/",
+            json_data=payload,
+        )
+
 
 def obter_gigs_com_fase(client: PjeApiClient, id_processo: str) -> Optional[Dict[str, Any]]:
     """Obtém dados GIGS + FASE (Conhecimento/Liquidação/Execução) do processo em uma única chamada."""

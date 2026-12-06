@@ -125,7 +125,7 @@ def _criar_driver_headless(driver_type: DriverType, vt_mode: bool, forcar_login:
                 return driver_hl
             logger.info("[HEADLESS] Cookies expirados. Prosseguindo com login automatico headless...")
 
-        if not login_cpf(driver_hl, forcar=forcar_login):
+        if not login_cpf(driver_hl, forcar=True):
             logger.error("[HEADLESS] Falha no login_cpf.")
             finalizar_driver_fix(driver_hl)
             return None
@@ -387,7 +387,7 @@ def executar_bloco_completo(driver, driver_type=None) -> Dict[str, Any]:
 
     etapas = [
         ("mandado", executar_mandado, True),
-        ("prazo", executar_prazo, True),
+        ("prazo", lambda d: executar_prazo(d, incluir_p2b=False), True),
         ("p2b", executar_p2b, True),
         ("pec", executar_pec, False),
     ]
@@ -441,8 +441,8 @@ def executar_mandado(driver) -> Dict[str, Any]:
     return _executar_fluxo("Mandado", _fluxo, driver)
 
 
-def executar_prazo(driver) -> Dict[str, Any]:
-    """Prazo (7 etapas: Vencidos + Cumprimento -> xs1) seguido de P2B (mesmo se loop falhar)."""
+def executar_prazo(driver, incluir_p2b: bool = True) -> Dict[str, Any]:
+    """Prazo (7 etapas: Vencidos + Cumprimento -> xs1) seguido opcionalmente de P2B."""
     def _rodar_sub(nome_log, fn, d):
         try:
             res = normalizar_resultado(fn(d))
@@ -455,6 +455,13 @@ def executar_prazo(driver) -> Dict[str, Any]:
 
     def _fluxo(d):
         resultado_loop = _rodar_sub("loop_prazo", loop_prazo, d)
+        if not incluir_p2b:
+            sucesso_loop = resultado_loop.get("sucesso", False)
+            return {
+                "sucesso": sucesso_loop,
+                "status": "SUCESSO" if sucesso_loop else "FALHA",
+                "loop_prazo": resultado_loop,
+            }
         resultado_p2b = _rodar_sub("P2B", executar_p2b, d)
         sucesso_geral = resultado_loop.get("sucesso", False) and resultado_p2b.get("sucesso", False)
         return {

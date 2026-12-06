@@ -203,7 +203,7 @@ def mov_simples(
             from .judicial_api import cls_api_habilitada, extrair_destino_de_seletor, transitar_tarefa_api
             destino_api = extrair_destino_de_seletor(seletor_alvo)
             if destino_api and cls_api_habilitada():
-                res_api = transitar_tarefa_api(driver, destino_api, abrir_url=True)
+                res_api = transitar_tarefa_api(driver, destino_api, abrir_url=False)
                 if res_api:
                     return res_api.get('_status_api') != 'bloqueado_regra'
 
@@ -299,7 +299,7 @@ def mov(
             from .judicial_api import cls_api_habilitada, extrair_destino_de_seletor, transitar_tarefa_api
             destino_api = extrair_destino_de_seletor(seletor_alvo)
             if destino_api and cls_api_habilitada():
-                res_api = transitar_tarefa_api(driver, destino_api, abrir_url=True)
+                res_api = transitar_tarefa_api(driver, destino_api, abrir_url=False)
                 if res_api:
                     return res_api.get('_status_api') != 'bloqueado_regra'
         except Exception as e:

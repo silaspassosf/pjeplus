@@ -54,15 +54,17 @@ def make_juntada_wrapper(
         substituir_eff = overrides.pop('substituir_link', substituir_link)
         fechar_eff = overrides.pop('fechar_aba_apos', fechar_aba_apos)
 
+        _via_api_opt = overrides.pop('via_api', None)
+
         if sisbajud_tipo:
-            # Certidão SISB via API-first (mesma camada de anex_ usada por anex_carta):
+            # Certidão SISB/BLOQNEG/PARCIAL via API-first (mesma camada de anex_ usada por anex_carta):
             # cria/atualiza a minuta A com o modelo + relatório do clipboard, sem DOM.
             _sigilo_on = str(sigilo_eff or '').strip().lower() in ('sim', 'true', '1', 's')
             _assinar_on = str(assinar_eff or '').strip().lower() in ('sim', 'true', '1', 's')
-            if sisbajud_tipo == 'SISB' and not _assinar_on and modelo_eff:
+            if sisbajud_tipo in ('SISB', 'BLOQNEG', 'PARCIAL') and not _assinar_on and modelo_eff:
                 try:
                     from .api_fluxos import api_fluxos_habilitada, anexar_documento_api
-                    if api_fluxos_habilitada(None):
+                    if api_fluxos_habilitada(_via_api_opt):
                         from Fix.utils import obter_ultimo_conteudo_clipboard
                         relatorio = obter_ultimo_conteudo_clipboard(numero_processo, debug=debug)
                         if relatorio:
@@ -100,17 +102,23 @@ def make_juntada_wrapper(
 
         # ── Via API-first (sem risco): certidão/documento HTML sem assinatura e sem CKEditor custom.
         # Qualquer erro cai no fluxo DOM (wrapper_juntada_geral) abaixo.
-        _via_api_opt = overrides.pop('via_api', None)
         _assinar_on = str(assinar_eff or '').strip().lower() in ('sim', 'true', '1', 's')
         _sigilo_on = str(sigilo_eff or '').strip().lower() in ('sim', 'true', '1', 's')
+        _builder_subs_fn = (
+            getattr(conteudo_builder, 'obter_substituicoes_api', None)
+            if conteudo_builder is not None
+            else None
+        )
         _pode_anex_api = (
             not _assinar_on
             and bool(modelo_eff)
             and not coleta_eff
             and not substituir_eff
+            and 'inserir_conteudo' not in overrides
             and (
-                (inserir_conteudo is None and conteudo_builder is None and 'inserir_conteudo' not in overrides)
+                (inserir_conteudo is None and conteudo_builder is None)
                 or wrapper_name == 'anex_carta'
+                or callable(_builder_subs_fn)
             )
         )
         if _pode_anex_api:
@@ -118,30 +126,40 @@ def make_juntada_wrapper(
                 from .api_fluxos import api_fluxos_habilitada, anexar_documento_api
                 if api_fluxos_habilitada(_via_api_opt):
                     subs_api = None
-                    if wrapper_name == 'anex_carta':
+                    _faltou_subs_builder = False
+                    if callable(_builder_subs_fn):
+                        subs_api = _builder_subs_fn(
+                            driver,
+                            numero_processo=numero_processo,
+                            **overrides,
+                        ) or None
+                        if not subs_api:
+                            _faltou_subs_builder = True
+                    elif wrapper_name == 'anex_carta':
                         ecarta_html = overrides.get('ecarta_html')
                         if ecarta_html is None:
                             from Fix.utils import obter_ultimo_conteudo_clipboard
                             ecarta_html = obter_ultimo_conteudo_clipboard(numero_processo, debug=debug)
                         if ecarta_html:
                             subs_api = {'--': str(ecarta_html)}
-                    res_api = anexar_documento_api(
-                        driver,
-                        tipo_doc=tipo_eff or 'Certidão',
-                        titulo=descricao_eff or tipo_eff or 'Certidão',
-                        modelo_nome=modelo_eff,
-                        substituir_termos=subs_api,
-                        sigilo=_sigilo_on,
-                    )
-                    if res_api and res_api.get('ok'):
-                        logger.info(
-                            '[ANEX][API-FIRST] ✅ %s concluído via API (idDoc=%s, modelo=%s, subs=%d)',
-                            wrapper_name or modelo_eff,
-                            res_api.get('id_documento'),
-                            res_api.get('modelo'),
-                            res_api.get('substituicoes', 0),
+                    if not _faltou_subs_builder:
+                        res_api = anexar_documento_api(
+                            driver,
+                            tipo_doc=tipo_eff or 'Certidão',
+                            titulo=descricao_eff or tipo_eff or 'Certidão',
+                            modelo_nome=modelo_eff,
+                            substituir_termos=subs_api,
+                            sigilo=_sigilo_on,
                         )
-                        return True
+                        if res_api and res_api.get('ok'):
+                            logger.info(
+                                '[ANEX][API-FIRST] ✅ %s concluído via API (idDoc=%s, modelo=%s, subs=%d)',
+                                wrapper_name or modelo_eff,
+                                res_api.get('id_documento'),
+                                res_api.get('modelo'),
+                                res_api.get('substituicoes', 0),
+                            )
+                            return True
             except Exception as e_api:
                 logger.warning('[ANEX][API-FIRST] Fallback para DOM (%s: %s)', type(e_api).__name__, e_api)
 
@@ -402,6 +420,21 @@ def _builder_conteudo_dados(
         )
 
     return inserir_fn
+
+
+def _obter_substituicoes_dados_api(
+    driver: Any = None,
+    numero_processo: Optional[str] = None,
+    conteudo_dados: Optional[str] = None,
+    **_: Any,
+) -> Optional[Dict[str, str]]:
+    """Retorna substituições do marcador `--` para `anex_dados` sem depender de DOM."""
+    if conteudo_dados:
+        return {'--': str(conteudo_dados)}
+    return None
+
+
+_builder_conteudo_dados.obter_substituicoes_api = _obter_substituicoes_dados_api
 
 
 # Juntada de extração de dados SISBAJUD (observação `inffo <protocolo>`).

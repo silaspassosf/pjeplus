@@ -548,6 +548,28 @@ def _ativar_aba_intimacoes(driver: Any) -> bool:
     return False
 
 
+def _interpretar_gigs_ato(gigs: Any) -> Tuple[Optional[Any], Optional[str], Optional[str]]:
+    """Converte `gigs` (str, dict, tuple/list) em `(dias_uteis, responsavel, observacao)`."""
+    if isinstance(gigs, str):
+        from Fix.extracao import _parse_gigs_string
+        parsed = _parse_gigs_string(gigs)
+        return parsed.get('dias_uteis'), parsed.get('responsavel'), parsed.get('observacao')
+    if isinstance(gigs, dict):
+        dias = gigs.get('dias_uteis', gigs.get('dias'))
+        resp = gigs.get('responsavel')
+        obs = gigs.get('observacao', gigs.get('obs'))
+        return dias, resp, obs
+    if isinstance(gigs, (tuple, list)):
+        if len(gigs) >= 3:
+            return gigs[0], gigs[1], gigs[2]
+        if len(gigs) == 2:
+            return gigs[0], None, gigs[1]
+        if len(gigs) == 1:
+            return _interpretar_gigs_ato(gigs[0])
+        return None, None, None
+    return None, None, str(gigs)
+
+
 def ato_judicial(
     driver: Any,
     conclusao_tipo: Optional[str] = None,
@@ -608,8 +630,8 @@ def ato_judicial(
 
         _api_gravou_minuta = False
         if modelo_nome:
-            # ── Via API-first (sem risco): apenas quando não há assinatura, CKEditor custom,
-            # visibilidade de sigilo ou GIGS acoplado. Qualquer erro cai no fluxo DOM abaixo.
+            # ── Via API-first (sem risco): apenas quando não há assinatura nem CKEditor custom
+            # sem suporte a substituições via API. Qualquer erro cai no fluxo DOM abaixo.
             _via_api_opt = kwargs.get('via_api', None)
             _inserir_suporta_api = (
                 not inserir_conteudo
@@ -620,7 +642,6 @@ def ato_judicial(
                 and not Assinar
                 and _inserir_suporta_api
                 and not coleta_conteudo
-                and not gigs
                 and not kwargs.get('forcar_minutar_elaborar', False)
             )
             if _pode_ato_api:
@@ -649,6 +670,50 @@ def ato_judicial(
                             atribuir_visibilidade_autor=atribuir_visibilidade_autor,
                         )
                         if res_api and res_api.get('ok'):
+                            if gigs:
+                                _gigs_ok = False
+                                _dias_g, _resp_g, _obs_g = _interpretar_gigs_ato(gigs)
+                                try:
+                                    from Fix.core import extrair_id_processo
+                                    from Fix.variaveis import cliente_para
+
+                                    _client_g = cliente_para(driver)
+                                    _id_proc_g = res_api.get('id_processo') or extrair_id_processo(driver)
+                                    if _client_g and _id_proc_g:
+                                        _dias_int: Optional[int] = None
+                                        if _dias_g is not None and str(_dias_g).strip() != '':
+                                            _dias_int = int(str(_dias_g).strip())
+                                        _res_gigs = _client_g.criar_atividade_gigs_api(
+                                            _id_proc_g,
+                                            str(_obs_g or ''),
+                                            dias=_dias_int,
+                                            responsavel=_resp_g,
+                                        )
+                                        _gigs_ok = bool(_res_gigs and _res_gigs.get('ok'))
+                                        if not _gigs_ok:
+                                            logger.warning(
+                                                '[ATO][API-FIRST][GIGS] Falha ao criar GIGS via API (%s: %s) — tentando fallback criar_gigs',
+                                                (_res_gigs or {}).get('motivo'),
+                                                (_res_gigs or {}).get('error'),
+                                            )
+                                    else:
+                                        logger.warning(
+                                            '[ATO][API-FIRST][GIGS] Client ou id_processo indisponível — tentando fallback criar_gigs'
+                                        )
+                                except Exception as e_gigs_api:
+                                    logger.warning(
+                                        '[ATO][API-FIRST][GIGS] Erro ao criar GIGS via API (%s: %s) — tentando fallback criar_gigs',
+                                        type(e_gigs_api).__name__,
+                                        e_gigs_api,
+                                    )
+                                if not _gigs_ok:
+                                    try:
+                                        criar_gigs(driver, _dias_g, _resp_g, str(_obs_g or ''))
+                                    except Exception as e_gigs_dom:
+                                        logger.warning(
+                                            '[ATO][API-FIRST][GIGS] Fallback criar_gigs falhou (ato já salvo): %s',
+                                            e_gigs_dom,
+                                        )
                             sig_on = (
                                 sigilo.strip().lower() in ('sim', 'true', '1', 's')
                                 if isinstance(sigilo, str)

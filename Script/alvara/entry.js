@@ -350,6 +350,10 @@
         document.getElementById(OVERLAY_ID)?.remove();
     }
 
+    function isHostedByPjeActions() {
+        return Boolean(window.__pjeActionsHost || window.PjeActionsApi || window.PjeActionsUI);
+    }
+
     function iniciar() {
         if (window.top !== window.self) {
             logDiagnostico(
@@ -365,7 +369,11 @@
             }
 
             if (isPaginaDetalhe()) {
-                criarBotao();
+                if (!isHostedByPjeActions()) {
+                    criarBotao();
+                } else {
+                    removerElementosDaPagina();
+                }
             } else if (isPaginaSiscondj()) {
                 Alv.siscondj?.iniciarPainelSiscondj?.();
                 Alv.siscondj?.iniciarAutomacaoSiscondj?.();
@@ -381,13 +389,20 @@
 
         iniciarQuandoPossivel();
 
+        // Quando integrado ao PJeActions em /detalhe, o acionamento fica dentro do modal
+        // (aba Módulos → Alvará: Elaborar), evitando injetar botão verde solto nos Comentários
+        // e evitando MutationObserver/setInterval desnecessários no DOM do PJe.
+        if (isHostedByPjeActions() && !isPaginaSiscondj() && !isPaginaSif()) {
+            return;
+        }
+
         const observer = new MutationObserver(() => {
             if (!document.body) {
                 return;
             }
 
             if (isPaginaDetalhe()) {
-                criarBotao();
+                if (!isHostedByPjeActions()) criarBotao();
             } else if (isPaginaSiscondj()) {
                 Alv.siscondj?.iniciarPainelSiscondj?.();
                 Alv.siscondj?.iniciarAutomacaoSiscondj?.();

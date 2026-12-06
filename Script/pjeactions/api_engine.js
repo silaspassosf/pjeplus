@@ -1304,6 +1304,15 @@
         const rotaConferencia = enviadoParaAssinatura
             ? (tarefaFinal.caminhoRecursoTarefa || 'assinar')
             : 'minutar';
+        const urlConferenciaDisponivel = `${location.origin}/pjekz/processo/${idProc}/tarefa/${tarefaFinal.idTarefa}/${rotaConferencia}`;
+        const abrirConfRaw = (cfg && cfg.abrirConferencia !== undefined && String(cfg.abrirConferencia).trim() !== '')
+            ? cfg.abrirConferencia
+            : (cmd && cmd.abrirconferencia !== undefined ? cmd.abrirconferencia : undefined);
+        // Quando já foi enviado para assinatura via POST /conclusao/vista, não abre aba DOM por padrão;
+        // só abre se o botão exigir explicitamente abrirConferencia: 'sim'.
+        const deveAbrirConferencia = enviadoParaAssinatura
+            ? _sim(abrirConfRaw)
+            : (abrirConfRaw === undefined ? true : _sim(abrirConfRaw));
 
         return {
             ok: true,
@@ -1314,7 +1323,8 @@
             movimentos: movsLancados,
             assinarPendente: querAssinar,
             enviadoParaAssinatura,
-            urlConferencia: `${location.origin}/pjekz/processo/${idProc}/tarefa/${tarefaFinal.idTarefa}/${rotaConferencia}`,
+            urlConferencia: deveAbrirConferencia ? urlConferenciaDisponivel : null,
+            urlConferenciaDisponivel,
         };
     }
 
@@ -1355,9 +1365,22 @@
     async function executarGigs(cfg, idProc) {
         const tipo = _norm(cfg.tipo);
         if (tipo === 'lembrete') {
+            const tituloLembrete = String(cfg.tipo_atividade || cfg.nm_botao || 'Lembrete').trim();
+            const textoLembrete = String(cfg.observacao || '').trim();
+            const salvarAuto = cfg.salvar === undefined ? true : _sim(cfg.salvar);
+            if (salvarAuto) {
+                const resPostit = await criarPostit(idProc, tituloLembrete, textoLembrete);
+                return {
+                    ok: true,
+                    tipo: 'lembrete',
+                    via: 'api',
+                    titulo: tituloLembrete,
+                    id: resPostit && resPostit.data && resPostit.data.id,
+                };
+            }
             const btnPostit = document.querySelector('pje-icone-post-it button, button[aria-label*="Lembrete" i]');
             if (btnPostit) btnPostit.click();
-            return { ok: true, tipo: 'lembrete', aviso: 'Dialog de lembrete aberto (título: ' + (cfg.tipo_atividade || cfg.nm_botao) + ')' };
+            return { ok: true, tipo: 'lembrete', via: 'dom', aviso: 'Dialog de lembrete aberto (título: ' + tituloLembrete + ')' };
         }
 
         const idOJ = await _resolverIdOJ(idProc);
@@ -3166,7 +3189,9 @@
         const _recursoDe = (passo) => {
             const tp = _norm((passo.cfg && passo.cfg.acaoTipo) || passo.categoria);
             if (tp === 'autogigs') {
-                return _norm(passo.cfg && passo.cfg.tipo) === 'lembrete' ? 'barreira' : 'gigs';
+                const ehLembreteDom = _norm(passo.cfg && passo.cfg.tipo) === 'lembrete'
+                    && passo.cfg && passo.cfg.salvar !== undefined && !_sim(passo.cfg.salvar);
+                return ehLembreteDom ? 'barreira' : 'gigs';
             }
             if (tp === 'anexar') return 'anexar';
             if (tp === 'comunicacao') return 'comunicacao';
@@ -3239,7 +3264,13 @@
                 } else if (tipoPasso === 'autogigs') {
                     const tGigs = _norm(passo.cfg && passo.cfg.tipo);
                     if (tGigs === 'comentario') escoposRefresh.add('gigsComentarios');
-                    else if (tGigs !== 'lembrete') escoposRefresh.add('gigsAtividades');
+                    else if (tGigs === 'lembrete') {
+                        if (!passo.cfg || passo.cfg.salvar === undefined || _sim(passo.cfg.salvar)) {
+                            escoposRefresh.add('cabecalho');
+                        }
+                    } else {
+                        escoposRefresh.add('gigsAtividades');
+                    }
                 } else if (tipoPasso === 'variados' || tipoPasso === 'ferramentas') {
                     const nVar = _norm(passo.cfg && (passo.cfg.id || passo.cfg.nm_botao));
                     if (nVar.includes('fechar pagina')) temFecharPagina = true;

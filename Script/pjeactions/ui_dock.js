@@ -662,6 +662,11 @@
                 addField('descricao', 'Descrição do Documento', _mkInput(rascunho.descricao));
                 addField('sigilo', 'Sigilo', _mkSelect(rascunho.sigilo || 'nao', [{ value: 'nao', label: 'Não' }, { value: 'sim', label: 'Sim' }]));
                 addField('assinar', 'Assinar (flag)', _mkSelect(rascunho.assinar || 'nao', [{ value: 'nao', label: 'Não (apenas minutar)' }, { value: 'sim', label: 'Sim' }]));
+                addField('abrirConferencia', 'Aba pós-salvo', _mkSelect(rascunho.abrirConferencia || '', [
+                    { value: '', label: 'Padrão (só se não enviar p/ assinar)' },
+                    { value: 'nao', label: 'Nunca abrir aba (100% API)' },
+                    { value: 'sim', label: 'Sempre abrir aba de conferência' },
+                ]));
                 addField('juiz', 'Juiz (opcional)', _mkInput(rascunho.juiz));
                 addField('responsavel', 'Responsável (opcional)', _mkInput(rascunho.responsavel));
 
@@ -1657,6 +1662,18 @@
                     secao: 'pjetools', id: 'mod_debito', label: '💰 Débito', bg: '#17a2b8',
                     titulo: 'Registrar débito (PJeTools)',
                     fn: () => { prepBase(); (window.PjeRegistrarDebito && typeof window.PjeRegistrarDebito.executar === 'function') ? window.PjeRegistrarDebito.executar() : toast('Módulo Débito não carregado', '#dc3545'); },
+                },
+                {
+                    secao: 'pjetools', id: 'mod_alvara_elaborar', label: '⚖️ Alvará: Elaborar', bg: '#15803d',
+                    titulo: 'Analisar decisão aberta e preparar alvará (SISCONDJ / SIF)',
+                    fn: () => {
+                        prepBase();
+                        if (window.PjeAlvara && typeof window.PjeAlvara.abrir === 'function') {
+                            window.PjeAlvara.abrir();
+                        } else {
+                            toast('Módulo Alvará não carregado', '#dc3545');
+                        }
+                    },
                 },
                 {
                     secao: 'pjetools', id: 'mod_saldo', label: '🏦 Saldo Alvará', bg: '#1a7f37',

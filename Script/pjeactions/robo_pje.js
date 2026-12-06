@@ -627,6 +627,8 @@
                 { origem: 'modulo', id: 'mod_sisb_minuta', nome: 'Sisbajud: Minuta', label: '💸 Sisbajud: Minuta' },
                 { origem: 'modulo', id: 'mod_argos_nova', nome: 'Argos: Nova', label: '⚖️ Argos: Nova' },
                 { origem: 'modulo', id: 'mod_argos_poupa', nome: 'Argos: Poupa', label: '⚖️ Argos: Poupa' },
+                { origem: 'modulo', id: 'mod_alvara_elaborar', nome: 'Alvará: Elaborar', label: '⚖️ Alvará: Elaborar' },
+                { origem: 'modulo', id: 'mod_saldo', nome: 'Saldo Alvará', label: '🏦 Saldo Alvará' },
                 { origem: 'modulo', id: 'mod_debito', nome: 'Registrar Débito', label: '💰 Registrar Débito' },
                 { origem: 'modulo', id: 'mod_abrir_tarefa_rascunho', nome: 'Abrir tarefa do rascunho', label: '📂 Abrir tarefa do rascunho' },
             ],
@@ -670,6 +672,23 @@
                 case 'mod_sisb_minuta': window.PjeSisbajudAuto?.iniciarMinuta?.(); return { ok: true };
                 case 'mod_argos_nova': window.executarArgos?.(); return { ok: true };
                 case 'mod_argos_poupa': window.executarArgosPoupa?.(); return { ok: true };
+                case 'mod_alvara_elaborar':
+                    if (window.PjeAlvara && typeof window.PjeAlvara.abrir === 'function') {
+                        await window.PjeAlvara.abrir();
+                        return { ok: true };
+                    }
+                    throw new Error('Módulo Alvará não disponível');
+                case 'mod_saldo': {
+                    const btnSaldo = document.querySelector('#pjeactions-dock-root button[data-mod-id="mod_saldo"]');
+                    if (btnSaldo) { btnSaldo.click(); return { ok: true }; }
+                    if (window.Alv?.siscondj?.copiarSaldoProcesso) {
+                        const num = window.Alv.siscondj.numeroProcessoDaPagina?.();
+                        if (!num) throw new Error('Número do processo não encontrado');
+                        await window.Alv.siscondj.copiarSaldoProcesso(num);
+                        return { ok: true };
+                    }
+                    throw new Error('Módulo Saldo Alvará não disponível');
+                }
                 case 'mod_debito': window.PjeRegistrarDebito?.executar?.(); return { ok: true };
                 default: throw new Error(`Módulo desconhecido: ${acao.id}`);
             }

@@ -1761,6 +1761,15 @@
         const rotaConferencia = enviadoParaAssinatura
             ? (tarefaFinal.caminhoRecursoTarefa || 'assinar')
             : 'minutar';
+        const urlConferenciaDisponivel = `${location.origin}/pjekz/processo/${idProc}/tarefa/${tarefaFinal.idTarefa}/${rotaConferencia}`;
+        const abrirConfRaw = (cfg && cfg.abrirConferencia !== undefined && String(cfg.abrirConferencia).trim() !== '')
+            ? cfg.abrirConferencia
+            : (cmd && cmd.abrirconferencia !== undefined ? cmd.abrirconferencia : undefined);
+        // Quando já foi enviado para assinatura via POST /conclusao/vista, não abre aba DOM por padrão;
+        // só abre se o botão exigir explicitamente abrirConferencia: 'sim'.
+        const deveAbrirConferencia = enviadoParaAssinatura
+            ? _sim(abrirConfRaw)
+            : (abrirConfRaw === undefined ? true : _sim(abrirConfRaw));
 
         return {
             ok: true,
@@ -1771,7 +1780,8 @@
             movimentos: movsLancados,
             assinarPendente: querAssinar,
             enviadoParaAssinatura,
-            urlConferencia: `${location.origin}/pjekz/processo/${idProc}/tarefa/${tarefaFinal.idTarefa}/${rotaConferencia}`,
+            urlConferencia: deveAbrirConferencia ? urlConferenciaDisponivel : null,
+            urlConferenciaDisponivel,
         };
     }
 
@@ -1812,9 +1822,22 @@
     async function executarGigs(cfg, idProc) {
         const tipo = _norm(cfg.tipo);
         if (tipo === 'lembrete') {
+            const tituloLembrete = String(cfg.tipo_atividade || cfg.nm_botao || 'Lembrete').trim();
+            const textoLembrete = String(cfg.observacao || '').trim();
+            const salvarAuto = cfg.salvar === undefined ? true : _sim(cfg.salvar);
+            if (salvarAuto) {
+                const resPostit = await criarPostit(idProc, tituloLembrete, textoLembrete);
+                return {
+                    ok: true,
+                    tipo: 'lembrete',
+                    via: 'api',
+                    titulo: tituloLembrete,
+                    id: resPostit && resPostit.data && resPostit.data.id,
+                };
+            }
             const btnPostit = document.querySelector('pje-icone-post-it button, button[aria-label*="Lembrete" i]');
             if (btnPostit) btnPostit.click();
-            return { ok: true, tipo: 'lembrete', aviso: 'Dialog de lembrete aberto (título: ' + (cfg.tipo_atividade || cfg.nm_botao) + ')' };
+            return { ok: true, tipo: 'lembrete', via: 'dom', aviso: 'Dialog de lembrete aberto (título: ' + tituloLembrete + ')' };
         }
 
         const idOJ = await _resolverIdOJ(idProc);
@@ -3623,7 +3646,9 @@
         const _recursoDe = (passo) => {
             const tp = _norm((passo.cfg && passo.cfg.acaoTipo) || passo.categoria);
             if (tp === 'autogigs') {
-                return _norm(passo.cfg && passo.cfg.tipo) === 'lembrete' ? 'barreira' : 'gigs';
+                const ehLembreteDom = _norm(passo.cfg && passo.cfg.tipo) === 'lembrete'
+                    && passo.cfg && passo.cfg.salvar !== undefined && !_sim(passo.cfg.salvar);
+                return ehLembreteDom ? 'barreira' : 'gigs';
             }
             if (tp === 'anexar') return 'anexar';
             if (tp === 'comunicacao') return 'comunicacao';
@@ -3696,7 +3721,13 @@
                 } else if (tipoPasso === 'autogigs') {
                     const tGigs = _norm(passo.cfg && passo.cfg.tipo);
                     if (tGigs === 'comentario') escoposRefresh.add('gigsComentarios');
-                    else if (tGigs !== 'lembrete') escoposRefresh.add('gigsAtividades');
+                    else if (tGigs === 'lembrete') {
+                        if (!passo.cfg || passo.cfg.salvar === undefined || _sim(passo.cfg.salvar)) {
+                            escoposRefresh.add('cabecalho');
+                        }
+                    } else {
+                        escoposRefresh.add('gigsAtividades');
+                    }
                 } else if (tipoPasso === 'variados' || tipoPasso === 'ferramentas') {
                     const nVar = _norm(passo.cfg && (passo.cfg.id || passo.cfg.nm_botao));
                     if (nVar.includes('fechar pagina')) temFecharPagina = true;
@@ -4767,6 +4798,11 @@
                 addField('descricao', 'Descrição do Documento', _mkInput(rascunho.descricao));
                 addField('sigilo', 'Sigilo', _mkSelect(rascunho.sigilo || 'nao', [{ value: 'nao', label: 'Não' }, { value: 'sim', label: 'Sim' }]));
                 addField('assinar', 'Assinar (flag)', _mkSelect(rascunho.assinar || 'nao', [{ value: 'nao', label: 'Não (apenas minutar)' }, { value: 'sim', label: 'Sim' }]));
+                addField('abrirConferencia', 'Aba pós-salvo', _mkSelect(rascunho.abrirConferencia || '', [
+                    { value: '', label: 'Padrão (só se não enviar p/ assinar)' },
+                    { value: 'nao', label: 'Nunca abrir aba (100% API)' },
+                    { value: 'sim', label: 'Sempre abrir aba de conferência' },
+                ]));
                 addField('juiz', 'Juiz (opcional)', _mkInput(rascunho.juiz));
                 addField('responsavel', 'Responsável (opcional)', _mkInput(rascunho.responsavel));
 
@@ -5762,6 +5798,18 @@
                     secao: 'pjetools', id: 'mod_debito', label: '💰 Débito', bg: '#17a2b8',
                     titulo: 'Registrar débito (PJeTools)',
                     fn: () => { prepBase(); (window.PjeRegistrarDebito && typeof window.PjeRegistrarDebito.executar === 'function') ? window.PjeRegistrarDebito.executar() : toast('Módulo Débito não carregado', '#dc3545'); },
+                },
+                {
+                    secao: 'pjetools', id: 'mod_alvara_elaborar', label: '⚖️ Alvará: Elaborar', bg: '#15803d',
+                    titulo: 'Analisar decisão aberta e preparar alvará (SISCONDJ / SIF)',
+                    fn: () => {
+                        prepBase();
+                        if (window.PjeAlvara && typeof window.PjeAlvara.abrir === 'function') {
+                            window.PjeAlvara.abrir();
+                        } else {
+                            toast('Módulo Alvará não carregado', '#dc3545');
+                        }
+                    },
                 },
                 {
                     secao: 'pjetools', id: 'mod_saldo', label: '🏦 Saldo Alvará', bg: '#1a7f37',
@@ -10707,6 +10755,8 @@
                 { origem: 'modulo', id: 'mod_sisb_minuta', nome: 'Sisbajud: Minuta', label: '💸 Sisbajud: Minuta' },
                 { origem: 'modulo', id: 'mod_argos_nova', nome: 'Argos: Nova', label: '⚖️ Argos: Nova' },
                 { origem: 'modulo', id: 'mod_argos_poupa', nome: 'Argos: Poupa', label: '⚖️ Argos: Poupa' },
+                { origem: 'modulo', id: 'mod_alvara_elaborar', nome: 'Alvará: Elaborar', label: '⚖️ Alvará: Elaborar' },
+                { origem: 'modulo', id: 'mod_saldo', nome: 'Saldo Alvará', label: '🏦 Saldo Alvará' },
                 { origem: 'modulo', id: 'mod_debito', nome: 'Registrar Débito', label: '💰 Registrar Débito' },
                 { origem: 'modulo', id: 'mod_abrir_tarefa_rascunho', nome: 'Abrir tarefa do rascunho', label: '📂 Abrir tarefa do rascunho' },
             ],
@@ -10750,6 +10800,23 @@
                 case 'mod_sisb_minuta': window.PjeSisbajudAuto?.iniciarMinuta?.(); return { ok: true };
                 case 'mod_argos_nova': window.executarArgos?.(); return { ok: true };
                 case 'mod_argos_poupa': window.executarArgosPoupa?.(); return { ok: true };
+                case 'mod_alvara_elaborar':
+                    if (window.PjeAlvara && typeof window.PjeAlvara.abrir === 'function') {
+                        await window.PjeAlvara.abrir();
+                        return { ok: true };
+                    }
+                    throw new Error('Módulo Alvará não disponível');
+                case 'mod_saldo': {
+                    const btnSaldo = document.querySelector('#pjeactions-dock-root button[data-mod-id="mod_saldo"]');
+                    if (btnSaldo) { btnSaldo.click(); return { ok: true }; }
+                    if (window.Alv?.siscondj?.copiarSaldoProcesso) {
+                        const num = window.Alv.siscondj.numeroProcessoDaPagina?.();
+                        if (!num) throw new Error('Número do processo não encontrado');
+                        await window.Alv.siscondj.copiarSaldoProcesso(num);
+                        return { ok: true };
+                    }
+                    throw new Error('Módulo Saldo Alvará não disponível');
+                }
                 case 'mod_debito': window.PjeRegistrarDebito?.executar?.(); return { ok: true };
                 default: throw new Error(`Módulo desconhecido: ${acao.id}`);
             }
@@ -37966,7 +38033,7 @@ window.SisbRelatorios = {
 })();
 ;
 
-// ═══ [alv.user.js] ═══
+// ═══ [Script/alvara/entry.js] ═══
 (function () {
     'use strict';
 
@@ -38285,6 +38352,10 @@ window.SisbRelatorios = {
         document.getElementById(OVERLAY_ID)?.remove();
     }
 
+    function isHostedByPjeActions() {
+        return Boolean(window.__pjeActionsHost || window.PjeActionsApi || window.PjeActionsUI);
+    }
+
     function iniciar() {
         if (window.top !== window.self) {
             logDiagnostico(
@@ -38300,7 +38371,11 @@ window.SisbRelatorios = {
             }
 
             if (isPaginaDetalhe()) {
-                criarBotao();
+                if (!isHostedByPjeActions()) {
+                    criarBotao();
+                } else {
+                    removerElementosDaPagina();
+                }
             } else if (isPaginaSiscondj()) {
                 Alv.siscondj?.iniciarPainelSiscondj?.();
                 Alv.siscondj?.iniciarAutomacaoSiscondj?.();
@@ -38316,13 +38391,20 @@ window.SisbRelatorios = {
 
         iniciarQuandoPossivel();
 
+        // Quando integrado ao PJeActions em /detalhe, o acionamento fica dentro do modal
+        // (aba Módulos → Alvará: Elaborar), evitando injetar botão verde solto nos Comentários
+        // e evitando MutationObserver/setInterval desnecessários no DOM do PJe.
+        if (isHostedByPjeActions() && !isPaginaSiscondj() && !isPaginaSif()) {
+            return;
+        }
+
         const observer = new MutationObserver(() => {
             if (!document.body) {
                 return;
             }
 
             if (isPaginaDetalhe()) {
-                criarBotao();
+                if (!isHostedByPjeActions()) criarBotao();
             } else if (isPaginaSiscondj()) {
                 Alv.siscondj?.iniciarPainelSiscondj?.();
                 Alv.siscondj?.iniciarAutomacaoSiscondj?.();

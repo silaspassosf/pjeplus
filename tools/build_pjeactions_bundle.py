@@ -67,7 +67,7 @@ SOURCES: list[str] = [
     "Script/alvara/preenchimento_sif.js",
     "Script/alvara/minuta.js",
     "Script/alvara/saldo_extracao.js",
-    "alv.user.js",
+    "Script/alvara/entry.js",
     "Script/modules/carta/carta.js",
     "Script/modules/simba/simba.js",
     "Script/modules/debito/registrar_debito.js",

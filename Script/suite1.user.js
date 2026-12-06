@@ -101,7 +101,7 @@
 //    window.PjeAlvara. Sem ele, o painel do Suite1 não tem o que chamar.
 //    ORDEM IMPORTA: vem depois do pool acima, pois o corpo lê
 //    Alv.extracao / Alv.estado / Alv.minuta / Alv.siscon no top-level.
-// @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/alv.user.js
+// @require      https://raw.githubusercontent.com/silaspassosf/pjeplus/main/Script/alvara/entry.js
 
 // -- MÓDULO 2 — Argos (botão "Nova Pesquisa" no ARGOS a partir do processo)
 //    Rota /argos/*: tem boot PRÓPRIO (window.executarArgos + _boot que lê o

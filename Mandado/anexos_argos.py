@@ -393,10 +393,9 @@ def tratar_anexos_argos(driver: Any, documentos_sequenciais: List[Any], log: boo
                 if log:
                     logger.info(f'[ARGOS][ANEXOS]  [OK] Sigilo inserido: {tipo.upper()}')
             else:
-                anexos_com_sigilo.append((anexo, tipo))
-                sigilo_anexos[tipo] = "sim"
+                sigilo_anexos[tipo] = "nao"
                 if log:
-                    logger.info(f'[ARGOS][ANEXOS]  [OK] Sigilo mantido/detectado: {tipo.upper()}')
+                    logger.warning(f'[ARGOS][ANEXOS]  [WARN] Falha ao inserir sigilo (fail-closed): {tipo.upper()}')
 
             try:
                 inp_cb = espera.elemento(anexo, 'mat-checkbox input[type="checkbox"]', teto=0.4)

@@ -69,6 +69,7 @@ PEC/clipboard.txt
 # Artefatos SISBAJUD com dados de partes processuais (CPF/nomes de executados)
 **/sisbajud_conciso_ultimo.txt
 **/sisbajud_conciso*.txt
+SISB/relatorio_sisbajud.*
 
 # Telemetria de execucao por maquina (nao e codigo nem fixture)
 Play/medicoes/

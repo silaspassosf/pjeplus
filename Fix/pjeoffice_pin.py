@@ -176,6 +176,15 @@ def _preencher_dialog_hwnd(hwnd: int, pin: str, stop_event: threading.Event) -> 
         return False
 
     fg_atual = int(user32.GetForegroundWindow())
+    if fg_atual != int(hwnd) or not user32.IsWindowVisible(hwnd):
+        logger.warning(
+            "[PJEOFFICE_PIN][ABORT] Janela alvo nao esta em foco (fg=%d, alvo=%d) — "
+            "abortando SendInput para nao digitar o PIN em janela alheia.",
+            fg_atual,
+            hwnd,
+        )
+        return False
+
     enviados = _send_unicode_text_e_enter(pin)
     logger.info(
         "[PJEOFFICE_PIN] SendInput concluído: eventos=%d/%d | fg=%d (alvo=%d)",

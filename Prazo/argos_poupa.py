@@ -145,11 +145,23 @@ def _sigla_pesquisa(t: Dict[str, Any], incluir_ano: bool = False) -> str:
     return base
 
 
+_NOMES_RESERVADOS_WINDOWS = frozenset(
+    {"CON", "PRN", "AUX", "NUL"}
+    | {f"COM{i}" for i in range(1, 10)}
+    | {f"LPT{i}" for i in range(1, 10)}
+)
+
+
 def _sanitizar_nome_arquivo(nome: str) -> str:
-    limpo = re.sub(r'[\\/:*?"<>|]+', " ", str(nome or "documento"))
-    limpo = re.sub(r"\s+", " ", limpo).strip().rstrip(".")
+    limpo = re.sub(r'[\x00-\x1f\\/:*?"<>|]+', " ", str(nome or ""))
+    limpo = re.sub(r"\s+", " ", limpo).strip().strip(".")
+    if not limpo:
+        return "anexo"
+    base = limpo.split(".", 1)[0].strip().upper()
+    if base in _NOMES_RESERVADOS_WINDOWS:
+        limpo = f"_{limpo}"
     if len(limpo) > 180:
-        limpo = limpo[:177].strip() + "..."
+        limpo = limpo[:177].strip().rstrip(".") + "..."
     return limpo
 
 

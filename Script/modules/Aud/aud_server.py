@@ -14,6 +14,7 @@ Uso: py aud_server.py
 
 import sys, os, json, time, threading, webbrowser, subprocess
 from pathlib import Path
+from urllib.parse import urlparse
 from flask import Flask, request, jsonify, send_from_directory
 
 # ── Playwright ────────────────────────────────────────────────
@@ -140,6 +141,28 @@ def _inject_html(html_content):
 
 # ── Rotas Flask ───────────────────────────────────────────────
 
+def _origem_permitida(origin: str) -> bool:
+    """Permite apenas origens localhost, 127.0.0.1 ou *.jus.br."""
+    if not origin:
+        return True
+    try:
+        parsed = urlparse(origin)
+    except Exception:
+        return False
+    if parsed.scheme not in ("http", "https"):
+        return False
+    host = (parsed.hostname or "").lower()
+    if host in ("localhost", "127.0.0.1"):
+        return True
+    return host.endswith(".jus.br") and len(host) > len(".jus.br")
+
+@app.before_request
+def _validar_origin_post():
+    if request.method == "POST":
+        origin = request.headers.get("Origin")
+        if origin and not _origem_permitida(origin):
+            return jsonify({"ok": False, "error": "Origem não permitida"}), 403
+
 @app.route("/")
 def index():
     return send_from_directory(str(BASE_DIR), "aud_ui.html")
@@ -147,7 +170,11 @@ def index():
 @app.route("/inject", methods=["POST"])
 def inject():
     """Recebe HTML da UI e injeta no Chrome."""
-    data = request.get_json(force=True)
+    if not request.is_json:
+        return jsonify({"ok": False, "error": "Content-Type deve ser application/json"}), 415
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"ok": False, "error": "JSON inválido"}), 400
     html = data.get("html", "")
     if not html:
         return jsonify({"ok": False, "error": "HTML vazio"}), 400

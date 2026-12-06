@@ -1,5 +1,14 @@
 import * as vscode from 'vscode';
+import * as path from 'path';
+import { execFile } from 'child_process';
 import { ErrorInfo } from './terminalErrorDetector';
+
+interface CompilationCommand {
+    executable: string;
+    args: string[];
+    kind: 'python' | 'node' | 'tsc' | 'ahk';
+    staticMessage?: string;
+}
 
 export interface CompilationResult {
     success: boolean;
@@ -49,40 +58,69 @@ export class AutoCompiler {
         }
     }
     
-    private getCompilationCommands(filePath: string, fileExtension?: string): string[] {
-        const commands: string[] = [];
+    private getCompilationCommands(filePath: string, fileExtension?: string): CompilationCommand[] {
+        const commands: CompilationCommand[] = [];
         
         switch (fileExtension) {
             case 'py':
-                // Python: syntax check primeiro, depois validação
-                commands.push(`python -m py_compile "${filePath}"`);
-                commands.push(`python -c "import ast; ast.parse(open('${filePath}').read())"`);
+                // Python: syntax check primeiro, depois validação via sys.argv (sem interpolação)
+                commands.push({
+                    executable: 'python',
+                    args: ['-m', 'py_compile', filePath],
+                    kind: 'python'
+                });
+                commands.push({
+                    executable: 'python',
+                    args: [
+                        '-c',
+                        'import ast, sys; ast.parse(open(sys.argv[1], encoding="utf-8").read())',
+                        filePath
+                    ],
+                    kind: 'python'
+                });
                 break;
                 
             case 'js':
                 // JavaScript: Node.js syntax check
-                commands.push(`node --check "${filePath}"`);
+                commands.push({
+                    executable: 'node',
+                    args: ['--check', filePath],
+                    kind: 'node'
+                });
                 break;
                 
             case 'ts':
-                // TypeScript: tsc compilation
-                commands.push(`npx tsc --noEmit "${filePath}"`);
+                // TypeScript: tsc compilation via node sem shell
+                commands.push({
+                    executable: 'node',
+                    args: [
+                        '-e',
+                        "const tsc = require.resolve('typescript/bin/tsc'); process.argv = [process.execPath, tsc, '--noEmit', process.argv[1]]; require(tsc);",
+                        filePath
+                    ],
+                    kind: 'tsc'
+                });
                 break;
                 
             case 'ahk':
-                // AutoHotkey: basic syntax validation (if available)
-                commands.push(`echo "AutoHotkey file: ${filePath} - validação manual necessária"`);
+                // AutoHotkey: validação manual sem invocar shell
+                commands.push({
+                    executable: '',
+                    args: [],
+                    kind: 'ahk',
+                    staticMessage: `AutoHotkey file: ${filePath} - validação manual necessária`
+                });
                 break;
         }
         
         return commands;
     }
     
-    private async executeCommands(commands: string[]): Promise<Array<{success: boolean, output: string, errors: ErrorInfo[]}>> {
+    private async executeCommands(commands: CompilationCommand[]): Promise<Array<{success: boolean, output: string, errors: ErrorInfo[]}>> {
         const results = [];
         
         for (const command of commands) {
-            const result = await this.executePowerShellCommand(command);
+            const result = await this.executeCommand(command);
             results.push(result);
             
             // Se falhou, não executa os próximos comandos
@@ -94,50 +132,36 @@ export class AutoCompiler {
         return results;
     }
     
-    private async executePowerShellCommand(command: string): Promise<{success: boolean, output: string, errors: ErrorInfo[]}> {
+    private async executeCommand(command: CompilationCommand): Promise<{success: boolean, output: string, errors: ErrorInfo[]}> {
+        if (command.staticMessage !== undefined) {
+            return {
+                success: true,
+                output: command.staticMessage,
+                errors: []
+            };
+        }
+
         return new Promise((resolve) => {
-            // Create a unique terminal for this compilation
-            const terminalName = `AutoCompile-${Date.now()}`;
-            const terminal = vscode.window.createTerminal({
-                name: terminalName,
-                shellPath: 'powershell.exe'
-            });
-            
-            let completed = false;
-            let output = '';
-            
-            // Send command to terminal
-            terminal.sendText(command);
-            terminal.sendText(`Write-Host "COMPILATION_COMPLETE_${Date.now()}"`);
-            
-            // Simulate terminal monitoring (in a real extension, you'd use proper terminal API)
-            const timeout = setTimeout(() => {
-                if (!completed) {
-                    completed = true;
-                    terminal.dispose();
-                    
-                    // Parse output for errors
-                    const errors = this.parseCommandOutput(output, command);
-                    const success = errors.length === 0 && !output.includes('Error') && !output.includes('error');
-                    
+            execFile(
+                command.executable,
+                command.args,
+                { shell: false, timeout: 8000, windowsHide: true },
+                (error, stdout, stderr) => {
+                    const output = [stdout, stderr].filter(Boolean).join('\n').trim();
+                    const errors = this.parseCommandOutput(output, command.kind);
+                    const success = !error && errors.length === 0;
+
                     resolve({
-                        success: success,
-                        output: output || 'Comando executado com sucesso',
-                        errors: errors
+                        success,
+                        output: output || (error ? error.message : 'Comando executado com sucesso'),
+                        errors
                     });
                 }
-            }, 8000); // Wait up to 8 seconds
-            
-            // Cleanup
-            setTimeout(() => {
-                if (terminal) {
-                    terminal.dispose();
-                }
-            }, 10000);
+            );
         });
     }
     
-    private parseCommandOutput(output: string, command: string): ErrorInfo[] {
+    private parseCommandOutput(output: string, kind: CompilationCommand['kind']): ErrorInfo[] {
         const errors: ErrorInfo[] = [];
         const lines = output.split('\n');
         
@@ -145,7 +169,7 @@ export class AutoCompiler {
             const line = lines[i];
             
             // Python errors
-            if (command.includes('python')) {
+            if (kind === 'python') {
                 const pythonError = this.parsePythonError(line, lines, i);
                 if (pythonError) {
                     errors.push(pythonError);
@@ -153,7 +177,7 @@ export class AutoCompiler {
             }
             
             // JavaScript/Node errors
-            if (command.includes('node')) {
+            if (kind === 'node') {
                 const jsError = this.parseJavaScriptError(line);
                 if (jsError) {
                     errors.push(jsError);
@@ -161,7 +185,7 @@ export class AutoCompiler {
             }
             
             // TypeScript errors
-            if (command.includes('tsc')) {
+            if (kind === 'tsc') {
                 const tsError = this.parseTypeScriptError(line);
                 if (tsError) {
                     errors.push(tsError);
@@ -296,28 +320,57 @@ export class AutoCompiler {
         }
     }
     
+    private isPathWithinWorkspace(candidatePath: string): boolean {
+        const trimmed = candidatePath.trim();
+        if (!trimmed || trimmed.startsWith('\\\\') || trimmed.startsWith('//')) {
+            return false;
+        }
+        const folders = vscode.workspace.workspaceFolders;
+        if (!folders || folders.length === 0) {
+            return false;
+        }
+        const resolvedTarget = path.resolve(trimmed);
+        const isWin = process.platform === 'win32';
+        const normalizedTarget = isWin ? resolvedTarget.toLowerCase() : resolvedTarget;
+
+        return folders.some(folder => {
+            const resolvedFolder = path.resolve(folder.uri.fsPath);
+            const normalizedFolder = isWin ? resolvedFolder.toLowerCase() : resolvedFolder;
+            const folderPrefix = normalizedFolder.endsWith(path.sep)
+                ? normalizedFolder
+                : normalizedFolder + path.sep;
+            return normalizedTarget === normalizedFolder || normalizedTarget.startsWith(folderPrefix);
+        });
+    }
+
     private async focusOnFirstError(error: ErrorInfo): Promise<void> {
         try {
             const workspaceFolder = vscode.workspace.workspaceFolders?.[0];
             if (!workspaceFolder) return;
 
-            let targetFile: vscode.Uri | undefined;
-
-            // Try to find the file
-            if (error.file.includes('/') || error.file.includes('\\')) {
-                try {
-                    targetFile = vscode.Uri.file(error.file);
-                } catch {
-                    const relativePath = error.file.replace(/^.*[\\\/]/, '');
-                    const files = await vscode.workspace.findFiles(`**/${relativePath}`);
-                    targetFile = files[0];
-                }
-            } else {
-                const files = await vscode.workspace.findFiles(`**/${error.file}`);
-                targetFile = files[0];
+            const rawFile = (error.file || '').trim();
+            if (!rawFile || rawFile.startsWith('\\\\') || rawFile.startsWith('//')) {
+                return;
             }
 
-            if (targetFile) {
+            let targetFile: vscode.Uri | undefined;
+
+            // Try to find the file within the workspace
+            if (rawFile.includes('/') || rawFile.includes('\\')) {
+                const resolved = path.isAbsolute(rawFile)
+                    ? path.resolve(rawFile)
+                    : path.resolve(workspaceFolder.uri.fsPath, rawFile);
+                if (this.isPathWithinWorkspace(resolved)) {
+                    targetFile = vscode.Uri.file(resolved);
+                }
+            } else {
+                const files = await vscode.workspace.findFiles(`**/${rawFile}`);
+                if (files[0] && this.isPathWithinWorkspace(files[0].fsPath)) {
+                    targetFile = files[0];
+                }
+            }
+
+            if (targetFile && this.isPathWithinWorkspace(targetFile.fsPath)) {
                 const document = await vscode.workspace.openTextDocument(targetFile);
                 const editor = await vscode.window.showTextDocument(document);
 

@@ -198,16 +198,59 @@ def extrair_pdf(driver, log=True):
             logger.error("ERRO em extrair_pdf: %s: %s", type(e).__name__, e)
         return None
 
+def _url_jus_br_valida(url: str, host_esperado: Optional[str] = None) -> bool:
+    """Valida que *url* usa HTTPS e aponta para hostname exato ou sufixo .jus.br."""
+    if not url or not isinstance(url, str):
+        return False
+    try:
+        parsed = urlparse(url.strip())
+    except Exception:
+        return False
+    if parsed.scheme != 'https':
+        return False
+    if parsed.username is not None or parsed.password is not None:
+        return False
+    host = (parsed.hostname or '').lower().rstrip('.')
+    if not host:
+        return False
+    if not (host == 'jus.br' or host.endswith('.jus.br')):
+        return False
+    if host_esperado:
+        esp = host_esperado.split(':')[0].lower().rstrip('.')
+        if esp and host != esp and not host.endswith('.jus.br'):
+            return False
+    return True
+
+
+def _aplicar_cookies_driver_sessao(sess: requests.Session, driver) -> None:
+    """Transfere cookies do driver para requests.Session preservando domain, path e secure."""
+    try:
+        fallback_host = (urlparse(getattr(driver, 'current_url', '') or '').hostname or '').lower().rstrip('.')
+    except Exception:
+        fallback_host = ''
+    try:
+        cookies = driver.get_cookies() or []
+    except Exception as e:
+        logger.error("ERRO em _aplicar_cookies_driver_sessao: %s: %s", type(e).__name__, e)
+        return
+    for c in cookies:
+        nome = c.get('name')
+        valor = c.get('value')
+        if not nome or valor is None:
+            continue
+        domain = c.get('domain') or fallback_host
+        if not domain:
+            continue
+        kwargs = {
+            'domain': domain,
+            'path': c.get('path') or '/',
+            'secure': bool(c.get('secure', True)),
+        }
+        sess.cookies.set(nome, valor, **kwargs)
+
+
 def extrair_dados_processo(driver, caminho_json='dadosatuais.json', debug=False):
     """Extrai dados do processo via API do PJe (TRT2), seguindo a mesma lógica da extensão MaisPje."""
-    def get_cookies_dict(driver):
-        try:
-            cookies = driver.get_cookies()
-            return {c['name']: c['value'] for c in cookies}
-        except Exception as e:
-            logger.error("ERRO em get_cookies_dict: %s: %s", type(e).__name__, e)
-            return {}
-
     def extrair_numero_processo_url(driver):
         """Extrai número do processo da URL ou do elemento clipboard"""
         url = driver.current_url
@@ -259,13 +302,15 @@ def extrair_dados_processo(driver, caminho_json='dadosatuais.json', debug=False)
                 logger.debug('[extrair.py] Erro ao obter dados via API: %s', e)
         return None
 
-    cookies = get_cookies_dict(driver)
     numero_processo = extrair_numero_processo_url(driver)
     trt_host = extrair_trt_host(driver)
 
+    if not _url_jus_br_valida(f'https://{trt_host}/'):
+        logger.warning('[extrair.py] Host alvo rejeitado (nao e .jus.br): %s', trt_host)
+        return {}
+
     sess = requests.Session()
-    for k, v in cookies.items():
-        sess.cookies.set(k, v)
+    _aplicar_cookies_driver_sessao(sess, driver)
     sess.headers.update({
         "Accept": "application/json, text/plain, */*",
         "Content-Type": "application/json",
@@ -627,10 +672,11 @@ def _extrair_via_pdf_viewer(driver, timeout, debug=False):
                 if pdf_url.startswith('/'):
                     from urllib.parse import urljoin
                     pdf_url = urljoin(driver.current_url, pdf_url)
-                import requests
+                if not _url_jus_br_valida(pdf_url):
+                    logger.warning('[EXTRAIR_DIRETO] URL de PDF rejeitada por politica de host (.jus.br HTTPS): %s', pdf_url)
+                    return None
                 sess = requests.Session()
-                for c in driver.get_cookies():
-                    sess.cookies.set(c['name'], c['value'])
+                _aplicar_cookies_driver_sessao(sess, driver)
                 resp = sess.get(pdf_url, timeout=timeout)
                 if resp.status_code == 200 and resp.content and resp.content.startswith(b'%PDF'):
                     from Mandado.apoio_fluxos import _extrair_texto_pdf_bytes

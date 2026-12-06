@@ -13,7 +13,7 @@ import os
 import re
 import threading
 from datetime import datetime
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, parse_qsl, urlparse, urlunparse
 
 _MONITOR_ATIVO = None
 _LOCK = threading.Lock()
@@ -24,9 +24,73 @@ _EXTENSOES_IGNORAR = (
 )
 
 _CHAVES_SENSIVEIS = (
-    "senha", "chave", "password", "passwd", "secret", "token",
-    "authorization", "cookie", "set-cookie", "otp", "totp", "pin",
+    "senha", "chave", "password", "passwd", "secret", "client_secret",
+    "token", "refresh_token", "access_token", "id_token",
+    "authorization", "cookie", "set-cookie", "xsrf", "csrf",
+    "otp", "totp", "pin", "cpf",
 )
+
+_RE_JWT_OU_SEGREDO = re.compile(r"^eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*$")
+_RE_TEXTO_SENSIVEL = re.compile(
+    r"(?i)\b(password|passwd|senha|refresh_token|access_token|id_token|client_secret|"
+    r"token|totp|otp|cpf|pin|secret|authorization|cookie|x-xsrf-token)\b(\s*[=:]\s*)([^\s&;\"']+)"
+)
+
+
+def _eh_chave_sensivel(chave: str) -> bool:
+    kl = str(chave or "").lower()
+    return any(s in kl for s in _CHAVES_SENSIVEIS)
+
+
+def _sanitizar_url(url: str) -> str:
+    if not url:
+        return ""
+    try:
+        parsed = urlparse(url)
+        if not parsed.query:
+            return url[:260]
+        pares = parse_qsl(parsed.query, keep_blank_values=True)
+        sanitizados = []
+        for k, v in pares:
+            if _eh_chave_sensivel(k) or _RE_JWT_OU_SEGREDO.match(v or ""):
+                sanitizados.append(f"{k}=<redacted>")
+            else:
+                sanitizados.append(f"{k}={v[:60]}")
+        nova_query = "&".join(sanitizados)
+        return urlunparse(parsed._replace(query=nova_query, fragment=""))[:260]
+    except Exception:
+        return url.split("?", 1)[0][:260]
+
+
+def _sanitizar_payload(raw_post: str, content_type: str = ""):
+    if not raw_post:
+        return None
+    try:
+        return _sanitizar_obj(json.loads(raw_post))
+    except Exception:
+        pass
+
+    ctype = (content_type or "").lower()
+    texto = str(raw_post)
+    if "application/x-www-form-urlencoded" in ctype or (
+        "=" in texto and not texto.lstrip().startswith(("<", "{", "["))
+    ):
+        try:
+            pares = parse_qsl(texto, keep_blank_values=True)
+            if pares:
+                partes = []
+                for k, v in pares[:30]:
+                    if _eh_chave_sensivel(k) or _RE_JWT_OU_SEGREDO.match(v or ""):
+                        partes.append(f"{k}=<redacted>")
+                    else:
+                        partes.append(f"{k}={v[:80]}")
+                return "&".join(partes)[:300]
+        except Exception:
+            pass
+
+    mascarado = _RE_TEXTO_SENSIVEL.sub(r"\1\2<redacted>", texto)
+    mascarado = re.sub(r"(?i)(Bearer\s+)[A-Za-z0-9._-]+", r"\1<redacted>", mascarado)
+    return mascarado[:300]
 
 _HEADERS_PADRAO_IGNORAR = {
     "accept", "accept-encoding", "accept-language", "cache-control",
@@ -144,12 +208,12 @@ def _filtrar_headers(headers: dict) -> dict:
         kl = str(k).lower()
         if kl in _HEADERS_PADRAO_IGNORAR:
             continue
-        if any(s in kl for s in _CHAVES_SENSIVEIS):
+        if _eh_chave_sensivel(kl):
             if kl == "authorization" and isinstance(v, str) and v.lower().startswith("bearer "):
                 out[k] = "Bearer <redacted>"
             else:
                 out[k] = "<redacted>"
-        elif kl in ("content-type", "cpf", "x-requested-with") or kl.startswith("x-"):
+        elif kl in ("content-type", "x-requested-with") or kl.startswith("x-"):
             out[k] = str(v)[:120]
     return out
 
@@ -226,23 +290,23 @@ class MonitorAPI:
             except Exception:
                 pass
 
+            req_headers = {}
+            req_ctype = ""
+            try:
+                raw_req_headers = req.headers or {}
+                req_ctype = str(raw_req_headers.get("content-type") or raw_req_headers.get("Content-Type") or "")
+                req_headers = _filtrar_headers(raw_req_headers)
+            except Exception:
+                pass
+
             req_payload = None
             if method in ("POST", "PUT", "PATCH", "DELETE"):
                 try:
                     raw_post = req.post_data
                     if raw_post:
-                        try:
-                            req_payload = _sanitizar_obj(json.loads(raw_post))
-                        except Exception:
-                            req_payload = str(raw_post)[:300]
+                        req_payload = _sanitizar_payload(raw_post, content_type=req_ctype)
                 except Exception:
                     pass
-
-            req_headers = {}
-            try:
-                req_headers = _filtrar_headers(req.headers)
-            except Exception:
-                pass
 
             res_shape = ""
             try:
@@ -266,7 +330,7 @@ class MonitorAPI:
                         "count": 0,
                         "statuses": {},
                         "telas": [],
-                        "example_url": url[:260],
+                        "example_url": _sanitizar_url(url),
                         "req_headers": req_headers,
                         "req_payload": req_payload,
                         "res_shape": res_shape,

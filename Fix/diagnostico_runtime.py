@@ -112,7 +112,15 @@ import re as _re_log
 
 _RE_CPF = _re_log.compile(r'\b\d{3}\.?\d{3}\.?\d{3}-?\d{2}\b')
 _RE_CNPJ = _re_log.compile(r'\b\d{2}\.?\d{3}\.?\d{3}/?\d{4}-?\d{2}\b')
-_RE_TOKEN = _re_log.compile(r'(?i)(token|bearer|password|senha|jwt)[:=]\s*([^\s,;]+)')
+_RE_TOKEN = _re_log.compile(
+    r'(?i)\b(?:(bearer)\s+(?:[A-Za-z0-9\-._~+/]+=*)|(token|bearer|password|senha|jwt|chave|otp|pin)\s*[:=]\s*(?:[^\s,;]+))'
+)
+
+
+def _mascarar_token(match) -> str:
+    if match.group(1):
+        return f'{match.group(1)} [OCULTADO]'
+    return f'{match.group(2)}=[OCULTADO]'
 
 
 def sanitizar_dados_sensiveis(texto: str) -> str:
@@ -121,7 +129,7 @@ def sanitizar_dados_sensiveis(texto: str) -> str:
         return ''
     t = _RE_CPF.sub('[CPF_OCULTADO]', str(texto))
     t = _RE_CNPJ.sub('[CNPJ_OCULTADO]', t)
-    t = _RE_TOKEN.sub(r'\1=[OCULTADO]', t)
+    t = _RE_TOKEN.sub(_mascarar_token, t)
     return t
 
 

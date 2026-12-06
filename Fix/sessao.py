@@ -105,9 +105,12 @@ def obter_totp_sisbajud() -> Optional[str]:
         return None
     return gerar_totp(secret)
 
-def login_manual(driver, aguardar_url_painel=True, usar_credenciais=True):
+def login_manual(driver, aguardar_url_painel=True, usar_credenciais=True, usar_cookies=None):
     """Login manual: navega para login e aguarda usuário fazer login."""
-    if verificar_e_aplicar_cookies(driver, usar_credenciais=usar_credenciais):
+    if usar_cookies is None:
+        usar_cookies = bool(usar_credenciais)
+
+    if usar_cookies and verificar_e_aplicar_cookies(driver, usar_credenciais=usar_credenciais):
         if SALVAR_COOKIES_AUTOMATICO:
             salvar_cookies_sessao(driver, info_extra='cookies_reutilizados')
         return True
@@ -126,7 +129,7 @@ def login_manual(driver, aguardar_url_painel=True, usar_credenciais=True):
                 if any(cur.startswith(u) if u.startswith('http') else u in cur
                        for u in _urls_validas):
                     logger.debug('[LOGIN_MANUAL] Painel detectado, login realizado')
-                    if SALVAR_COOKIES_AUTOMATICO:
+                    if usar_cookies and SALVAR_COOKIES_AUTOMATICO:
                         salvar_cookies_sessao(driver, info_extra='login_manual')
                     break
             except Exception as e:
@@ -638,6 +641,9 @@ def carregar_cookies_sessao(driver, max_idade_horas=24):
 def verificar_e_aplicar_cookies(driver, usar_credenciais=True):
     """Função integrada que verifica e aplica cookies automaticamente."""
     if not USAR_COOKIES_AUTOMATICO:
+        return False
+    if not usar_credenciais:
+        logger.info('[COOKIES] Modo manual/convidado (usar_credenciais=False) — ignorando cookies_sessoes/ do dono.')
         return False
 
     logger.info('[COOKIES] Tentando login automatico via cookies salvos...')

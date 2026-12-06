@@ -16,7 +16,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 1 # historico reiniciado (commit raiz); depth 0 quebra pos-rewrite
+          fetch-depth: 0 # varredura completa do historico/PRs multi-commit
       - name: gitleaks
         uses: gitleaks/gitleaks-action@v2
         env:

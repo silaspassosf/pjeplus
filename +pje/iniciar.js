@@ -37,6 +37,9 @@ function executarVersao(versao) {
 
 function guardarInformacoesBasicasDoUsuario(versaoAtual) {
 	const trt = document.location.hostname;
+	if (!/^pje[a-z0-9.-]*\.jus\.br$/i.test(trt)) {
+		return versaoAtual;
+	}
 	const path = document.location.pathname
 	const partesPath = path.split('/', 2);
 	let grauUsuario = partesPath[1] ?? 'não identificado';

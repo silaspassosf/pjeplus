@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import * as path from 'path';
 import { AutoCompiler } from './autoCompiler';
 
 export interface ErrorInfo {
@@ -269,30 +270,62 @@ export class TerminalErrorDetector {
         }
     }
 
+    private isUncPath(filePath: string): boolean {
+        const trimmed = filePath.trim();
+        return trimmed.startsWith('\\\\') || trimmed.startsWith('//');
+    }
+
+    private isPathWithinWorkspace(candidatePath: string): boolean {
+        if (!candidatePath || this.isUncPath(candidatePath)) {
+            return false;
+        }
+        const folders = vscode.workspace.workspaceFolders;
+        if (!folders || folders.length === 0) {
+            return false;
+        }
+        const resolvedTarget = path.resolve(candidatePath);
+        const isWin = process.platform === 'win32';
+        const normalizedTarget = isWin ? resolvedTarget.toLowerCase() : resolvedTarget;
+
+        return folders.some(folder => {
+            const resolvedFolder = path.resolve(folder.uri.fsPath);
+            const normalizedFolder = isWin ? resolvedFolder.toLowerCase() : resolvedFolder;
+            const folderPrefix = normalizedFolder.endsWith(path.sep)
+                ? normalizedFolder
+                : normalizedFolder + path.sep;
+            return normalizedTarget === normalizedFolder || normalizedTarget.startsWith(folderPrefix);
+        });
+    }
+
     private async focusOnError(error: ErrorInfo): Promise<void> {
         try {
             const workspaceFolder = vscode.workspace.workspaceFolders?.[0];
             if (!workspaceFolder) return;
 
-            let targetFile: vscode.Uri | undefined;
-
-            // Try to find the file
-            if (error.file.includes('/') || error.file.includes('\\')) {
-                try {
-                    targetFile = vscode.Uri.file(error.file);
-                } catch {
-                    // Try relative to workspace
-                    const relativePath = error.file.replace(/^.*[\\\/]/, '');
-                    const files = await vscode.workspace.findFiles(`**/${relativePath}`);
-                    targetFile = files[0];
-                }
-            } else if (error.file !== 'selenium_error') {
-                // Just filename - search in workspace
-                const files = await vscode.workspace.findFiles(`**/${error.file}`);
-                targetFile = files[0];
+            const rawFile = (error.file || '').trim();
+            if (this.isUncPath(rawFile)) {
+                return;
             }
 
-            if (targetFile) {
+            let targetFile: vscode.Uri | undefined;
+
+            // Try to find the file strictly inside workspace folders
+            if (rawFile.includes('/') || rawFile.includes('\\')) {
+                const resolvedPath = path.isAbsolute(rawFile)
+                    ? path.resolve(rawFile)
+                    : path.resolve(workspaceFolder.uri.fsPath, rawFile);
+                if (this.isPathWithinWorkspace(resolvedPath)) {
+                    targetFile = vscode.Uri.file(resolvedPath);
+                }
+            } else if (rawFile && rawFile !== 'selenium_error') {
+                // Just filename - search in workspace
+                const files = await vscode.workspace.findFiles(`**/${rawFile}`);
+                if (files[0] && this.isPathWithinWorkspace(files[0].fsPath)) {
+                    targetFile = files[0];
+                }
+            }
+
+            if (targetFile && this.isPathWithinWorkspace(targetFile.fsPath)) {
                 // Open the file and navigate to the error line
                 const document = await vscode.workspace.openTextDocument(targetFile);
                 const editor = await vscode.window.showTextDocument(document);

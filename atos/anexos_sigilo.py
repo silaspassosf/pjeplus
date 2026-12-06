@@ -280,34 +280,111 @@ def visibilidade_sigilosos_lote_apenas(driver: Any, polo: str = 'ativo', log: bo
             espera.elemento(driver, '.cdk-overlay-container tr.cdk-drag, pje-doc-visibilidade-sigilo tr.cdk-drag', teto=5, visivel=False)
             espera.ate_sumir(driver, 'pje-doc-visibilidade-sigilo mat-progress-bar', teto=10)
 
-        seletor_marcar = 'button[aria-label="Marcar todas"], i.fa.fa-check.botao-icone-titulo-coluna, .botao-icone-titulo-coluna'
-        marcou_todos = False
-        try:
-            icone_header = espera.elemento(driver, seletor_marcar, teto=2)
-            if icone_header:
-                safe_click_no_scroll(driver, icone_header)
-                # Marcar todas dispara mat-progress-bar interno do pje-doc-visibilidade-sigilo
-                if espera.ate_aparecer(driver, 'pje-doc-visibilidade-sigilo mat-progress-bar', teto=0.8):
-                    espera.ate_sumir(driver, 'pje-doc-visibilidade-sigilo mat-progress-bar', teto=10)
-                espera.assentar(driver, 0.2)
-                marcou_todos = True
-        except Exception:
-            pass
+        polo_norm = (polo or 'ativo').strip().lower()
+        if polo_norm not in ('ativo', 'passivo', 'ambos', 'todos'):
+            logger.warning('[VISIBILIDADE_LOTE] Polo invalido (%r) — abortando (fail-closed)', polo)
+            return False
 
-        if not marcou_todos:
-            try:
-                checkboxes = espera.elementos(driver, '.cdk-overlay-container mat-checkbox', teto=2)
-                for cb in checkboxes:
-                    try:
-                        inp = espera.elemento(cb, 'input[type="checkbox"]', teto=0.3)
-                        is_sel = getattr(inp, 'is_selected', lambda: False)() or getattr(inp, 'is_checked', lambda: False)()
-                        if not is_sel:
-                            safe_click_no_scroll(driver, cb)
-                            espera.assentar(driver, 0.05)
-                    except Exception:
+        espera.elemento(driver, 'pje-data-table[nametabela="Tabela de Controle de Sigilo"]', teto=5, visivel=False)
+
+        if polo_norm in ('ativo', 'passivo'):
+            classe_alvo = 'POLO_ATIVO' if polo_norm == 'ativo' else 'POLO_PASSIVO'
+            classes_proibidas = ('POLO_PASSIVO', 'TERCEIROS') if polo_norm == 'ativo' else ('POLO_ATIVO', 'TERCEIROS')
+            seletores_linhas = [
+                f'pje-data-table[nametabela="Tabela de Controle de Sigilo"] tr:has(i.{classe_alvo})',
+                f'.cdk-overlay-container tr:has(i.{classe_alvo})',
+                f'pje-doc-visibilidade-sigilo tr:has(i.{classe_alvo})',
+            ]
+            linhas_alvo = []
+            for sel_tr in seletores_linhas:
+                try:
+                    linhas_alvo = espera.elementos(driver, sel_tr, teto=2)
+                    if linhas_alvo:
+                        break
+                except Exception:
+                    continue
+
+            marcados_polo = 0
+            for tr in linhas_alvo:
+                try:
+                    # Defesa em profundidade: garante que a linha nao pertence a polo proibido
+                    pular = False
+                    for cls_proib in classes_proibidas:
+                        if espera.elementos(tr, f'i.{cls_proib}', teto=0.1):
+                            pular = True
+                            break
+                    if pular:
                         continue
+
+                    inp = espera.elemento(tr, 'input[type="checkbox"]', teto=0.3)
+                    is_sel = bool(
+                        inp and (
+                            getattr(inp, 'is_selected', lambda: False)()
+                            or getattr(inp, 'is_checked', lambda: False)()
+                        )
+                    )
+                    if is_sel:
+                        marcados_polo += 1
+                        continue
+
+                    alvo_clique = (
+                        espera.elemento(tr, 'mat-checkbox label', teto=0.3)
+                        or espera.elemento(tr, 'label', teto=0.3)
+                        or espera.elemento(tr, 'mat-checkbox', teto=0.3)
+                    )
+                    if alvo_clique:
+                        safe_click_no_scroll(driver, alvo_clique)
+                        espera.assentar(driver, 0.05)
+                        marcados_polo += 1
+                except Exception:
+                    continue
+
+            if marcados_polo == 0:
+                logger.warning(
+                    '[VISIBILIDADE_LOTE] Nenhuma linha %s encontrada/marcada na Tabela de Controle de Sigilo '
+                    '— abortando sem conceder visibilidade ampla (fail-closed)',
+                    classe_alvo,
+                )
+                try:
+                    btn_cancelar = espera.elemento(
+                        driver,
+                        '//mat-dialog-container//button[contains(., "Cancelar") or contains(., "Fechar")]',
+                        teto=1.5,
+                    )
+                    if btn_cancelar:
+                        safe_click_no_scroll(driver, btn_cancelar)
+                except Exception:
+                    pass
+                return False
+        else:
+            seletor_marcar = 'button[aria-label="Marcar todas"], i.fa.fa-check.botao-icone-titulo-coluna, .botao-icone-titulo-coluna'
+            marcou_todos = False
+            try:
+                icone_header = espera.elemento(driver, seletor_marcar, teto=2)
+                if icone_header:
+                    safe_click_no_scroll(driver, icone_header)
+                    # Marcar todas dispara mat-progress-bar interno do pje-doc-visibilidade-sigilo
+                    if espera.ate_aparecer(driver, 'pje-doc-visibilidade-sigilo mat-progress-bar', teto=0.8):
+                        espera.ate_sumir(driver, 'pje-doc-visibilidade-sigilo mat-progress-bar', teto=10)
+                    espera.assentar(driver, 0.2)
+                    marcou_todos = True
             except Exception:
                 pass
+
+            if not marcou_todos:
+                try:
+                    checkboxes = espera.elementos(driver, '.cdk-overlay-container mat-checkbox', teto=2)
+                    for cb in checkboxes:
+                        try:
+                            inp = espera.elemento(cb, 'input[type="checkbox"]', teto=0.3)
+                            is_sel = getattr(inp, 'is_selected', lambda: False)() or getattr(inp, 'is_checked', lambda: False)()
+                            if not is_sel:
+                                safe_click_no_scroll(driver, cb)
+                                espera.assentar(driver, 0.05)
+                        except Exception:
+                            continue
+                except Exception:
+                    pass
 
         xpath_salvar = '//mat-dialog-container//button[contains(., "Salvar") or .//span[contains(text(),"Salvar")]]'
         if not espera.ate_habilitar(driver, xpath_salvar, teto=10):

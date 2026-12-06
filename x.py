@@ -53,7 +53,7 @@ def _executar_com_reset(driver, executor):
     return resultado
 
 
-def _aguardar_login_manual(driver, timeout: int = 900) -> bool:
+def _aguardar_login_manual(driver, timeout: int = 900, salvar_cookies: bool = True) -> bool:
     """Mantém o browser aberto até o usuário concluir o login manualmente."""
     logger.warning(
         "[LOGIN] Login automatico falhou. Browser mantido ABERTO — "
@@ -70,12 +70,13 @@ def _aguardar_login_manual(driver, timeout: int = 900) -> bool:
             return False
         if sessao_oauth_completa(driver):
             logger.info("[LOGIN] Login manual detectado (%.0fs). Continuando fluxo.", time.time() - inicio)
-            try:
-                from Fix.utils import SALVAR_COOKIES_AUTOMATICO, salvar_cookies_sessao
-                if SALVAR_COOKIES_AUTOMATICO:
-                    salvar_cookies_sessao(driver, info_extra="login_manual_pos_falha")
-            except Exception:
-                pass
+            if salvar_cookies:
+                try:
+                    from Fix.utils import SALVAR_COOKIES_AUTOMATICO, salvar_cookies_sessao
+                    if SALVAR_COOKIES_AUTOMATICO:
+                        salvar_cookies_sessao(driver, info_extra="login_manual_pos_falha")
+                except Exception:
+                    pass
             return True
         espera.pausa(driver, 2)
     logger.error("[LOGIN] Timeout (%ds) aguardando login manual.", timeout)
@@ -102,6 +103,13 @@ def _aguardar_sessao_ativa(driver, timeout: int = 60) -> bool:
 
 def _criar_driver_headless(driver_type: DriverType, vt_mode: bool, forcar_login: bool = False) -> Optional[Any]:
     """Cria driver headless e autentica via cookies ou login_cpf (OTP no terminal)."""
+    if vt_mode:
+        logger.error(
+            "[HEADLESS] VT_HEADLESS (modo convidado) nao pode carregar cookies_sessoes/ "
+            "nem usar credenciais do Windows Credential Manager do dono. Use VT_VISIBLE para login manual."
+        )
+        return None
+
     from Fix.utils import salvar_cookies_sessao, verificar_e_aplicar_cookies
 
     driver_hl = None
@@ -155,22 +163,22 @@ def criar_e_logar_driver(driver_type: DriverType, forcar_login: bool = False) ->
             logger.error("ERRO em criar_e_logar_driver: falha ao criar driver")
             return None
 
-        # VT visível: login manual sem ler credenciais do keyring do Windows.
+        # VT visível: login manual isolado (sem cookies_sessoes/ e sem keyring do dono).
         if vt_mode:
-            logger.info("[LOGIN] VT visivel: login manual (sem credenciais do sistema)")
-            if not login_manual(driver, usar_credenciais=False):
+            logger.info("[LOGIN] VT visivel: login manual isolado (sem cookies/credenciais do dono)")
+            if not login_manual(driver, usar_credenciais=False, usar_cookies=False):
                 logger.error("ERRO em criar_e_logar_driver: login manual nao concluido")
                 finalizar_driver_fix(driver)
                 return None
         elif not login_cpf(driver, forcar=forcar_login):
             logger.error("ERRO em criar_e_logar_driver: login nao concluido")
-            if not _aguardar_login_manual(driver):
+            if not _aguardar_login_manual(driver, salvar_cookies=not vt_mode):
                 finalizar_driver_fix(driver)
                 return None
 
         if not _aguardar_sessao_ativa(driver):
             logger.error("ERRO em criar_e_logar_driver: sessao OAuth nao completou")
-            if not _aguardar_login_manual(driver):
+            if not _aguardar_login_manual(driver, salvar_cookies=not vt_mode):
                 finalizar_driver_fix(driver)
                 return None
 
@@ -1003,11 +1011,16 @@ def _executar_um_fluxo(driver, fluxo: str, driver_type) -> dict:
             except Exception:
                 pass
             if driver_type == DriverType.VT_VISIBLE:
-                ok = login_manual(driver, usar_credenciais=False) and _aguardar_sessao_ativa(driver)
+                ok = login_manual(driver, usar_credenciais=False, usar_cookies=False) and _aguardar_sessao_ativa(driver)
+            elif driver_type == DriverType.VT_HEADLESS:
+                logger.error(
+                    "[LOGIN] VT_HEADLESS (modo convidado) nao pode usar credenciais/cookies do dono na recuperacao."
+                )
+                ok = False
             else:
                 ok = login_cpf(driver, forcar=True) and _aguardar_sessao_ativa(driver)
-            if not ok:
-                ok = _aguardar_login_manual(driver)
+            if not ok and driver_type != DriverType.VT_HEADLESS:
+                ok = _aguardar_login_manual(driver, salvar_cookies=(driver_type != DriverType.VT_VISIBLE))
             if ok:
                 resultado = handler(driver)
             else:

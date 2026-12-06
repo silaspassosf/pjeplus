@@ -13,7 +13,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from bianca.triagem.regras import (  # noqa: E402
+from fluxos.triagem.regras import (  # noqa: E402
     _checar_partes,
     _detectar_pjdp_api,
     _detectar_pjdp_cadastro_incorreto,

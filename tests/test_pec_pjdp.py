@@ -135,7 +135,7 @@ class TestPecPJDP(unittest.TestCase):
 
     def test_regras_execucao_xs_ord_passa_pjdp_quando_detectada(self):
         """_xs_ord detecta PJDP e repassa pjdp=True para pec_ord."""
-        from PEC import regras_execucao
+        from fluxos.pec import regras_execucao
 
         driver_mock = MagicMock()
         driver_mock.current_url = "https://pje.trt2.jus.br/pjekz/processo/999/detalhe"
@@ -157,7 +157,7 @@ class TestPecPJDP(unittest.TestCase):
 
     def test_regras_execucao_xs_sum_passa_pjdp_quando_detectada(self):
         """_xs_sum detecta PJDP e repassa pjdp=True para pec_sum."""
-        from PEC import regras_execucao
+        from fluxos.pec import regras_execucao
 
         driver_mock = MagicMock()
         driver_mock.current_url = "https://pje.trt2.jus.br/pjekz/processo/999/detalhe"
@@ -179,7 +179,7 @@ class TestPecPJDP(unittest.TestCase):
 
     def test_regras_execucao_xs_ordv_passa_pjdp_quando_detectada(self):
         """_xs_ordv detecta PJDP e repassa pjdp=True para pec_ordv."""
-        from PEC import regras_execucao
+        from fluxos.pec import regras_execucao
 
         driver_mock = MagicMock()
 
@@ -192,7 +192,7 @@ class TestPecPJDP(unittest.TestCase):
 
     def test_regras_execucao_xs_sumv_passa_pjdp_quando_detectada(self):
         """_xs_sumv detecta PJDP e repassa pjdp=True para pec_sumv."""
-        from PEC import regras_execucao
+        from fluxos.pec import regras_execucao
 
         driver_mock = MagicMock()
 

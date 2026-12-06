@@ -48,7 +48,7 @@ def verificar_movimento_reativado_pos_fimsob(
     Retorna True (encontrado), False (ausente -> GIGS acionado) ou None (falha na consulta).
     """
     try:
-        from api.gigs import criar_gigs_api, _resolver_client_e_processo
+        from pje_api.gigs import criar_gigs_api, _resolver_client_e_processo
 
         pid = id_processo or (getattr(api_tarefas, 'id', None) if api_tarefas is not None else None)
         client = None

@@ -679,7 +679,7 @@ def _extrair_via_pdf_viewer(driver, timeout, debug=False):
                 _aplicar_cookies_driver_sessao(sess, driver)
                 resp = sess.get(pdf_url, timeout=timeout)
                 if resp.status_code == 200 and resp.content and resp.content.startswith(b'%PDF'):
-                    from Mandado.apoio_fluxos import _extrair_texto_pdf_bytes
+                    from fluxos.mandado.apoio_fluxos import _extrair_texto_pdf_bytes
                     t = _extrair_texto_pdf_bytes(resp.content, log=debug)
                     if t and len(t.strip()) > 100:
                         return t.strip()
@@ -1355,7 +1355,7 @@ def criar_gigs(driver, dias_uteis=None, responsavel=None, observacao=None, timeo
     try:
         from atos.api_fluxos import api_fluxos_habilitada
         if api_fluxos_habilitada():
-            from api.gigs import criar_gigs_api
+            from pje_api.gigs import criar_gigs_api
             res_api = criar_gigs_api(
                 driver,
                 dias_uteis,

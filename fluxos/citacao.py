@@ -59,8 +59,8 @@ def _reclamada_sem_advogado(partes) -> Optional[dict]:
 
 def executar_citacao_fluxo(driver) -> Dict[str, Any]:
     """Executa busca na pauta, filtra reclamada sem advogado e dispara carta (PEC)."""
-    from PEC.carta_execucao import carta
-    from api import PjeApiClient, session_from_driver
+    from fluxos.pec.carta_execucao import carta
+    from pje_api import PjeApiClient, session_from_driver
 
     sess, trt_host = session_from_driver(driver)
     client = PjeApiClient(sess, trt_host)

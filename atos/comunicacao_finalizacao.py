@@ -1177,7 +1177,7 @@ def salvar_minuta_final(driver, sigilo, gigs_extra=None, debug=False, log=None, 
         _stop_pin_watcher = None
         if getattr(driver, '_pec_modo_aquecimento', False):
             try:
-                from Fix.pjeoffice_pin import iniciar_watcher_pin_pjeoffice
+                from browser_quarantine.pjeoffice_pin import iniciar_watcher_pin_pjeoffice
                 _stop_pin_watcher = iniciar_watcher_pin_pjeoffice(timeout=180.0)
             except Exception as _e_pin:
                 log(f'[COMUNICACAO][DEBUG] Watcher de PIN PJeOffice indisponível: {_e_pin}')

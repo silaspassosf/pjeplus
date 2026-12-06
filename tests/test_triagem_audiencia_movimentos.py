@@ -16,12 +16,12 @@ RAIZ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if RAIZ not in sys.path:
     sys.path.insert(0, RAIZ)
 
-from bianca.triagem.api import (
+from fluxos.triagem.api import (
     classificar_audiencia_movimentos,
     parse_data_hora_movimento,
     enriquecer_processo,
 )
-from bianca.triagem.acoes import _tem_audiencia_marcada
+from fluxos.triagem.acoes import _tem_audiencia_marcada
 
 
 class TestTriagemAudienciaMovimentos(unittest.TestCase):
@@ -190,7 +190,7 @@ class TestTriagemAudienciaMovimentos(unittest.TestCase):
             self.assertFalse(proc_a["pular_marcar_aud"])
 
     def test_usa_padrao_novo_dias_semana(self):
-        from bianca.triagem.acoes import _usa_padrao_novo
+        from fluxos.triagem.acoes import _usa_padrao_novo
 
         # Segunda (02/11/2026), Terça (03/11/2026), Sexta (06/11/2026) -> True
         self.assertTrue(_usa_padrao_novo({"data_audiencia": "2026-11-02T10:00:00"}, "1002098"))
@@ -203,7 +203,7 @@ class TestTriagemAudienciaMovimentos(unittest.TestCase):
 
     def test_acao_bucket_c_seg_ter_sex_faz_despacho_e_citacao_sem_pec(self):
         from unittest.mock import patch
-        from bianca.triagem.acoes import acao_bucket_c
+        from fluxos.triagem.acoes import acao_bucket_c
 
         driver_mock = MagicMock()
         proc_info = {
@@ -213,13 +213,13 @@ class TestTriagemAudienciaMovimentos(unittest.TestCase):
             "data_audiencia": "2026-11-03T09:30:00",  # Terça-feira (1 in 0, 1, 4)
         }
 
-        with patch("bianca.triagem.acoes._tem_audiencia_marcada", return_value=True), \
-             patch("bianca.triagem.acoes.def_citacao", return_value={
+        with patch("fluxos.triagem.acoes._tem_audiencia_marcada", return_value=True), \
+             patch("fluxos.triagem.acoes.def_citacao", return_value={
                  "sucesso": True,
                  "gigs_obs": ["xs sumv"],
                  "pec_wrappers": ["pec_sum"],
              }) as mock_citacao, \
-             patch("bianca.triagem.acoes.criar_gigs") as mock_gigs, \
+             patch("fluxos.triagem.acoes.criar_gigs") as mock_gigs, \
              patch("atos.wrappers_ato.ato_vpp", return_value=True) as mock_vpp, \
              patch("atos.wrappers_pec.pec_sum") as mock_pec_sum, \
              patch("atos.wrappers_mov.mov_aud") as mock_mov:
@@ -236,7 +236,7 @@ class TestTriagemAudienciaMovimentos(unittest.TestCase):
 
     def test_acao_bucket_c_qua_qui_faz_pec_direto(self):
         from unittest.mock import patch
-        from bianca.triagem.acoes import acao_bucket_c
+        from fluxos.triagem.acoes import acao_bucket_c
 
         driver_mock = MagicMock()
         proc_info = {
@@ -246,13 +246,13 @@ class TestTriagemAudienciaMovimentos(unittest.TestCase):
             "data_audiencia": "2026-11-04T09:30:00",  # Quarta-feira (dia 2)
         }
 
-        with patch("bianca.triagem.acoes._tem_audiencia_marcada", return_value=True), \
-             patch("bianca.triagem.acoes.def_citacao", return_value={
+        with patch("fluxos.triagem.acoes._tem_audiencia_marcada", return_value=True), \
+             patch("fluxos.triagem.acoes.def_citacao", return_value={
                  "sucesso": True,
                  "gigs_obs": ["xs sum"],
                  "pec_wrappers": ["pec_sum"],
              }) as mock_citacao, \
-             patch("bianca.triagem.acoes.criar_gigs") as mock_gigs, \
+             patch("fluxos.triagem.acoes.criar_gigs") as mock_gigs, \
              patch("atos.wrappers_ato.ato_vpp") as mock_vpp, \
              patch("atos.wrappers_pec.pec_sum", return_value=True) as mock_pec_sum, \
              patch("atos.wrappers_mov.mov_aud", return_value=True) as mock_mov:

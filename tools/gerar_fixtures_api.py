@@ -14,6 +14,7 @@ _RE_CPF = re.compile(r"\b\d{3}\.\d{3}\.\d{3}-\d{2}\b")
 _RE_CNPJ = re.compile(r"\b\d{2}\.\d{3}\.\d{3}/\d{4}-\d{2}\b")
 _RE_CNJ = re.compile(r"\b\d{7}-\d{2}\.\d{4}\.\d\.\d{2}\.\d{4}\b")
 _RE_EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+_RE_DOC_PURO = re.compile(r"(?<!\d)\d{11}(?!\d)|(?<!\d)\d{14}(?!\d)")
 _RE_ID_NUM = re.compile(r"/(\d{4,})")
 
 _CHAVES_SENSIVEIS = {
@@ -28,6 +29,21 @@ _CHAVES_SENSIVEIS = {
     "cnpj",
     "documento",
     "numeroprocesso",
+    "email",
+    "telefone",
+    "celular",
+    "endereco",
+    "logradouro",
+    "cep",
+    "oab",
+    "token",
+    "authorization",
+    "cookie",
+    "refresh_token",
+    "access_token",
+    "senha",
+    "pin",
+    "secret",
 }
 
 
@@ -36,6 +52,7 @@ def sanitizar_texto(texto: str) -> str:
     s = _RE_CNPJ.sub("<CNPJ>", s)
     s = _RE_CPF.sub("<CPF>", s)
     s = _RE_EMAIL.sub("<EMAIL>", s)
+    s = _RE_DOC_PURO.sub("<DOC>", s)
     return s
 
 
@@ -92,6 +109,7 @@ def gerar_contratos_sanitizados(origem: Path, limite: int = 20) -> List[Dict[str
                 "method": method,
                 "servico": item.get("servico") or "",
                 "path": norm_path,
+                "query": sanitizar_texto(str(item.get("query") or "")),
                 "statuses": item.get("statuses") or {},
                 "req_payload": sanitizar_valor(item.get("req_payload")),
                 "res_shape": sanitizar_valor(item.get("res_shape")),

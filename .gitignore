@@ -33,7 +33,7 @@ Thumbs.db
 
 # Credenciais e artefatos de sessao (higienizacao 2026-09-22)
 cookies_sessoes/
-Prazo/cookies_sessoes/
+**/cookies_sessoes/
 ORIGINAIS/
 .claude/
 outros projetos/
@@ -61,16 +61,19 @@ build/temp/
 
 # Artefatos de runtime (regenerados a cada execução, não são seeds/fixtures)
 erro.md
-p2b_log.txt
+**/p2b_log.txt
 progresso.json
 log.py
 dadosatuais.json
 destinatarios_argos.json
-PEC/clipboard.txt
+**/clipboard.txt
+fluxos/pec/lista.txt
+fluxos/prazo/pets.txt
+correio.json
 # Artefatos SISBAJUD com dados de partes processuais (CPF/nomes de executados)
 **/sisbajud_conciso_ultimo.txt
-**/sisbajud_conciso*.txt
-SISB/relatorio_sisbajud.*
+**/sisbajud_conciso*
+**/relatorio_sisbajud.*
 
 # Telemetria de execucao por maquina (nao e codigo nem fixture)
 Play/medicoes/

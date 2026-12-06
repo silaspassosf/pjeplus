@@ -130,22 +130,22 @@ class TestEsperaInstrumentada(BaseTel):
         return mod.rodar(object())
 
     def test_captura_fluxo_mandado(self):
-        self.assertIsNotNone(self._rodar_de("Mandado.apoio_fluxos"))
+        self.assertIsNotNone(self._rodar_de("fluxos.mandado.apoio_fluxos"))
         r = self.registros()[0]
         self.assertEqual(r["fluxo"], "mandado")
         self.assertEqual(r["seletor"], "a.tl-documento")
         self.assertEqual(r["origem"], "espera")
 
     def test_captura_fluxo_p2b_e_pec(self):
-        self._rodar_de("Prazo.loop_lote", "span.total-registros")
-        self._rodar_de("PEC.carta_execucao", "li.tl-item-container")
+        self._rodar_de("fluxos.prazo.loop_lote", "span.total-registros")
+        self._rodar_de("fluxos.pec.carta_execucao", "li.tl-item-container")
         fluxos = {r["fluxo"] for r in self.registros()}
         self.assertIn("p2b", fluxos)
         self.assertIn("pec", fluxos)
 
     def test_deduplica_repeticao(self):
         for _ in range(5):
-            self._rodar_de("Mandado.apoio_fluxos", "a.tl-documento")
+            self._rodar_de("fluxos.mandado.apoio_fluxos", "a.tl-documento")
         self.assertEqual(len(self.registros()), 1)
 
 

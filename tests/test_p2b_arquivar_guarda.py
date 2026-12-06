@@ -14,8 +14,8 @@ import types
 import unittest
 from unittest.mock import MagicMock, patch
 
-from Prazo import p2b_documentos as doc
-from Prazo import p2b_gateway as gw
+from fluxos.prazo import p2b_documentos as doc
+from fluxos.prazo import p2b_gateway as gw
 
 
 class Linha:

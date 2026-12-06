@@ -611,9 +611,9 @@ def testar_projeto():
 
     for modulo in ("Fix.variaveis", "Fix.extracao", "Fix.utils",
                    "atos.judicial_fluxo", "atos.comunicacao",
-                   "PEC.runtime_pec", "Prazo.loop_orquestrador",
-                   "Mandado.entrada_api", "SISB.core", "Peticao.runtime_pet",
-                   "bianca.triagem_engine"):
+                   "fluxos.pec.runtime_pec", "fluxos.prazo.loop_orquestrador",
+                   "fluxos.mandado.entrada_api", "browser_quarantine.sisb.core", "fluxos.peticao.runtime_pet",
+                   "fluxos.triagem.triagem_engine"):
         def _importa(m=modulo):
             __import__(m)
         checar(f"import {modulo}", _importa)

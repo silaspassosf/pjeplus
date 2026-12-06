@@ -13,7 +13,7 @@ import sys
 import unittest
 from unittest.mock import MagicMock, patch
 
-from bianca.triagem import acoes
+from fluxos.triagem import acoes
 
 # O código imprime ✅/⚠️/❌; o console do Windows usa cp1252 e quebraria o teste.
 try:

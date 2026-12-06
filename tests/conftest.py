@@ -17,7 +17,7 @@ def pytest_configure(config):
 @pytest.fixture(scope="session")
 def pje_client_live():
     """Fornece `PjeApiClient` autenticado sem subir browser; pula o teste se sessão expirada/ausente."""
-    from core.session import obter_cliente_http_puro
+    from pje_api.session import obter_cliente_http_puro
 
     try:
         return obter_cliente_http_puro(permitir_renovar_headless=False, validar=True)

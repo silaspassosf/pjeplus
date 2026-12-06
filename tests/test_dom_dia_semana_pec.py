@@ -17,7 +17,7 @@ independente do dia.
 import unittest
 from unittest.mock import MagicMock, patch
 
-from bianca.dom_engine import (
+from fluxos.domicilio.engine import (
     ListaDestinatariosDOM,
     _resolver_dia_audiencia,
     callback_bucket2,
@@ -51,18 +51,18 @@ def _executar_callback(data_api, tipo="ATSum"):
     processo_info = {"id": "8885568", "numeroProcesso": "8885568"}
 
     # Antes da PEC: 1 aba; depois (nova aba aberta pela PEC): 2 abas.
-    with patch("bianca.dom_engine._checar_empresas_e_ids_api", return_value=_destinatarios()), \
-         patch("bianca.dom_engine.has_dom_eletronico_reminder", return_value=False), \
-         patch("bianca.dom_engine.def_chip", return_value=True), \
-         patch("bianca.dom_engine.criar_comentario", return_value=True), \
-         patch("bianca.dom_engine.criar_lembrete_posit", return_value=True), \
-         patch("bianca.dom_engine._verificar_acesso_negado", return_value=None), \
-         patch("bianca.dom_engine._obter_abas", side_effect=[["a"], ["a", "b"]]), \
-         patch("bianca.dom_engine._data_audiencia_api", return_value=data_api), \
-         patch("bianca.dom_engine.pec_arsumv", return_value=True) as pec_arsumv, \
-         patch("bianca.dom_engine.pec_arordv", return_value=True) as pec_arordv, \
-         patch("bianca.dom_engine.pec_arsum", return_value=True) as pec_arsum, \
-         patch("bianca.dom_engine.pec_arord", return_value=True) as pec_arord:
+    with patch("fluxos.domicilio.engine._checar_empresas_e_ids_api", return_value=_destinatarios()), \
+         patch("fluxos.domicilio.engine.has_dom_eletronico_reminder", return_value=False), \
+         patch("fluxos.domicilio.engine.def_chip", return_value=True), \
+         patch("fluxos.domicilio.engine.criar_comentario", return_value=True), \
+         patch("fluxos.domicilio.engine.criar_lembrete_posit", return_value=True), \
+         patch("fluxos.domicilio.engine._verificar_acesso_negado", return_value=None), \
+         patch("fluxos.domicilio.engine._obter_abas", side_effect=[["a"], ["a", "b"]]), \
+         patch("fluxos.domicilio.engine._data_audiencia_api", return_value=data_api), \
+         patch("fluxos.domicilio.engine.pec_arsumv", return_value=True) as pec_arsumv, \
+         patch("fluxos.domicilio.engine.pec_arordv", return_value=True) as pec_arordv, \
+         patch("fluxos.domicilio.engine.pec_arsum", return_value=True) as pec_arsum, \
+         patch("fluxos.domicilio.engine.pec_arord", return_value=True) as pec_arord:
         ok = callback_bucket2(_driver(), tipo_processo=tipo, processo_info=processo_info)
 
     return ok, {
@@ -84,7 +84,7 @@ class TestResolverDiaAudiencia(unittest.TestCase):
     def test_fallback_api_quando_processo_info_nao_tem_data(self):
         """processo_info do DOM tem so id/numero: precisa cair na API."""
         with patch(
-            "bianca.dom_engine._data_audiencia_api",
+            "fluxos.domicilio.engine._data_audiencia_api",
             return_value="2026-11-06T09:00:00",  # sexta-feira
         ) as mock_api:
             dia = _resolver_dia_audiencia(None, {"id": "8885568", "numeroProcesso": "1000123"})
@@ -93,7 +93,7 @@ class TestResolverDiaAudiencia(unittest.TestCase):
         mock_api.assert_called_once()
 
     def test_retorna_none_quando_api_tambem_falha(self):
-        with patch("bianca.dom_engine._data_audiencia_api", return_value=None):
+        with patch("fluxos.domicilio.engine._data_audiencia_api", return_value=None):
             self.assertIsNone(_resolver_dia_audiencia(None, {"id": "8885568"}))
 
 

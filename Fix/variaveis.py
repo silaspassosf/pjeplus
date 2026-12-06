@@ -1638,22 +1638,22 @@ def cliente_para(driver, grau: int = 1) -> PjeApiClient:
 
 
 def session_from_cookies_file(*args, **kwargs):
-    from core.session import session_from_cookies_file as _impl
+    from pje_api.session import session_from_cookies_file as _impl
     return _impl(*args, **kwargs)
 
 
 def session_from_bidi(*args, **kwargs):
-    from core.session import session_from_bidi as _impl
+    from pje_api.session import session_from_bidi as _impl
     return _impl(*args, **kwargs)
 
 
 def validar_sessao_http(*args, **kwargs):
-    from core.session import validar_sessao_http as _impl
+    from pje_api.session import validar_sessao_http as _impl
     return _impl(*args, **kwargs)
 
 
 def obter_cliente_http_puro(*args, **kwargs):
-    from core.session import obter_cliente_http_puro as _impl
+    from pje_api.session import obter_cliente_http_puro as _impl
     return _impl(*args, **kwargs)
 
 
@@ -1980,7 +1980,7 @@ def obter_texto_documento(client: PjeApiClient, id_processo: str, id_documento: 
             raw_content = getattr(r, 'content', b'') or b''
             if raw_content and (raw_content.startswith(b'%PDF') or 'pdf' in ctype):
                 try:
-                    from Mandado.apoio_fluxos import _extrair_texto_pdf_bytes
+                    from fluxos.mandado.apoio_fluxos import _extrair_texto_pdf_bytes
                     texto_pdf = _extrair_texto_pdf_bytes(raw_content, log=False)
                     if texto_pdf and len(texto_pdf.strip()) >= 10:
                         corpo = re.sub(

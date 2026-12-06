@@ -5,7 +5,7 @@ import unittest
 from datetime import datetime, timedelta
 from unittest.mock import patch, MagicMock
 
-from PEC.runtime_pec import (
+from fluxos.pec.runtime_pec import (
     AtividadePEC,
     obter_chave_tarefa_pec,
     tarefa_ja_executada_pec,
@@ -71,7 +71,7 @@ class TestPECProgressoTarefas(unittest.TestCase):
         self.assertFalse(tarefa_ja_executada_pec(self.atv_exeq, progresso))
 
         # Executa e marca a primeira tarefa (xs sob 24)
-        with patch('PEC.runtime_pec.salvar_progresso_pec'):
+        with patch('fluxos.pec.runtime_pec.salvar_progresso_pec'):
             marcar_tarefa_executada_pec(self.atv_sob, progresso, status="SUCESSO")
 
         # Agora xs sob 24 está executada, mas xs pec exequente pessoal NÃO!
@@ -79,7 +79,7 @@ class TestPECProgressoTarefas(unittest.TestCase):
         self.assertFalse(tarefa_ja_executada_pec(self.atv_exeq, progresso))
 
         # Executa e marca a segunda tarefa (xs pec exequente pessoal)
-        with patch('PEC.runtime_pec.salvar_progresso_pec'):
+        with patch('fluxos.pec.runtime_pec.salvar_progresso_pec'):
             marcar_tarefa_executada_pec(self.atv_exeq, progresso, status="SUCESSO")
 
         # Agora ambas constam como executadas
@@ -129,7 +129,7 @@ class TestPECProgressoTarefas(unittest.TestCase):
             "datas_execucao": {},
         }
 
-        with patch('PEC.runtime_pec.salvar_progresso_pec'):
+        with patch('fluxos.pec.runtime_pec.salvar_progresso_pec'):
             marcar_tarefa_executada_pec(self.atv_exeq, progresso, status="ERRO", detalhes="Timeout de rede")
 
         self.assertIn("1000886-64.2019.5.02.0703::xs pec exequente pessoal", progresso["tarefas_com_erro"])

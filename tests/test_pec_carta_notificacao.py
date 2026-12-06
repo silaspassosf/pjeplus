@@ -4,7 +4,7 @@
 import unittest
 from unittest.mock import MagicMock, patch
 
-from PEC.carta_execucao import (
+from fluxos.pec.carta_execucao import (
     _eh_documento_alvo,
     _eh_fase_conhecimento,
     _obter_fase_processo,
@@ -34,7 +34,7 @@ class TestPECCartaNotificacao(unittest.TestCase):
         self.assertFalse(_eh_documento_alvo("Petição - 12345", buscar_notificacao=True))
         self.assertFalse(_eh_documento_alvo("", buscar_notificacao=True))
 
-    @patch("PEC.carta_execucao._obter_fase_processo")
+    @patch("fluxos.pec.carta_execucao._obter_fase_processo")
     def test_eh_fase_conhecimento(self, mock_fase):
         """Verifica detecção da fase de conhecimento."""
         mock_fase.return_value = "Conhecimento"
@@ -67,7 +67,7 @@ class TestPECCartaNotificacao(unittest.TestCase):
         self.assertEqual(fase, "Conhecimento")
         mock_client.processo_por_id.assert_called_once_with("123456")
 
-    @patch("PEC.carta_execucao._sub_elemento")
+    @patch("fluxos.pec.carta_execucao._sub_elemento")
     def test_processar_item_ignora_notificacao_quando_fora_conhecimento(self, mock_sub):
         """Item Notificação deve ser ignorado quando buscar_notificacao for False."""
         mock_link = MagicMock()

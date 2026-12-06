@@ -1,7 +1,7 @@
 {
   "version": "1.0",
   "description": "Baseline de migracao Playwright nativo (ratchet)",
-  "total_files": 388,
+  "total_files": 392,
   "files_with_patterns": 10,
   "total_patterns": 81,
   "migrados": [

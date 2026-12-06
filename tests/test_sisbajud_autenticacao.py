@@ -16,7 +16,7 @@ class TestSisbajudAutenticacao(unittest.TestCase):
 
     def test_is_tela_login_por_url_sso(self):
         """URL do Keycloak SSO deve ser identificada como tela de login."""
-        from SISB.core import is_tela_login_sisbajud
+        from browser_quarantine.sisb.core import is_tela_login_sisbajud
 
         driver = MagicMock()
         driver.current_url = 'https://sso.cloud.pje.jus.br/auth/realms/pje/protocol/openid-connect/auth?client_id=sisbajud'
@@ -24,7 +24,7 @@ class TestSisbajudAutenticacao(unittest.TestCase):
 
     def test_is_tela_login_por_elementos_dom(self):
         """Presença de #username ou #kc-login no DOM deve ser identificada como tela de login."""
-        from SISB.core import is_tela_login_sisbajud
+        from browser_quarantine.sisb.core import is_tela_login_sisbajud
 
         driver = MagicMock()
         driver.current_url = 'https://sisbajud.pdpj.jus.br/'
@@ -33,7 +33,7 @@ class TestSisbajudAutenticacao(unittest.TestCase):
 
     def test_is_tela_login_falso_quando_logado(self):
         """Página interna do SISBAJUD sem elementos de login deve retornar False."""
-        from SISB.core import is_tela_login_sisbajud
+        from browser_quarantine.sisb.core import is_tela_login_sisbajud
 
         driver = MagicMock()
         driver.current_url = 'https://sisbajud.pdpj.jus.br/teimosinha'
@@ -43,7 +43,7 @@ class TestSisbajudAutenticacao(unittest.TestCase):
 
     def test_is_sessao_ativa_falso_se_tela_login(self):
         """Se estiver na tela de login, sessão ativa NUNCA deve ser True."""
-        from SISB.core import is_sessao_ativa_sisbajud
+        from browser_quarantine.sisb.core import is_sessao_ativa_sisbajud
 
         driver = MagicMock()
         driver.current_url = 'https://sso.cloud.pje.jus.br/auth/realms/pje/'
@@ -51,7 +51,7 @@ class TestSisbajudAutenticacao(unittest.TestCase):
 
     def test_is_sessao_ativa_falso_se_apenas_url_sisbajud(self):
         """URL contendo 'sisbajud' sem token válido ou componentes Angular NÃO é sessão ativa."""
-        from SISB.core import is_sessao_ativa_sisbajud
+        from browser_quarantine.sisb.core import is_sessao_ativa_sisbajud
 
         driver = MagicMock()
         driver.current_url = 'https://sisbajud.pdpj.jus.br/'
@@ -61,7 +61,7 @@ class TestSisbajudAutenticacao(unittest.TestCase):
 
     def test_is_sessao_ativa_verdadeiro_com_token_jwt_valido(self):
         """Sessão é ativa quando há JWT válido no localStorage com exp futuro."""
-        from SISB.core import is_sessao_ativa_sisbajud
+        from browser_quarantine.sisb.core import is_sessao_ativa_sisbajud
 
         driver = MagicMock()
         driver.current_url = 'https://sisbajud.pdpj.jus.br/'
@@ -77,7 +77,7 @@ class TestSisbajudAutenticacao(unittest.TestCase):
 
     def test_is_sessao_ativa_verdadeiro_com_componentes_angular_autenticados(self):
         """Sessão é ativa quando componentes Angular autenticados estão no DOM."""
-        from SISB.core import is_sessao_ativa_sisbajud
+        from browser_quarantine.sisb.core import is_sessao_ativa_sisbajud
 
         driver = MagicMock()
         driver.current_url = 'https://sisbajud.pdpj.jus.br/minuta/cadastrar'
@@ -88,7 +88,7 @@ class TestSisbajudAutenticacao(unittest.TestCase):
 
     def test_carregar_cookies_rejeita_token_expirado_no_arquivo(self):
         """Arquivo com JWT expirado deve ser rejeitado sem injetar."""
-        from SISB.core import carregar_cookies_sisbajud
+        from browser_quarantine.sisb.core import carregar_cookies_sisbajud
 
         driver = MagicMock()
         # JWT expirado (exp no passado: 100000)
@@ -110,7 +110,7 @@ class TestSisbajudAutenticacao(unittest.TestCase):
 
     def test_carregar_cookies_rejeita_se_sessao_nao_ficar_ativa(self):
         """Se após injetar cookies a sessão não for confirmada ativa, descarta e retorna False."""
-        from SISB.core import carregar_cookies_sisbajud
+        from browser_quarantine.sisb.core import carregar_cookies_sisbajud
 
         driver = MagicMock()
         driver.current_url = 'https://sisbajud.pdpj.jus.br/'
@@ -123,8 +123,8 @@ class TestSisbajudAutenticacao(unittest.TestCase):
              patch('glob.glob', return_value=['cookies_sessoes/cookies_sisbajud_teste.json']), \
              patch('os.path.getmtime', return_value=time.time()), \
              patch('builtins.open', unittest.mock.mock_open(read_data=json.dumps(mock_dados))), \
-             patch('SISB.core.is_sessao_ativa_sisbajud', return_value=False), \
-             patch('SISB.core.is_tela_login_sisbajud', return_value=True):
+             patch('browser_quarantine.sisb.core.is_sessao_ativa_sisbajud', return_value=False), \
+             patch('browser_quarantine.sisb.core.is_tela_login_sisbajud', return_value=True):
             resultado = carregar_cookies_sisbajud(driver, max_idade_horas=12)
             self.assertFalse(resultado)
             driver.delete_all_cookies.assert_called_once()

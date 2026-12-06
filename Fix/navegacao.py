@@ -373,7 +373,7 @@ class ErroCollector:
 def js_base():
     """Funções JavaScript base usando MutationObserver (padrão gigs.py)"""
     try:
-        from SISB.utils import criar_js_otimizado
+        from browser_quarantine.sisb.utils import criar_js_otimizado
         return criar_js_otimizado()
     except ImportError:
         return """

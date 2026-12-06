@@ -17,13 +17,13 @@ from Fix.diagnostico_runtime import handler_console_sem_pjeplus
 from Fix.log import logger
 from Fix.tipos import ResultadoFluxo
 from Fix.utils import login_cpf, login_manual
-from Mandado.entrada_api import processar_mandados_devolvidos_api
-from PEC.orquestrador import executar_fluxo_novo_simplificado as pec_fluxo_api
-from PEC.runtime_pec import executar_aquecimento_assinatura_pec as pec_aquecimento_assinatura_api
-from Peticao.runtime_pet import run_pet
-from Prazo import loop_prazo
-from Prazo.p2b_gateway import processar_gigs_sem_prazo_p2b, testar_gigs_sem_prazo
-from bianca.triagem_engine import run_triagem
+from fluxos.mandado.entrada_api import processar_mandados_devolvidos_api
+from fluxos.pec.orquestrador import executar_fluxo_novo_simplificado as pec_fluxo_api
+from fluxos.pec.runtime_pec import executar_aquecimento_assinatura_pec as pec_aquecimento_assinatura_api
+from fluxos.peticao.runtime_pet import run_pet
+from fluxos.prazo import loop_prazo
+from fluxos.prazo.p2b_gateway import processar_gigs_sem_prazo_p2b, testar_gigs_sem_prazo
+from fluxos.triagem.triagem_engine import run_triagem
 
 LOG_DIR = "logs_execucao"
 os.makedirs(LOG_DIR, exist_ok=True)
@@ -555,7 +555,7 @@ def executar_triagem(driver) -> Dict[str, Any]:
 
 def executar_pet_dry_run(driver) -> Dict[str, Any]:
     """Petição DRY RUN — apenas lê o escaninho e relata regras aplicáveis."""
-    from Peticao.runtime_pet import executar_dry_run_pet
+    from fluxos.peticao.runtime_pet import executar_dry_run_pet
 
     res = _executar_fluxo(
         "Peticao_DryRun", executar_dry_run_pet, driver,
@@ -576,7 +576,7 @@ def executar_pet(driver) -> Dict[str, Any]:
 
 def executar_domicilio_eletronico(driver) -> Dict[str, Any]:
     """Domicílio Eletrônico via run_dom_api."""
-    from bianca.dom_engine import run_dom_api
+    from fluxos.domicilio.engine import run_dom_api
 
     return _executar_fluxo(
         "Domicilio_Eletronico", run_dom_api, driver,
@@ -586,7 +586,7 @@ def executar_domicilio_eletronico(driver) -> Dict[str, Any]:
 
 def executar_atualizacao_rapida_fluxo(driver) -> Dict[str, Any]:
     """Atualização Rápida PJe-Calc (env: PJEPLUS_AR_PROCESSO, PJEPLUS_AR_CALCULO, PJEPLUS_AR_DATA)."""
-    from Fix.atualizacao_rapida import AtualizacaoRapidaErro, executar_atualizacao_rapida
+    from browser_quarantine.atualizacao_rapida import AtualizacaoRapidaErro, executar_atualizacao_rapida
 
     numero = (os.environ.get("PJEPLUS_AR_PROCESSO") or "").strip() or None
     id_calculo = (os.environ.get("PJEPLUS_AR_CALCULO") or "").strip() or None
@@ -610,7 +610,7 @@ def executar_atualizacao_rapida_fluxo(driver) -> Dict[str, Any]:
 
 def executar_chipadv(driver, driver_type=None) -> ResultadoFluxo:
     """Chip Advogado impedido de Atuar (adv.run_chipadv)."""
-    from adv import run_chipadv
+    from fluxos.chipadv import run_chipadv
 
     recriar_cb = (
         (lambda drv, motivo: _recriar_driver_com_login(drv, driver_type, motivo))
@@ -645,7 +645,7 @@ def executar_p2b(driver, motor_api: bool = False) -> Dict[str, Any]:
 
         def _rodar(drv):
             if motor_api:
-                from Prazo.p2b_engine_api import processar_p2b_api
+                from fluxos.prazo.p2b_engine_api import processar_p2b_api
                 logger.info("[P2B] motor API-first (filtra por regra antes de abrir)")
                 return processar_p2b_api(drv, tamanho_pagina=100, max_processos=0)
             return processar_gigs_sem_prazo_p2b(drv, tamanho_pagina=100, max_processos=0)
@@ -665,7 +665,7 @@ def executar_p2b(driver, motor_api: bool = False) -> Dict[str, Any]:
 
         resultado_cp = None
         if not resultado.get("critical_stop"):
-            from Prazo.p2b_cpcumprir import executar_cpcumprir
+            from fluxos.prazo.p2b_cpcumprir import executar_cpcumprir
             logger.info("[P2B] Iniciando etapa pos-xs1: CPcumprir (tarefa 'Iniciar Execução')")
             resultado_cp = executar_cpcumprir(d, tamanho_pagina=100, max_processos=0)
             if resultado_cp.get("critical_stop"):

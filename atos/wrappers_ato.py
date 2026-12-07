@@ -861,3 +861,793 @@ def ato_regadv2(driver, vinculos=None, conteudo_advdelete=None, **kwargs):
     """
     _injetar_conteudo_regadv(kwargs, vinculos=vinculos, conteudo_advdelete=conteudo_advdelete)
     return _ato_regadv2_base(driver, **kwargs)
+
+
+# ────────────────────────────────────────────────────────────────
+# Novos wrappers validados na árvore de modelos PJe (Grupo A + B)
+# ────────────────────────────────────────────────────────────────
+
+ato_cienc_pesq = make_ato_wrapper(
+    conclusao_tipo='Despacho',
+    modelo_nome='resultado da pesquisa',
+    prazo=5,
+    marcar_pec=False,
+    movimento=None,
+    gigs=None,
+    marcar_primeiro_destinatario=True,
+    descricao='Execução - Ciência RESULTADO da pesquisa',
+)
+
+ato_cienc_rte = make_ato_wrapper(
+    conclusao_tipo='Despacho',
+    modelo_nome='reclamante da peti',
+    prazo=5,
+    marcar_pec=False,
+    movimento=None,
+    gigs=None,
+    marcar_primeiro_destinatario=True,
+    descricao='Geral - Ciência à RECLAMANTE da petição para manifestação',
+)
+
+ato_cienc_parte = make_ato_wrapper(
+    conclusao_tipo='Despacho',
+    modelo_nome='outra parte sob pena',
+    prazo=5,
+    marcar_pec=False,
+    movimento=None,
+    gigs=None,
+    marcar_primeiro_destinatario=False,
+    descricao='Geral - Manifeste-se sobre petição da OUTRA PARTE sob pena de preclusão',
+)
+
+ato_cienc_rda = make_ato_wrapper(
+    conclusao_tipo='Despacho',
+    modelo_nome='reclamada da peti',
+    prazo=5,
+    marcar_pec=False,
+    movimento=None,
+    gigs=None,
+    marcar_primeiro_destinatario=False,
+    descricao='Geral - Ciência à RECLAMADA da petição para manifestação',
+)
+
+ato_ro_rda = make_ato_wrapper(
+    conclusao_tipo='Admissibilidade',
+    modelo_nome='conhecimento - recebimento de ro da reclamada',
+    prazo=8,
+    marcar_pec=False,
+    movimento=1059,
+    gigs=None,
+    marcar_primeiro_destinatario=False,
+    descricao='Conhecimento - Recebimento de RO da reclamada',
+)
+
+ato_escl_nada = make_ato_wrapper(
+    conclusao_tipo='Despacho',
+    modelo_nome='esclarecimentos do perito - nada',
+    prazo=5,
+    marcar_pec=False,
+    movimento=None,
+    gigs=None,
+    marcar_primeiro_destinatario=False,
+    descricao='Conhecimento - Após esclarecimentos do Perito - Nada a deferir',
+)
+
+ato_dilacao = make_ato_wrapper(
+    conclusao_tipo='Despacho',
+    modelo_nome='geral - defere dila',
+    prazo=5,
+    marcar_pec=False,
+    movimento=None,
+    gigs=None,
+    marcar_primeiro_destinatario=False,
+    descricao='Geral - Defere DILAÇÃO de PRAZO',
+)
+
+ato_sniper = make_ato_wrapper(
+    conclusao_tipo='Despacho',
+    modelo_nome='defere sniper',
+    prazo=None,
+    marcar_pec=False,
+    movimento=None,
+    gigs=None,
+    marcar_primeiro_destinatario=False,
+    sigilo=True,
+    intimar=False,
+    descricao='Execução - Defere SNIPER',
+)
+
+ato_escl_encerra = make_ato_wrapper(
+    conclusao_tipo='Despacho',
+    modelo_nome='encerrada a instru',
+    prazo=5,
+    marcar_pec=False,
+    movimento=None,
+    gigs=None,
+    marcar_primeiro_destinatario=False,
+    descricao='Conhecimento - Ciência esclarecimentos - ENCERRADA A INSTRUÇÃO',
+)
+
+ato_penh_veic = make_ato_wrapper(
+    conclusao_tipo='Despacho',
+    modelo_nome='defere penhora de ve',
+    prazo=5,
+    marcar_pec=True,
+    movimento=None,
+    gigs=None,
+    marcar_primeiro_destinatario=False,
+    descricao='Execução - defere penhora de VEÍCULO',
+)
+
+ato_justif_aus = make_ato_wrapper(
+    conclusao_tipo='Despacho',
+    modelo_nome='conhecimento - justificada a aus',
+    prazo=5,
+    marcar_pec=False,
+    movimento=None,
+    gigs=None,
+    marcar_primeiro_destinatario=False,
+    descricao='Conhecimento - Justificada a ausência - Arquivem-se',
+)
+
+ato_exig_aud = make_ato_wrapper(
+    conclusao_tipo='Despacho',
+    modelo_nome='exiguidade de prazo',
+    prazo=5,
+    marcar_pec=False,
+    movimento=None,
+    gigs=None,
+    marcar_primeiro_destinatario=False,
+    descricao='Conhecimento - Exiguidade de prazo pra aud',
+)
+
+ato_aceita_calc = make_ato_wrapper(
+    conclusao_tipo='Despacho',
+    modelo_nome='se aceitam c',
+    prazo=8,
+    marcar_pec=False,
+    movimento=None,
+    gigs=None,
+    marcar_primeiro_destinatario=False,
+    descricao='Liquidação - Informe(m) a(s) reclamada(s) se aceitam cálculos do exequente',
+)
+
+ato_emb_exec = make_ato_wrapper(
+    conclusao_tipo='Despacho',
+    modelo_nome='defesa emb exec',
+    prazo=5,
+    marcar_pec=False,
+    movimento=None,
+    gigs=None,
+    marcar_primeiro_destinatario=True,
+    descricao='E - Intimar apresentar defesa Emb Exec',
+)
+
+ato_infojud = make_ato_wrapper(
+    conclusao_tipo='Despacho',
+    modelo_nome='defere infojud',
+    prazo=None,
+    marcar_pec=False,
+    movimento=None,
+    gigs=None,
+    marcar_primeiro_destinatario=False,
+    sigilo=True,
+    intimar=False,
+    descricao='Execução - Defere INFOJUD',
+)
+
+ato_cont_idpj = make_ato_wrapper(
+    conclusao_tipo='Despacho',
+    modelo_nome='exequente da contesta',
+    prazo=5,
+    marcar_pec=False,
+    movimento=None,
+    gigs=None,
+    marcar_primeiro_destinatario=True,
+    descricao='Execução - Ciência ao exequente da CONTESTAÇÃO do IDPJ',
+)
+
+ato_per_cont = make_ato_wrapper(
+    conclusao_tipo='Despacho',
+    modelo_nome='de perito cont',
+    prazo=5,
+    marcar_pec=False,
+    movimento=None,
+    gigs=None,
+    marcar_primeiro_destinatario=False,
+    descricao='Liquidação - NOMEAÇÃO de perito contábil',
+)
+
+ato_exclui_doc = make_ato_wrapper(
+    conclusao_tipo='Despacho',
+    modelo_nome='de documentos - precl',
+    prazo=5,
+    marcar_pec=False,
+    movimento=None,
+    gigs=None,
+    marcar_primeiro_destinatario=False,
+    descricao='Conhecimento - Exclusão de documentos - preclusão',
+)
+
+ato_jucesp_idpj = make_ato_wrapper(
+    conclusao_tipo='Despacho',
+    modelo_nome='ficha jucesp simplificada',
+    prazo=10,
+    marcar_pec=False,
+    movimento=None,
+    gigs=None,
+    marcar_primeiro_destinatario=True,
+    descricao='Execução - apresentar ficha JUCESP simplificada para IDPJ',
+)
+
+ato_ag_oficio30 = make_ato_wrapper(
+    conclusao_tipo='Despacho',
+    modelo_nome='por trinta dias',
+    prazo=30,
+    marcar_pec=False,
+    movimento=None,
+    gigs=None,
+    marcar_primeiro_destinatario=False,
+    descricao='Execução - Aguarde-se resposta ao OFÍCIO por TRINTA dias',
+)
+
+ato_prazo_meios = make_ato_wrapper(
+    conclusao_tipo='Despacho',
+    modelo_nome='mais prazo para meios',
+    prazo=10,
+    marcar_pec=False,
+    movimento=None,
+    gigs=None,
+    marcar_primeiro_destinatario=True,
+    descricao='Execução - Defere mais prazo para meios',
+)
+
+ato_penh_rosto = make_ato_wrapper(
+    conclusao_tipo='Despacho',
+    modelo_nome='defere penhora no rosto',
+    prazo=5,
+    marcar_pec=False,
+    movimento=None,
+    gigs=None,
+    marcar_primeiro_destinatario=True,
+    descricao='Execução - Defere penhora no ROSTO dos autos',
+)
+
+ato_desistencia = make_ato_wrapper(
+    conclusao_tipo='Extinção',
+    modelo_nome='de desist',
+    prazo=8,
+    marcar_pec=False,
+    movimento=None,
+    gigs=None,
+    marcar_primeiro_destinatario=False,
+    descricao='3ª VTZS - C - Homologação de desistência',
+)
+
+ato_aditamento = make_ato_wrapper(
+    conclusao_tipo='Despacho',
+    modelo_nome='recebo aditamento',
+    prazo=5,
+    marcar_pec=False,
+    movimento=None,
+    gigs=None,
+    marcar_primeiro_destinatario=False,
+    descricao='Conhecimento - Recebo aditamento - Notifiquem-se reclamadas',
+)
+
+ato_impug_nada = make_ato_wrapper(
+    conclusao_tipo='Despacho',
+    modelo_nome='quesitos complementares - nada',
+    prazo=5,
+    marcar_pec=False,
+    movimento=None,
+    gigs=None,
+    marcar_primeiro_destinatario=False,
+    descricao='Conhecimento - Após impugnação sem pedido de esclarecimentos e quesitos complementares - Nada a deferir',
+)
+
+ato_cartao = make_ato_wrapper(
+    conclusao_tipo='Despacho',
+    modelo_nome='operadoras de cart',
+    prazo=5,
+    marcar_pec=False,
+    movimento=None,
+    gigs=None,
+    marcar_primeiro_destinatario=True,
+    descricao='Execução - Despacho com força de ofício para OPERADORAS DE CARTÃO DE CRÉDITO E PAGAMENTO',
+)
+
+ato_exames_perito = make_ato_wrapper(
+    conclusao_tipo='Despacho',
+    modelo_nome='pedido de exames pelo perito',
+    prazo=5,
+    marcar_pec=False,
+    movimento=None,
+    gigs=None,
+    marcar_primeiro_destinatario=True,
+    descricao='Conhecimento - Intima reclamante de pedido de exames pelo perito médico',
+)
+
+ato_ro_rte = make_ato_wrapper(
+    conclusao_tipo='Admissibilidade',
+    modelo_nome='c - recebimento de ro de reclamante',
+    prazo=8,
+    marcar_pec=False,
+    movimento=1059,
+    gigs=None,
+    marcar_primeiro_destinatario=False,
+    descricao='C - Recebimento de RO de reclamante',
+)
+
+ato_ro_rte_jg = make_ato_wrapper(
+    conclusao_tipo='Admissibilidade',
+    modelo_nome='ro de reclamante - just',
+    prazo=8,
+    marcar_pec=False,
+    movimento=1059,
+    gigs=None,
+    marcar_primeiro_destinatario=False,
+    descricao='Conhecimento - Recebimento de RO de RECLAMANTE - Justiça Gratuita',
+)
+
+ato_ro_ambas = make_ato_wrapper(
+    conclusao_tipo='Admissibilidade',
+    modelo_nome='conhecimento - recebimento de ros de ambas',
+    prazo=8,
+    marcar_pec=False,
+    movimento=1059,
+    gigs=None,
+    marcar_primeiro_destinatario=False,
+    descricao='Conhecimento - Recebimento de ROs de ambas as partes',
+)
+
+ato_contestar_calc = make_ato_wrapper(
+    conclusao_tipo='Despacho',
+    modelo_nome='intime-se reclamada contestar',
+    prazo=8,
+    marcar_pec=False,
+    movimento=None,
+    gigs=None,
+    marcar_primeiro_destinatario=False,
+    descricao='Liquidação - Intime-se RECLAMADA CONTESTAR cálculos',
+)
+
+ato_idpj_defere = make_ato_wrapper(
+    conclusao_tipo='IDPJ',
+    modelo_nome='idpj - sócios',
+    prazo=15,
+    marcar_pec=False,
+    movimento=None,
+    gigs=None,
+    marcar_primeiro_destinatario=False,
+    descricao='Execução - Defere instauração de IDPJ - SÓCIOS',
+)
+
+ato_acordo_descump = make_ato_wrapper(
+    conclusao_tipo='Despacho',
+    modelo_nome='geral - informou descumprimento do acordo',
+    prazo=15,
+    marcar_pec=False,
+    movimento=None,
+    gigs=None,
+    marcar_primeiro_destinatario=False,
+    descricao='Geral - Informou DESCUMPRIMENTO do ACORDO',
+)
+
+ato_indef_aud_virtual = make_ato_wrapper(
+    conclusao_tipo='Despacho',
+    modelo_nome='indefere aud virtual',
+    prazo=1,
+    marcar_pec=False,
+    movimento=None,
+    gigs=None,
+    marcar_primeiro_destinatario=False,
+    descricao='Dr. Victor - Indefere aud virtual',
+)
+
+ato_ratificar_acordo = make_ato_wrapper(
+    conclusao_tipo='Despacho',
+    modelo_nome='reclamante ratificar acordo',
+    prazo=5,
+    marcar_pec=False,
+    movimento=None,
+    gigs=None,
+    marcar_primeiro_destinatario=False,
+    descricao='Conhecimento - Reclamante ratificar acordo noticiado',
+)
+
+ato_exti_acordo = make_ato_wrapper(
+    conclusao_tipo='Extinção',
+    modelo_nome='reputa cumprido acordo',
+    prazo=8,
+    marcar_pec=False,
+    movimento=None,
+    gigs=None,
+    marcar_primeiro_destinatario=False,
+    descricao='3ª VTZS - L - Extinção reputa cumprido acordo',
+)
+
+ato_menos1ano = make_ato_wrapper(
+    conclusao_tipo='Despacho',
+    modelo_nome='menos de um ano',
+    prazo=5,
+    marcar_pec=False,
+    movimento=None,
+    gigs=None,
+    marcar_primeiro_destinatario=True,
+    descricao='Execução - Indefere expediente realizado HÁ MENOS DE UM ANO',
+)
+
+ato_dilacao_pgto = make_ato_wrapper(
+    conclusao_tipo='Despacho',
+    modelo_nome='e - defere dila',
+    prazo=5,
+    marcar_pec=False,
+    movimento=None,
+    gigs=None,
+    marcar_primeiro_destinatario=False,
+    descricao='E - Defere dilação prazo para pagamento',
+)
+
+
+# ────────────────────────────────────────────────────────────────
+# Novos modelos PJe (pasta "Novos modelos Pet" — códigos únicos xp*)
+# ────────────────────────────────────────────────────────────────
+
+# --- Geral ---
+
+ato_xp836 = make_ato_wrapper(
+    conclusao_tipo='Despacho',
+    modelo_nome='xp836',
+    prazo=None,
+    marcar_pec=False,
+    movimento=None,
+    gigs=None,
+    marcar_primeiro_destinatario=False,
+    sigilo=False,
+    descricao='xp836 Já decidido (836)',
+)
+
+ato_xpperurg = make_ato_wrapper(
+    conclusao_tipo='Despacho',
+    modelo_nome='xpperurg',
+    prazo=None,
+    marcar_pec=False,
+    movimento=None,
+    gigs=None,
+    marcar_primeiro_destinatario=False,
+    perito=True,
+    sigilo=False,
+    descricao='xpperurg Urgência perito',
+)
+
+ato_xpcrte = make_ato_wrapper(
+    conclusao_tipo='Despacho',
+    modelo_nome='xpcrte',
+    prazo=None,
+    marcar_pec=False,
+    movimento=None,
+    gigs=None,
+    marcar_primeiro_destinatario=True,
+    sigilo=False,
+    descricao='xpcrte Ciência Rte s/ prazo',
+)
+
+ato_xpcrda = make_ato_wrapper(
+    conclusao_tipo='Despacho',
+    modelo_nome='xpcrda',
+    prazo=None,
+    marcar_pec=False,
+    movimento=None,
+    gigs=None,
+    marcar_primeiro_destinatario=False,
+    sigilo=False,
+    descricao='xpcrda Ciência Rda s/ prazo',
+)
+
+ato_xpnprazo = make_ato_wrapper(
+    conclusao_tipo='Despacho',
+    modelo_nome='xpnprazo',
+    prazo=None,
+    marcar_pec=False,
+    movimento=None,
+    gigs=None,
+    marcar_primeiro_destinatario=False,
+    sigilo=False,
+    descricao='xpnprazo Prazo em curso',
+)
+
+ato_xp112 = make_ato_wrapper(
+    conclusao_tipo='Despacho',
+    modelo_nome='xp112',
+    prazo=10,
+    marcar_pec=False,
+    movimento=None,
+    gigs=None,
+    marcar_primeiro_destinatario=False,
+    sigilo=False,
+    descricao='xp112 Renúncia 112 CPC',
+)
+
+ato_xpdil = make_ato_wrapper(
+    conclusao_tipo='Despacho',
+    modelo_nome='xpdil',
+    prazo=None,
+    marcar_pec=False,
+    movimento=None,
+    gigs=None,
+    marcar_primeiro_destinatario=False,
+    sigilo=False,
+    descricao='xpdil Dilação curta',
+)
+
+ato_xpratac = make_ato_wrapper(
+    conclusao_tipo='Despacho',
+    modelo_nome='xpratac',
+    prazo=None,
+    marcar_pec=False,
+    movimento=None,
+    gigs=None,
+    marcar_primeiro_destinatario=False,
+    sigilo=False,
+    descricao='xpratac Ratif. em aud.',
+)
+
+ato_xpmant = make_ato_wrapper(
+    conclusao_tipo='Despacho',
+    modelo_nome='xpmant',
+    prazo=None,
+    marcar_pec=False,
+    movimento=None,
+    gigs=None,
+    marcar_primeiro_destinatario=False,
+    sigilo=False,
+    descricao='xpmant Mantém (protestos)',
+)
+
+ato_xpatr5 = make_ato_wrapper(
+    conclusao_tipo='Despacho',
+    modelo_nome='xpatr5',
+    prazo=None,
+    marcar_pec=False,
+    movimento=None,
+    gigs=None,
+    marcar_primeiro_destinatario=False,
+    sigilo=False,
+    descricao='xpatr5 Atraso ínfimo (<5d)',
+)
+
+ato_xpacopad = make_ato_wrapper(
+    conclusao_tipo='Sentença',
+    modelo_nome='xpacopad',
+    prazo=None,
+    marcar_pec=False,
+    movimento=None,
+    gigs=None,
+    marcar_primeiro_destinatario=False,
+    sigilo=False,
+    descricao='xpacopad Acordo padrão',
+)
+
+# --- Conhecimento ---
+
+ato_xptest = make_ato_wrapper(
+    conclusao_tipo='Despacho',
+    modelo_nome='xptest',
+    prazo=None,
+    marcar_pec=False,
+    movimento=None,
+    gigs=None,
+    marcar_primeiro_destinatario=False,
+    sigilo=False,
+    descricao='xptest Testem. fora SP',
+)
+
+ato_xpredj = make_ato_wrapper(
+    conclusao_tipo='Despacho',
+    modelo_nome='xpredj',
+    prazo=None,
+    marcar_pec=False,
+    movimento=None,
+    gigs=None,
+    marcar_primeiro_destinatario=False,
+    sigilo=False,
+    descricao='xpredj Redesigna julg.',
+)
+
+ato_xp765 = make_ato_wrapper(
+    conclusao_tipo='Despacho',
+    modelo_nome='xp765',
+    prazo=None,
+    marcar_pec=False,
+    movimento=None,
+    gigs=None,
+    marcar_primeiro_destinatario=False,
+    sigilo=False,
+    descricao='xp765 Indef. adiamento',
+)
+
+ato_xpdocrda = make_ato_wrapper(
+    conclusao_tipo='Despacho',
+    modelo_nome='xpdocrda',
+    prazo=None,
+    marcar_pec=False,
+    movimento=None,
+    gigs=None,
+    marcar_primeiro_destinatario=False,
+    sigilo=False,
+    descricao='xpdocrda Doc. novo Rda',
+)
+
+ato_xp185 = make_ato_wrapper(
+    conclusao_tipo='Despacho',
+    modelo_nome='xp185',
+    prazo=5,
+    marcar_pec=False,
+    movimento=None,
+    gigs=None,
+    marcar_primeiro_destinatario=False,
+    sigilo=False,
+    descricao='xp185 Hab. indiv. (185)',
+)
+
+ato_xphte = make_ato_wrapper(
+    conclusao_tipo='Sentença',
+    modelo_nome='xphte',
+    prazo=None,
+    marcar_pec=False,
+    movimento=None,
+    gigs=None,
+    marcar_primeiro_destinatario=False,
+    sigilo=False,
+    descricao='xphte Transação HTE',
+)
+
+ato_xp434 = make_ato_wrapper(
+    conclusao_tipo='Despacho',
+    modelo_nome='xp434',
+    prazo=None,
+    marcar_pec=False,
+    movimento=None,
+    gigs=None,
+    marcar_primeiro_destinatario=False,
+    sigilo=False,
+    descricao='xp434 Art. 434 tardios',
+)
+
+# --- Liquidação ---
+
+ato_xp2dc = make_ato_wrapper(
+    conclusao_tipo='Despacho',
+    modelo_nome='xp2dc',
+    prazo=2,
+    marcar_pec=False,
+    movimento=None,
+    gigs=None,
+    marcar_primeiro_destinatario=False,
+    sigilo=False,
+    descricao='xp2dc Planilha 2d',
+)
+
+ato_xpcobf = make_ato_wrapper(
+    conclusao_tipo='Despacho',
+    modelo_nome='xpcobf',
+    prazo=None,
+    marcar_pec=False,
+    movimento=None,
+    gigs=None,
+    marcar_primeiro_destinatario=True,
+    sigilo=False,
+    descricao='xpcobf Obrig. cumprida',
+)
+
+# --- Execução ---
+
+ato_xpcju = make_ato_wrapper(
+    conclusao_tipo='Despacho',
+    modelo_nome='xpcju',
+    prazo=None,
+    marcar_pec=False,
+    movimento=None,
+    gigs=None,
+    marcar_primeiro_destinatario=True,
+    sigilo=False,
+    descricao='xpcju Cert. juízo univ.',
+)
+
+ato_xpsisin = make_ato_wrapper(
+    conclusao_tipo='Despacho',
+    modelo_nome='xpsisin',
+    prazo=5,
+    marcar_pec=False,
+    movimento=None,
+    gigs=None,
+    marcar_primeiro_destinatario=True,
+    sigilo=False,
+    descricao='xpsisin Indícios atividade',
+)
+
+ato_xptema75 = make_ato_wrapper(
+    conclusao_tipo='Despacho',
+    modelo_nome='xptema75',
+    prazo=8,
+    marcar_pec=False,
+    movimento=None,
+    gigs=None,
+    marcar_primeiro_destinatario=True,
+    sigilo=False,
+    descricao='xptema75 Indef. Tema 75',
+)
+
+ato_xpsusp = make_ato_wrapper(
+    conclusao_tipo='Suspensão',
+    modelo_nome='xpsusp',
+    prazo=None,
+    marcar_pec=False,
+    movimento=None,
+    gigs=None,
+    marcar_primeiro_destinatario=False,
+    sigilo=False,
+    descricao='xpsusp Susp. autos princ.',
+)
+
+ato_xpargos = make_ato_wrapper(
+    conclusao_tipo='Despacho',
+    modelo_nome='xpargos',
+    prazo=30,
+    marcar_pec=False,
+    movimento=None,
+    gigs=None,
+    marcar_primeiro_destinatario=True,
+    sigilo=False,
+    descricao='xpargos SISBAJUD ARGOS',
+)
+
+ato_xpacopar = make_ato_wrapper(
+    conclusao_tipo='Homologação de Acordo',
+    modelo_nome='xpacopar',
+    prazo=30,
+    marcar_pec=False,
+    movimento=None,
+    gigs=None,
+    marcar_primeiro_destinatario=False,
+    sigilo=False,
+    descricao='xpacopar Acordo parcial',
+)
+
+ato_xprosto = make_ato_wrapper(
+    conclusao_tipo='Despacho',
+    modelo_nome='xprosto',
+    prazo=5,
+    marcar_pec=False,
+    movimento=None,
+    gigs=None,
+    marcar_primeiro_destinatario=True,
+    sigilo=False,
+    descricao='xprosto Rosto ofício vênia',
+)
+
+ato_xpserp = make_ato_wrapper(
+    conclusao_tipo='Despacho',
+    modelo_nome='xpserp',
+    prazo=5,
+    marcar_pec=False,
+    movimento=None,
+    gigs=None,
+    marcar_primeiro_destinatario=True,
+    sigilo=False,
+    descricao='xpserp Retorno SERPJUD',
+)
+
+ato_xprena = make_ato_wrapper(
+    conclusao_tipo='Despacho',
+    modelo_nome='xprena',
+    prazo=5,
+    marcar_pec=False,
+    movimento=None,
+    gigs=None,
+    marcar_primeiro_destinatario=True,
+    sigilo=False,
+    descricao='xprena Retorno RENAJUD',
+)
+

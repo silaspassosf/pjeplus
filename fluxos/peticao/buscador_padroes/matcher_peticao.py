@@ -93,6 +93,56 @@ _RE_TITULO_INTERNO_EXPLICITO = re.compile(
 )
 
 
+_PAPEIS_INTERNOS_TL = (
+    "servidor",
+    "magistrado",
+    "diretor de secretaria",
+    "assessor",
+    "automatizacao",
+    "oficial de justica",
+    "calculista",
+    "distribuidor",
+    "secretario",
+    "estagiario",
+)
+
+_PAPEIS_EXTERNOS_TL = (
+    "advogado",
+    "perito",
+    "procurador",
+    "ministerio publico",
+    "defensor",
+    "parte",
+    "terceiro",
+    "leiloeiro",
+    "administrador judicial",
+    "preposto",
+    "assistente tecnico",
+)
+
+_RE_CERTIDAO_DILIGENCIA = re.compile(
+    r"(?:"
+    r"pesquisa\s+patrimonial"
+    r"|\bprevjud\b"
+    r"|\bsniper\b"
+    r"|\bsisbajud\b"
+    r"|\bbacenjud\b"
+    r"|\binfojud\b"
+    r"|\brenajud\b"
+    r"|\bserp\b"
+    r"|\bcensec\b"
+    r"|\bccs\b"
+    r"|\bsimba\b"
+    r"|\bcnib\b"
+    r"|devolucao\s+de\s+mandado"
+    r"|cumprimento\s+de\s+mandado"
+    r"|certidao\s+(?:de\s+)?oficial"
+    r"|calculo(?:s)?\s+da\s+contadoria"
+    r"|resposta\s+(?:de|ao)\s+oficio"
+    r")"
+)
+
+
 def _obter_id_item_timeline(item: Dict[str, Any]) -> str:
     for chave in ("id", "idDocumento", "idUnicoDocumento"):
         val = item.get(chave)
@@ -101,10 +151,26 @@ def _obter_id_item_timeline(item: Dict[str, Any]) -> str:
     return ""
 
 
-def _eh_documento_interno(tipo_norm: str, titulo_norm: str) -> bool:
-    """Identifica documentos internos de secretaria/expedição que devem ser pulados."""
+def _eh_documento_interno(
+    tipo_norm: str,
+    titulo_norm: str,
+    papel_norm: str = "",
+    usuario_interno: Optional[bool] = None,
+) -> bool:
+    """Identifica documentos internos/automaticos usando papel/usuarioInterno da timeline + tipo/titulo."""
     if _RE_RESPOSTA_OFICIO.search(tipo_norm) or _RE_RESPOSTA_OFICIO.search(titulo_norm):
         return False
+
+    # Sinais fortes da propria API da timeline do PJe
+    if papel_norm:
+        if any(p in papel_norm for p in _PAPEIS_EXTERNOS_TL):
+            return False
+        if any(p in papel_norm for p in _PAPEIS_INTERNOS_TL):
+            return True
+
+    if usuario_interno is True:
+        # Documento de servidor/juiz e interno (salvo se for explicitamente resposta de oficio)
+        return True
 
     if tipo_norm and tipo_norm not in _TIPOS_GENERICOS:
         return bool(_RE_TIPO_INTERNO_SECRETARIA.search(tipo_norm))
@@ -115,15 +181,20 @@ def _eh_documento_interno(tipo_norm: str, titulo_norm: str) -> bool:
     return False
 
 
-def selecionar_peticao_anterior(
+def _eh_gatilho_diligencia(tipo_norm: str, titulo_norm: str) -> bool:
+    blob = f"{tipo_norm} {titulo_norm}".strip()
+    return bool(blob and _RE_CERTIDAO_DILIGENCIA.search(blob))
+
+
+def selecionar_peticao_anterior_detalhada(
     timeline: List[Dict[str, Any]],
     id_doc_ato: int,
-    max_recuo: int = 15,
-) -> Tuple[Optional[Dict[str, Any]], int, List[str], str]:
-    """Localiza a petição imediatamente anterior ao ato na timeline do PJe.
+    max_recuo: int = 60,
+) -> Dict[str, Any]:
+    """Localiza a peticao externa anterior ao ato em 2 niveis (direta ou via diligencia/ato intermediario).
 
-    Na timeline PJe, o índice 0 é o documento mais recente; índices maiores
-    (idx + 1, idx + 2, ...) são anteriores no tempo.
+    Na timeline PJe, o indice 0 e o documento mais recente; indices maiores
+    (idx + 1, idx + 2, ...) sao anteriores no tempo.
     """
     alvo_id = str(id_doc_ato)
     idx_ato: Optional[int] = None
@@ -133,30 +204,92 @@ def selecionar_peticao_anterior(
             break
 
     if idx_ato is None:
-        return (None, 0, [], "ato_nao_encontrado_timeline")
+        return {
+            "item": None,
+            "distancia": 0,
+            "pulados": [],
+            "motivo": "ato_nao_encontrado_timeline",
+            "vinculo": "",
+            "atos_intermediarios": [],
+            "gatilhos_intermediarios": [],
+        }
 
     pulados: List[str] = []
-    limite = min(max_recuo, len(timeline) - 1 - idx_ato)
+    atos_intermediarios: List[str] = []
+    gatilhos_intermediarios: List[str] = []
+
+    restantes = len(timeline) - 1 - idx_ato
+    limite = restantes if len(timeline) <= 120 else min(max_recuo, restantes)
 
     for offset in range(1, limite + 1):
         item = timeline[idx_ato + offset]
         tipo_raw = str(item.get("tipo") or item.get("tipoDocumento") or "").strip()
         titulo_raw = str(item.get("titulo") or item.get("descricao") or "").strip()
+        papel_raw = str(
+            item.get("papelUsuarioDocumento")
+            or item.get("papelUsuario")
+            or item.get("papel")
+            or ""
+        ).strip()
+        usuario_interno = item.get("usuarioInterno")
+        if not isinstance(usuario_interno, bool):
+            usuario_interno = None
+
         tipo_norm = normalizar_ascii(tipo_raw)
         titulo_norm = normalizar_ascii(titulo_raw)
+        papel_norm = normalizar_ascii(papel_raw)
+        rotulo = f"{tipo_raw}: {titulo_raw}" if titulo_raw and titulo_raw != tipo_raw else (tipo_raw or titulo_raw or "Documento")
 
-        # Outro ato decisório antes de qualquer petição interrompe a busca.
+        # Outro ato decisorio intermediario: registra e CONTINUA recuando para achar a peticao de origem!
         if _RE_TIPO_ATO_DECISORIO.match(tipo_norm):
-            return (None, offset, pulados, "sem_peticao_entre_atos")
-
-        if _eh_documento_interno(tipo_norm, titulo_norm):
-            rotulo = f"{tipo_raw}: {titulo_raw}" if titulo_raw else (tipo_raw or "Documento interno")
+            atos_intermediarios.append(rotulo)
             pulados.append(rotulo)
             continue
 
-        return (item, offset, pulados, "")
+        if _eh_documento_interno(tipo_norm, titulo_norm, papel_norm=papel_norm, usuario_interno=usuario_interno):
+            pulados.append(rotulo)
+            if _eh_gatilho_diligencia(tipo_norm, titulo_norm):
+                gatilhos_intermediarios.append(rotulo)
+            continue
 
-    return (None, max_recuo, pulados, "limite_recuo_sem_peticao")
+        # Encontrou peticao / peca externa!
+        if not atos_intermediarios and not gatilhos_intermediarios:
+            vinculo = "direto"
+        elif gatilhos_intermediarios:
+            vinculo = "via_diligencia"
+        else:
+            vinculo = "via_ato_intermediario"
+
+        return {
+            "item": item,
+            "distancia": offset,
+            "pulados": pulados,
+            "motivo": "",
+            "vinculo": vinculo,
+            "atos_intermediarios": atos_intermediarios,
+            "gatilhos_intermediarios": gatilhos_intermediarios,
+        }
+
+    motivo_final = "sem_peticao_entre_atos" if atos_intermediarios else "limite_recuo_sem_peticao"
+    return {
+        "item": None,
+        "distancia": limite,
+        "pulados": pulados,
+        "motivo": motivo_final,
+        "vinculo": "",
+        "atos_intermediarios": atos_intermediarios,
+        "gatilhos_intermediarios": gatilhos_intermediarios,
+    }
+
+
+def selecionar_peticao_anterior(
+    timeline: List[Dict[str, Any]],
+    id_doc_ato: int,
+    max_recuo: int = 60,
+) -> Tuple[Optional[Dict[str, Any]], int, List[str], str]:
+    """Wrapper retrocompativel de selecionar_peticao_anterior_detalhada."""
+    res = selecionar_peticao_anterior_detalhada(timeline, id_doc_ato, max_recuo=max_recuo)
+    return (res["item"], res["distancia"], res["pulados"], res["motivo"])
 
 
 # ---------------------------------------------------------------------------
@@ -435,8 +568,9 @@ def _fuzzy_match_frase_pretokenizado(
     texto_norm: str,
     texto_tokens: Sequence[str],
     limiar: float = 0.80,
+    texto_token_pos: Optional[Dict[str, List[int]]] = None,
 ) -> Tuple[float, str]:
-    """Busca fuzzy de frase sobre janelas pré-tokenizadas com pré-filtro de comprimento e bigramas."""
+    """Busca fuzzy rapida ancorada por tokens/prefixos (evita varrer todas as janelas)."""
     if not frase_norm or not texto_norm:
         return (0.0, "")
 
@@ -448,29 +582,58 @@ def _fuzzy_match_frase_pretokenizado(
     if n == 0 or m == 0:
         return (0.0, "")
 
+    # Pre-filtro rapido por tokens ancora (>= 4 chars): seleciona apenas posicoes promissoras!
+    ancoras = [t for t in alvo_tokens if len(t) >= 4] or list(alvo_tokens)
+    posicoes_cand: set = set()
+
+    if texto_token_pos is not None:
+        for anc in ancoras:
+            hits = texto_token_pos.get(anc)
+            if hits:
+                for pos in hits:
+                    ini = max(0, pos - n + 1)
+                    fim = min(m - 1, pos)
+                    for p in range(ini, fim + 1):
+                        posicoes_cand.add(p)
+            elif len(anc) >= 5:
+                pref = anc[:4]
+                hits_p = texto_token_pos.get(f"__p4_{pref}")
+                if hits_p:
+                    for pos in hits_p[:12]:
+                        ini = max(0, pos - n + 1)
+                        fim = min(m - 1, pos)
+                        for p in range(ini, fim + 1):
+                            posicoes_cand.add(p)
+    else:
+        anc_set = set(ancoras)
+        prefs = {a[:4] for a in ancoras if len(a) >= 5}
+        for pos, tok in enumerate(texto_tokens):
+            if tok in anc_set or (len(tok) >= 4 and tok[:4] in prefs):
+                ini = max(0, pos - n + 1)
+                fim = min(m - 1, pos)
+                for p in range(ini, fim + 1):
+                    posicoes_cand.add(p)
+
+    if not posicoes_cand:
+        return (0.0, "")
+
     alvo_len = len(frase_norm)
     melhor_score = 0.0
     melhor_trecho = ""
+    tamanhos = [n] if n < 3 else [n, n - 1, n + 1]
 
-    tamanhos = [n]
-    if n >= 3:
-        tamanhos.append(n - 1)
-        tamanhos.append(n + 1)
-
-    for tam in tamanhos:
-        if tam <= 0 or tam > m:
-            continue
-        for i in range(0, m - tam + 1):
+    # Limita avaliacao a no maximo 30 posicoes ancoradas
+    for i in sorted(posicoes_cand)[:30]:
+        for tam in tamanhos:
+            if tam <= 0 or i + tam > m:
+                continue
             janela = " ".join(texto_tokens[i : i + tam])
             j_len = len(janela)
-
-            # Cota superior exata da similaridade por diferença de comprimento.
             min_l = j_len if j_len < alvo_len else alvo_len
             max_l = alvo_len if j_len < alvo_len else j_len
             if (min_l / float(max_l)) < limiar:
                 continue
 
-            # Pré-filtro rápido por bigramas de caracteres.
             if alvo_total_bigrams >= 4:
                 jan_bigrams = _bigramas_chars(janela)
                 inter = sum((alvo_bigrams & jan_bigrams).values())
@@ -481,7 +644,7 @@ def _fuzzy_match_frase_pretokenizado(
             if score > melhor_score:
                 melhor_score = score
                 melhor_trecho = janela
-                if melhor_score >= 0.98:
+                if melhor_score >= 0.96:
                     return (round(melhor_score, 4), melhor_trecho)
 
     if melhor_score >= limiar:
@@ -1173,16 +1336,163 @@ _CATALOGO_NUCLEOS: Tuple[DefinicaoNucleo, ...] = (
         rotulo="Arquivamento Provisório ou Definitivo",
         regexes=(
             r"\b(?:arquivamento\s+(?:provisorio|definitivo)\s+d[eo]s?\s+autos|baixa\s+e\s+arquivamento)\b",
-            r"\b(?:prescricao\s+intercorrente|art\.?\s*11[\s\-]?a\s+da\s+clt|certidao\s+de\s+credito\s+trabalhista)\b",
-            r"\b(?:desarquivamento\s+d[eo]s?\s+autos|remessa\s+ao\s+arquivo\s+(?:provisorio|definitivo))\b",
+            r"\b(?:prescricao\s+intercorrente|art\.?\s*11[\s\-]?a\s+da\s+clt)\b",
+            r"\b(?:remessa\s+ao\s+arquivo\s+(?:provisorio|definitivo))\b",
         ),
         frases_fuzzy=(
             "arquivamento provisorio dos autos",
             "arquivamento definitivo dos autos",
             "prescricao intercorrente",
-            "desarquivamento dos autos",
         ),
-        sinais_tipo_titulo=(r"\b(?:arquivamento|desarquivamento|prescricao\s+intercorrente)\b",),
+        sinais_tipo_titulo=(r"\b(?:arquivamento|prescricao\s+intercorrente)\b",),
+    ),
+    DefinicaoNucleo(
+        nucleo_id="aditamento_inicial",
+        rotulo="Aditamento / Emenda à Inicial",
+        regexes=(
+            r"\b(?:aditamento\s+(?:a|da)\s+(?:peticao\s+)?inicial|emenda\s+(?:a|da)\s+(?:peticao\s+)?inicial)\b",
+            r"\b(?:peticao\s+inicial\s+substitutiva|emendar\s+a\s+inicial|aditar\s+a\s+inicial)\b",
+            r"\b(?:retificacao\s+do\s+valor\s+da\s+causa|alteracao\s+do\s+valor\s+da\s+causa|inclusao\s+de\s+pedido)\b",
+        ),
+        frases_fuzzy=(
+            "aditamento a peticao inicial",
+            "emenda a peticao inicial",
+            "peticao inicial substitutiva",
+            "retificacao do valor da causa",
+        ),
+        sinais_tipo_titulo=(r"\b(?:aditamento|emenda\s+a\s+inicial|inicial\s+substitutiva)\b",),
+    ),
+    DefinicaoNucleo(
+        nucleo_id="justificativa_ausencia",
+        rotulo="Justificativa de Ausência / Atestado / Reconsideração de Arquivamento",
+        regexes=(
+            r"\b(?:justificativa\s+de\s+ausencia|justificar\s+(?:a\s+)?(?:sua\s+)?ausencia\s+(?:a|na)\s+audiencia)\b",
+            r"\b(?:atestado\s+medico|comprovante\s+de\s+atendimento\s+medico|impossibilidade\s+de\s+comparecimento)\b",
+            r"\b(?:reconsideracao\s+d[eo]\s+arquivamento|afastar\s+o\s+arquivamento|revelia\s+e\s+confissao|ausencia\s+justificada)\b",
+        ),
+        frases_fuzzy=(
+            "justificativa de ausencia a audiencia",
+            "reconsideracao do arquivamento",
+            "atestado medico impossibilidade comparecimento",
+        ),
+        sinais_tipo_titulo=(r"\b(?:justificativa|atestado\s+medico|reconsideracao)\b",),
+    ),
+    DefinicaoNucleo(
+        nucleo_id="pericia_exames_documentos",
+        rotulo="Perícia — Solicitação/Juntada de Exames ou Documentos",
+        regexes=(
+            r"\b(?:solicita(?:r|cao)?\s+(?:de\s+)?(?:exames?|prontuario|ppra|pcmso|ppp|ltcat))\b",
+            r"\b(?:apresenta(?:r|cao)?\s+(?:os\s+)?exames?\s+(?:medicos?|complementares)|possa\s+concluir\s+o\s+laudo)\b",
+            r"\b(?:junta(?:da)?\s+de\s+(?:exames?|prontuario|ppp|ppra|pcmso|ltcat)\s+(?:para\s+pericia|solicitad[oa]s?\s+pel[oa]\s+perit[oa]))\b",
+        ),
+        frases_fuzzy=(
+            "solicita apresentacao de exames medicos",
+            "documentos solicitados pelo perito",
+            "juntada de exames complementares",
+        ),
+        sinais_tipo_titulo=(r"\b(?:exames?\s+medicos?|prontuario|solicitacao\s+do\s+perito)\b",),
+        afinidade_perito=1,
+    ),
+    DefinicaoNucleo(
+        nucleo_id="cejusc_conciliacao",
+        rotulo="Remessa ao CEJUSC / Audiência de Conciliação",
+        regexes=(
+            r"\b(?:remessa\s+(?:dos\s+autos\s+)?ao\s+cejusc|encaminhamento\s+ao\s+cejusc|designacao\s+de\s+audiencia\s+(?:de\s+)?conciliacao)\b",
+            r"\b(?:interesse\s+na\s+(?:conciliacao|composicao|remessa\s+ao\s+cejusc)|tentativa\s+de\s+conciliacao|pauta\s+do\s+cejusc)\b",
+        ),
+        frases_fuzzy=(
+            "remessa dos autos ao cejusc",
+            "interesse na audiencia de conciliacao",
+            "encaminhamento ao cejusc",
+        ),
+        sinais_tipo_titulo=(r"\b(?:cejusc|conciliacao)\b",),
+    ),
+    DefinicaoNucleo(
+        nucleo_id="certidao_protesto_credito",
+        rotulo="Certidão de Crédito / Protesto Extrajudicial (art. 517 CPC)",
+        regexes=(
+            r"\b(?:certidao\s+(?:para\s+fins\s+de\s+)?protesto(?:\s+extrajudicial)?|protesto\s+da\s+(?:sentenca|decisao)|art\.?\s*517\s+do\s+cpc)\b",
+            r"\b(?:certidao\s+de\s+credito(?:\s+trabalhista|\s+para\s+habilitacao)?|habilitacao\s+de\s+credito\s+(?:na\s+falencia|na\s+recuperacao))\b",
+            r"\b(?:inclusao\s+no\s+serasa|serasajud|negativacao\s+d[eo]\s+executad[oa])\b",
+        ),
+        frases_fuzzy=(
+            "certidao para fins de protesto extrajudicial",
+            "certidao de credito para habilitacao",
+            "inclusao no serasajud",
+        ),
+        sinais_tipo_titulo=(r"\b(?:protesto|certidao\s+de\s+credito|serasajud)\b",),
+    ),
+    DefinicaoNucleo(
+        nucleo_id="penhora_veiculo_imovel",
+        rotulo="Penhora de Veículo / Imóvel / Livre Penhora / Avaliação",
+        regexes=(
+            r"\b(?:penhora\s+(?:e\s+avaliacao\s+)?d[eo]\s+(?:veiculo|automovel|imovel|bem\s+imovel)|mandado\s+de\s+(?:livre\s+)?penhora(?:\s+e\s+avaliacao)?)\b",
+            r"\b(?:restricao\s+de\s+circulacao|transferencia\s+e\s+circulacao|remocao\s+d[eo]\s+veiculo|bloqueio\s+renajud)\b",
+            r"\b(?:matricula\s+d[eo]\s+imovel|penhora\s+no\s+rosto\s+dos\s+autos|penhora\s+de\s+faturamento|penhora\s+de\s+alugueis)\b",
+        ),
+        frases_fuzzy=(
+            "penhora e avaliacao do veiculo",
+            "mandado de livre penhora",
+            "penhora de imovel matricula",
+            "restricao de circulacao renajud",
+        ),
+        sinais_tipo_titulo=(r"\b(?:penhora|livre\s+penhora|avaliacao\s+de\s+bem|renajud)\b",),
+    ),
+    DefinicaoNucleo(
+        nucleo_id="bloqueio_salario_beneficio",
+        rotulo="Penhora de Salário / Proventos / Benefício Previdenciário",
+        regexes=(
+            r"\b(?:penhora\s+de\s+(?:salario|salarios|proventos|vencimentos|remuneracao|beneficio\s+previdenciario|aposentadoria))\b",
+            r"\b(?:oficio\s+(?:a|ao)\s+empregador(?:a)?|desconto\s+em\s+folha\s+de\s+pagamento|percentual\s+(?:dos\s+vencimentos|do\s+salario))\b",
+            r"\b(?:consulta\s+prevjud|pesquisa\s+prevjud|vinculo\s+empregaticio\s+ativo|caged\s+e\s+prevjud)\b",
+        ),
+        frases_fuzzy=(
+            "penhora de salario do executado",
+            "penhora de percentual dos proventos",
+            "oficio a empregadora para desconto",
+            "pesquisa prevjud vinculo ativo",
+        ),
+        sinais_tipo_titulo=(r"\b(?:penhora\s+de\s+salario|prevjud|proventos)\b",),
+    ),
+    DefinicaoNucleo(
+        nucleo_id="exclusao_parte_polo",
+        rotulo="Exclusão / Retificação de Parte no Polo Passivo",
+        regexes=(
+            r"\b(?:exclusao\s+d[eao]\s+(?:polo\s+passivo|reclamad[oa]|responsavel\s+subsidiari[oa]|executad[oa]|lides?))\b",
+            r"\b(?:retificacao\s+d[ae]\s+(?:autuacao|polo\s+passivo|razao\s+social|cnpj)|alteracao\s+do\s+polo\s+passivo)\b",
+        ),
+        frases_fuzzy=(
+            "exclusao do polo passivo",
+            "retificacao da autuacao",
+            "exclusao da responsavel subsidiaria",
+        ),
+        sinais_tipo_titulo=(r"\b(?:exclusao\s+do\s+polo|retificacao\s+da\s+autuacao)\b",),
+    ),
+    DefinicaoNucleo(
+        nucleo_id="contrarrazoes_recurso",
+        rotulo="Contrarrazões / Contraminuta de Recurso",
+        regexes=(
+            r"\b(?:contrarrazoes\s+(?:ao\s+recurso\s+ordinario|ao\s+recurso\s+adesivo|ao\s+agravo|recursais)|apresenta(?:r)?\s+contrarrazoes)\b",
+            r"\b(?:contraminuta\s+(?:ao\s+agravo\s+de\s+instrumento|ao\s+agravo\s+de\s+peticao)|apresenta(?:r)?\s+contraminuta)\b",
+        ),
+        frases_fuzzy=(
+            "contrarrazoes ao recurso ordinario",
+            "contraminuta ao agravo de instrumento",
+            "contrarrazoes ao agravo de peticao",
+        ),
+        sinais_tipo_titulo=(r"\b(?:contrarrazoes|contraminuta)\b",),
+    ),
+    DefinicaoNucleo(
+        nucleo_id="desarquivamento_reabertura",
+        rotulo="Desarquivamento / Reabertura da Execução",
+        regexes=(
+            r"\b(?:desarquivamento\s+d[eo]s?\s+autos|requer\s+o\s+desarquivamento|reabertura\s+da\s+execucao|prosseguimento\s+do\s+feito\s+arquivado)\b",
+        ),
+        frases_fuzzy=(
+            "requer o desarquivamento dos autos",
+            "reabertura da execucao arquivada",
+        ),
+        sinais_tipo_titulo=(r"\b(?:desarquivamento)\b",),
     ),
 )
 
@@ -1766,30 +2076,37 @@ def descobrir_nucleo_livre(
     )
 
 
+def _indexar_posicoes_tokens(tokens: Sequence[str]) -> Dict[str, List[int]]:
+    idx: Dict[str, List[int]] = {}
+    for pos, tok in enumerate(tokens):
+        idx.setdefault(tok, []).append(pos)
+        if len(tok) >= 5:
+            idx.setdefault(f"__p4_{tok[:4]}", []).append(pos)
+    return idx
+
+
 def extrair_nucleo_tematico(
     texto_peticao: str,
     tipo_peticao: str = "",
     titulo_peticao: str = "",
     eh_perito: bool = False,
 ) -> NucleoTematico:
-    """Classifica a petição no catálogo de núcleos trabalhistas (regex + fuzzy) ou descobre livremente."""
+    """Classifica a peticao no catalogo (Passo 1: regex C-speed; Passo 2: fuzzy ancorado sob demanda)."""
     texto_limpo = limpar_boilerplate_peticao(texto_peticao)
     secao_req = extrair_secao_requerimentos(texto_limpo)
 
     visao_tt = normalizar_ascii(f"{tipo_peticao} {titulo_peticao}")
     visao_req = normalizar_ascii(secao_req)
 
-    # Limita corpo normalizado para performance em peças muito longas (início + fim).
     if len(texto_limpo) > 12000:
         corpo_amostra = texto_limpo[:6000] + "\n" + texto_limpo[-6000:]
     else:
         corpo_amostra = texto_limpo
     visao_corpo = normalizar_ascii(corpo_amostra)
 
-    req_fuzzy_str, req_fuzzy_toks = _preparar_texto_fuzzy(visao_req, max_chars=2500)
-    corpo_fuzzy_str, corpo_fuzzy_toks = _preparar_texto_fuzzy(visao_corpo, max_chars=3000)
-
-    resultados: List[Tuple[float, NucleoTematico]] = []
+    # Passo 1: avaliacao 100% regex sobre todos os nucleos (sub-milissegundo)
+    parciais: List[Dict[str, Any]] = []
+    melhor_score_regex = 0.0
 
     for item in _CATALOGO_COMPILADO:
         defn = item.definicao
@@ -1798,7 +2115,6 @@ def extrair_nucleo_tematico(
         melhor_regex = ""
         evidencia = ""
 
-        # 1. Tipo + título
         hits_tt = 0
         for pat_str, pat in item.sinais_tt:
             m = pat.search(visao_tt)
@@ -1813,7 +2129,6 @@ def extrair_nucleo_tematico(
         if hits_tt:
             origens.append("tipo_titulo")
 
-        # 2. Regex na seção de requerimentos
         hits_req = 0
         for pat_str, pat in item.regexes:
             casou_pat = False
@@ -1833,7 +2148,6 @@ def extrair_nucleo_tematico(
         if hits_req:
             origens.append("requerimentos")
 
-        # 3. Regex no corpo limpo
         hits_corpo = 0
         for pat_str, pat in item.regexes:
             casou_pat = False
@@ -1854,17 +2168,76 @@ def extrair_nucleo_tematico(
             origens.append("corpo")
 
         usou_regex = bool(hits_tt or hits_req or hits_corpo)
+        score_rx = 0.0
+        if hits_req:
+            score_rx = max(score_rx, 0.64 + 0.11 * min(3, hits_req - 1))
+        if hits_corpo:
+            score_rx = max(score_rx, 0.50 + 0.09 * min(3, hits_corpo - 1))
+        if hits_tt:
+            score_rx = (score_rx + 0.22) if score_rx > 0 else (0.58 + 0.08 * min(2, hits_tt - 1))
+        if eh_perito and usou_regex:
+            if defn.afinidade_perito > 0 and score_rx >= 0.25:
+                score_rx += 0.14
+            elif defn.afinidade_perito < 0:
+                score_rx -= 0.10
+        score_rx = max(0.0, min(1.0, score_rx))
+        if score_rx > melhor_score_regex:
+            melhor_score_regex = score_rx
 
-        # 4. Fuzzy matching (útil para OCR ruidoso, variações de escrita e reforço híbrido)
+        parciais.append(
+            {
+                "item": item,
+                "origens": origens,
+                "termos_casados": termos_casados,
+                "melhor_regex": melhor_regex,
+                "evidencia": evidencia,
+                "hits_tt": hits_tt,
+                "hits_req": hits_req,
+                "hits_corpo": hits_corpo,
+                "usou_regex": usou_regex,
+                "score_rx": score_rx,
+            }
+        )
+
+    # Passo 2: fuzzy ancorado somente quando regex nao atingiu confianca alta (< 0.72)
+    precisa_fuzzy = melhor_score_regex < 0.72
+    req_fuzzy_str = ""
+    req_fuzzy_toks: List[str] = []
+    req_pos_idx: Dict[str, List[int]] = {}
+    corpo_fuzzy_str = ""
+    corpo_fuzzy_toks: List[str] = []
+    corpo_pos_idx: Dict[str, List[int]] = {}
+
+    if precisa_fuzzy:
+        req_fuzzy_str, req_fuzzy_toks = _preparar_texto_fuzzy(visao_req, max_chars=2500)
+        req_pos_idx = _indexar_posicoes_tokens(req_fuzzy_toks)
+        corpo_fuzzy_str, corpo_fuzzy_toks = _preparar_texto_fuzzy(visao_corpo, max_chars=3000)
+        if corpo_fuzzy_str != req_fuzzy_str:
+            corpo_pos_idx = _indexar_posicoes_tokens(corpo_fuzzy_toks)
+
+    resultados: List[Tuple[float, NucleoTematico]] = []
+    for p in parciais:
+        item = p["item"]
+        defn = item.definicao
+        usou_regex = p["usou_regex"]
+        origens = p["origens"]
+        termos_casados = p["termos_casados"]
+        melhor_regex = p["melhor_regex"]
+        evidencia = p["evidencia"]
+        hits_tt = p["hits_tt"]
+        hits_req = p["hits_req"]
+        hits_corpo = p["hits_corpo"]
+
         melhor_fuzzy = 0.0
         trecho_fuzzy = ""
         origem_fuzzy = ""
 
-        if hits_req < 2 and item.frases_prep:
+        if precisa_fuzzy and hits_req < 2 and item.frases_prep:
             for fr_norm, fr_toks, fr_bg, fr_total in item.frases_prep:
                 if req_fuzzy_str:
                     sc_f, tr_f = _fuzzy_match_frase_pretokenizado(
-                        fr_norm, fr_toks, fr_bg, fr_total, req_fuzzy_str, req_fuzzy_toks, limiar=0.80
+                        fr_norm, fr_toks, fr_bg, fr_total, req_fuzzy_str, req_fuzzy_toks,
+                        limiar=0.80, texto_token_pos=req_pos_idx,
                     )
                     if sc_f > melhor_fuzzy:
                         melhor_fuzzy = sc_f
@@ -1872,11 +2245,11 @@ def extrair_nucleo_tematico(
                         origem_fuzzy = "requerimentos"
                         if melhor_fuzzy >= 0.96:
                             break
-
             if melhor_fuzzy < 0.85 and corpo_fuzzy_str and corpo_fuzzy_str != req_fuzzy_str:
                 for fr_norm, fr_toks, fr_bg, fr_total in item.frases_prep:
                     sc_f, tr_f = _fuzzy_match_frase_pretokenizado(
-                        fr_norm, fr_toks, fr_bg, fr_total, corpo_fuzzy_str, corpo_fuzzy_toks, limiar=0.82
+                        fr_norm, fr_toks, fr_bg, fr_total, corpo_fuzzy_str, corpo_fuzzy_toks,
+                        limiar=0.82, texto_token_pos=corpo_pos_idx,
                     )
                     if sc_f > melhor_fuzzy:
                         melhor_fuzzy = sc_f
@@ -1897,7 +2270,6 @@ def extrair_nucleo_tematico(
         if not usou_regex and not usou_fuzzy:
             continue
 
-        # Combinação de score [0.0, 1.0]
         score = 0.0
         if hits_req:
             score = max(score, 0.64 + 0.11 * min(3, hits_req - 1))
@@ -1915,7 +2287,6 @@ def extrair_nucleo_tematico(
             else:
                 score = max(score, peso_fuzzy * melhor_fuzzy)
 
-        # Ajuste contextual de autoria pericial
         if eh_perito:
             if defn.afinidade_perito > 0 and score >= 0.25:
                 score += 0.14

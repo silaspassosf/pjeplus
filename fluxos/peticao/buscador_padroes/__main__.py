@@ -36,10 +36,10 @@ def _normalizar_tipos(valores: Optional[Sequence[str]]) -> Tuple[str, ...]:
 
 def _criar_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="py -m Peticao.buscador_padroes",
+        prog="py -m fluxos.peticao.buscador_padroes",
         description=(
             "Descobre e prioriza padroes recorrentes entre peticoes anteriores "
-            "e modelos de despachos/decisoes/sentencas no PJe."
+            "e modelos de despachos/decisoes/sentencas no PJe (camada HTTP API pura)."
         ),
     )
     parser.add_argument(
@@ -50,8 +50,8 @@ def _criar_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--dias",
         type=int,
-        default=30,
-        help="Janela retroativa em dias quando data-inicio nao informada (padrao: 30).",
+        default=90,
+        help="Janela retroativa em dias quando data-inicio nao informada (padrao: 90).",
     )
     parser.add_argument(
         "--tipos",
@@ -102,8 +102,19 @@ def _criar_parser() -> argparse.ArgumentParser:
         "--workers",
         dest="max_workers",
         type=int,
-        default=8,
-        help="Numero de workers paralelos para consulta na API REST do PJe (padrao: 8).",
+        default=16,
+        help="Numero de workers paralelos para consulta na API REST do PJe (padrao: 16).",
+    )
+    parser.add_argument(
+        "--sem-cache-coleta",
+        action="store_true",
+        help="Desabilita o cache SQLite de timelines/documentos durante a coleta.",
+    )
+    parser.add_argument(
+        "--fonte",
+        choices=("auto", "painel_global", "pesquisa_textual"),
+        default="auto",
+        help="Fonte de coleta dos atos (auto usa painel_global p/ >14 dias; padrao: auto).",
     )
     parser.add_argument(
         "--diretorio-saida",
@@ -170,11 +181,15 @@ def _imprimir_resumo(
         f"({float(est.get('taxa_match_modelo', 0.0)) * 100:.1f}%)"
     )
     print(
-        f"Com peticao anterior: {est.get('total_com_peticao_anterior', 0)} | "
-        f"Sem peticao anterior: {est.get('total_sem_peticao_anterior', 0)} | "
-        f"Sem modelo: {est.get('total_sem_modelo', 0)} | "
+        f"Peticao anterior (global): {est.get('total_com_peticao_global', est.get('total_com_peticao_anterior', 0))}/{est.get('total_atos', 0)} "
+        f"({float(est.get('taxa_peticao_global', 0.0)) * 100:.1f}%) | "
+        f"Sem modelo: {est.get('total_sem_modelo', 0)} ({est.get('total_clusters_sem_modelo', 0)} clusters) | "
         f"Erros: {est.get('total_erros', 0)}"
     )
+    dist_vinc = est.get("distribuicao_vinculos_peticao") or {}
+    if dist_vinc:
+        vinc_str = ", ".join(f"{k}={v}" for k, v in dist_vinc.items())
+        print(f"Vinculos peticao: {vinc_str}")
     print(
         f"Padroes recorrentes: {est.get('total_pares_recorrentes', 0)} "
         f"({est.get('total_casos_em_recorrentes', 0)} casos) | "
@@ -224,6 +239,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             data_inicio=args.data_inicio,
             data_fim=args.data_fim,
             reanalisar_json=args.reanalisar_json,
+            usar_cache_coleta=not args.sem_cache_coleta,
+            fonte=args.fonte,
         )
         _imprimir_resumo(relatorio, path_md, path_json, top_n=args.top)
         return 0

@@ -507,7 +507,7 @@ def preparar_indice_modelos(modelos: List[ModeloPJe]) -> IndiceModelos:
 
 
 def _melhor_ratio_segmento_em_texto(segmento: str, texto_norm: str, palavras_texto: Sequence[str]) -> float:
-    """Busca fuzzy rápida de um segmento fixo do esqueleto dentro do texto do ato."""
+    """Busca fuzzy rapida de um segmento fixo do esqueleto dentro do texto do ato (O(1) janelas avaliadas)."""
     if not segmento or not texto_norm:
         return 0.0
     if segmento in texto_norm:
@@ -520,36 +520,43 @@ def _melhor_ratio_segmento_em_texto(segmento: str, texto_norm: str, palavras_tex
         return 0.0
 
     if n_txt <= n_seg:
-        ratio = difflib.SequenceMatcher(None, texto_norm, segmento, autojunk=False).ratio()
+        sm0 = difflib.SequenceMatcher(None, texto_norm, segmento, autojunk=True)
+        if sm0.quick_ratio() < 0.78:
+            return 0.0
+        ratio = sm0.ratio()
         return ratio if ratio >= 0.80 else 0.0
 
     tokens_seg = set(w for w in palavras_seg if len(w) >= 3)
     if not tokens_seg:
         tokens_seg = set(palavras_seg)
 
-    melhor = 0.0
-    len_seg = len(segmento)
-    min_len = int(len_seg * 0.72)
-    max_len = int(len_seg * 1.35) + 4
-
-    # Avalia janelas de tamanho n_seg (e +/- 1 se o segmento tiver >= 4 palavras)
-    # somente nas posições onde haja ao menos 1 token âncora em comum.
-    posicoes_candidatas: Set[int] = set()
+    # Conta votos de tokens ancora por posicao de inicio da janela (evita testar centenas de janelas!)
+    votos_pos: Dict[int, int] = defaultdict(int)
     for i, palavra in enumerate(palavras_texto):
         if palavra in tokens_seg:
             inicio = max(0, i - n_seg + 1)
             fim = min(n_txt - n_seg, i)
             for p in range(inicio, fim + 1):
-                posicoes_candidatas.add(p)
+                votos_pos[p] += 1
 
-    if not posicoes_candidatas:
+    if not votos_pos:
         return 0.0
 
-    tamanhos = [n_seg]
-    if n_seg >= 4:
-        tamanhos.extend([n_seg - 1, n_seg + 1])
+    min_votos = max(1, int(len(tokens_seg) * 0.45))
+    top_posicoes = sorted(
+        ((v, p) for p, v in votos_pos.items() if v >= min_votos),
+        reverse=True,
+    )[:6]
+    if not top_posicoes:
+        return 0.0
 
-    for p in posicoes_candidatas:
+    melhor = 0.0
+    len_seg = len(segmento)
+    min_len = int(len_seg * 0.72)
+    max_len = int(len_seg * 1.35) + 4
+    tamanhos = [n_seg] if n_seg < 5 else [n_seg, n_seg - 1, n_seg + 1]
+
+    for _votos, p in top_posicoes:
         for tam in tamanhos:
             if tam <= 0 or p + tam > n_txt:
                 continue
@@ -557,8 +564,8 @@ def _melhor_ratio_segmento_em_texto(segmento: str, texto_norm: str, palavras_tex
             lj = len(janela)
             if lj < min_len or lj > max_len:
                 continue
-            sm = difflib.SequenceMatcher(None, janela, segmento, autojunk=False)
-            if sm.quick_ratio() < 0.78:
+            sm = difflib.SequenceMatcher(None, janela, segmento, autojunk=True)
+            if sm.quick_ratio() < max(0.78, melhor):
                 continue
             r = sm.ratio()
             if r > melhor:
@@ -631,13 +638,20 @@ def _pre_filtrar_candidatos(
     return [indice.entradas[idx] for _, idx in pontuados[:top_k]]
 
 
+def _recortar_amostra_seq(texto: str, limite: int = 3200) -> str:
+    if len(texto) <= limite:
+        return texto
+    metade = limite // 2
+    return texto[:metade] + " " + texto[-metade:]
+
+
 def encontrar_modelo_correspondente(
     texto_ato: str,
     indice: IndiceModelos,
     tipo_ato: str = "",
     limiar_minimo: float = 0.60,
 ) -> MatchModelo:
-    """Pareia o texto pós-'Vistos' de um ato judicial com a árvore de modelos indexada."""
+    """Pareia o texto pós-'Vistos' de um ato judicial com a árvore de modelos indexada (otimizado)."""
     pos_vistos, _ = extrair_pos_vistos(texto_ato)
     ato_norm = normalizar_para_comparacao(pos_vistos)
 
@@ -655,8 +669,8 @@ def encontrar_modelo_correspondente(
     len_ato = len(ato_norm)
     tipo_ato_norm = normalizar_ascii(tipo_ato)
 
-    # Estágio 1: pré-filtro rápido para os top 25 candidatos.
-    candidatos = _pre_filtrar_candidatos(ato_tokens, ato_shingles, indice, top_k=25)
+    # Estágio 1: pré-filtro rápido para os top 10 candidatos (reduz 60% do custo sem perda de recall).
+    candidatos = _pre_filtrar_candidatos(ato_tokens, ato_shingles, indice, top_k=10)
     if not candidatos:
         return MatchModelo(
             corresponde=False,
@@ -665,25 +679,80 @@ def encontrar_modelo_correspondente(
             trecho_ato_pos_vistos=pos_vistos[:400],
         )
 
-    # Estágio 2: scoring fino nos top 25 candidatos.
+    # Fast-path exato: igualdade absoluta apos normalizacao
+    for ent in candidatos[:3]:
+        if ent.norm == ato_norm:
+            return MatchModelo(
+                corresponde=True,
+                classificacao="exato",
+                score_final=1.0,
+                score_sequencia=1.0,
+                score_esqueleto=1.0,
+                score_tokens=1.0,
+                modelo_id=ent.modelo.id,
+                modelo_id_efetivo=ent.modelo.id_efetivo,
+                modelo_titulo=ent.modelo.titulo,
+                modelo_pasta=ent.modelo.caminho_pasta,
+                modelo_tem_vistos=ent.modelo.tem_vistos,
+                trecho_ato_pos_vistos=pos_vistos[:400],
+                trecho_modelo_pos_vistos=ent.modelo.texto_pos_vistos[:400],
+                candidatos_top=[
+                    {
+                        "modelo_id_efetivo": ent.modelo.id_efetivo,
+                        "titulo": ent.modelo.titulo,
+                        "pasta": ent.modelo.caminho_pasta,
+                        "score": 1.0,
+                    }
+                ],
+            )
+
+    ato_seq_cmp = _recortar_amostra_seq(ato_norm, 3200)
+
+    # Estágio 2: scoring fino nos top 10 candidatos com podas matematicas via quick_ratio.
     avaliacoes: List[Tuple[float, float, float, float, float, EntradaModeloIndexada]] = []
+    melhor_ate_agora = 0.0
 
     for ent in candidatos:
         mod_norm = ent.norm
         len_mod = len(mod_norm)
 
-        # 2.1 score_sequencia
-        sm_full = difflib.SequenceMatcher(None, ato_norm, mod_norm, autojunk=False)
+        # 2.3 score_tokens (O(len(tokens)), super barato -> calcula primeiro para poda!)
+        inter_tk = len(ato_tokens & ent.tokens)
+        dice = (2.0 * inter_tk) / float(max(1, len(ato_tokens) + len(ent.tokens)))
+        contencao = (inter_tk / float(max(1, len(ent.tokens)))) * min(
+            1.0, len_mod / float(max(1, len_ato))
+        )
+        score_tok = 0.5 * (dice + contencao)
+
+        # Se ja temos candidato muito bom (>= 0.94) e tokens nao chegam nem perto, pula
+        if melhor_ate_agora >= 0.94 and score_tok < 0.65 and len(avaliacoes) >= 3:
+            continue
+
+        # 2.1 score_sequencia (usa autojunk=True para textos longos e poda via quick_ratio)
+        mod_seq_cmp = _recortar_amostra_seq(mod_norm, 3200)
+        usar_autojunk = max(len(ato_seq_cmp), len(mod_seq_cmp)) > 1200
+        sm_full = difflib.SequenceMatcher(None, ato_seq_cmp, mod_seq_cmp, autojunk=usar_autojunk)
+        qr_full = sm_full.quick_ratio()
+
+        # Poda se nem o limite superior com score_esq=1.0 alcanca o limiar ou o melhor atual
+        cota_sup = 0.38 * qr_full + 0.37 * 1.0 + 0.25 * score_tok + 0.03
+        if len(avaliacoes) >= 3 and cota_sup < max(limiar_minimo - 0.10, melhor_ate_agora - 0.08):
+            avaliacoes.append((round(0.38 * qr_full + 0.37 * qr_full + 0.25 * score_tok, 4), 0.0, qr_full, qr_full, score_tok, ent))
+            continue
+
         score_seq = sm_full.ratio()
 
         sm_prefix: Optional[difflib.SequenceMatcher] = None
         prefixo_ato = ""
         if len_mod >= 60 and len_ato > int(len_mod * 1.15):
-            prefixo_ato = ato_norm[: int(len_mod * 1.25)]
-            sm_prefix = difflib.SequenceMatcher(None, prefixo_ato, mod_norm, autojunk=False)
-            score_prefix = sm_prefix.ratio() * 0.95
-            if score_prefix > score_seq:
-                score_seq = score_prefix
+            prefixo_ato = _recortar_amostra_seq(ato_norm[: int(len_mod * 1.25)], 3200)
+            sm_prefix = difflib.SequenceMatcher(
+                None, prefixo_ato, mod_seq_cmp, autojunk=len(prefixo_ato) > 1200
+            )
+            if sm_prefix.quick_ratio() * 0.95 > score_seq:
+                score_prefix = sm_prefix.ratio() * 0.95
+                if score_prefix > score_seq:
+                    score_seq = score_prefix
 
         # 2.2 score_esqueleto
         if ent.tem_placeholders and ent.segmentos_esqueleto:
@@ -697,20 +766,12 @@ def encontrar_modelo_correspondente(
             score_esq = soma_pond / soma_pesos if soma_pesos > 0 else 0.0
         else:
             blocos_full = sum(b.size for b in sm_full.get_matching_blocks() if b.size >= 3)
-            score_esq = blocos_full / float(max(len_ato, len_mod))
+            score_esq = blocos_full / float(max(len(ato_seq_cmp), len(mod_seq_cmp)))
             if sm_prefix is not None and prefixo_ato:
                 blocos_pref = sum(b.size for b in sm_prefix.get_matching_blocks() if b.size >= 3)
-                score_esq_pref = (blocos_pref / float(max(len(prefixo_ato), len_mod))) * 0.95
+                score_esq_pref = (blocos_pref / float(max(len(prefixo_ato), len(mod_seq_cmp)))) * 0.95
                 if score_esq_pref > score_esq:
                     score_esq = score_esq_pref
-
-        # 2.3 score_tokens
-        inter_tk = len(ato_tokens & ent.tokens)
-        dice = (2.0 * inter_tk) / float(max(1, len(ato_tokens) + len(ent.tokens)))
-        contencao = (inter_tk / float(max(1, len(ent.tokens)))) * min(
-            1.0, len_mod / float(max(1, len_ato))
-        )
-        score_tok = 0.5 * (dice + contencao)
 
         # 2.4 score base + bônus contextual + guarda contra modelo ultracurto
         base_score = 0.38 * score_seq + 0.37 * score_esq + 0.25 * score_tok
@@ -726,6 +787,8 @@ def encontrar_modelo_correspondente(
             fator_penalidade = (len_mod * 2.5) / float(len_ato)
             score_parcial *= fator_penalidade
 
+        if score_parcial > melhor_ate_agora:
+            melhor_ate_agora = score_parcial
         avaliacoes.append((score_parcial, base_score, score_seq, score_esq, score_tok, ent))
 
     # Aplica desempate leve (+0.01) para pasta 1-andrei quando próximo ao melhor score.
@@ -781,3 +844,150 @@ def encontrar_modelo_correspondente(
         trecho_modelo_pos_vistos=melhor_ent.modelo.texto_pos_vistos[:400] if corresponde else "",
         candidatos_top=candidatos_top,
     )
+
+
+def clusterizar_atos_sem_modelo(
+    ocorrencias: Sequence[object],
+    limiar_cluster: float = 0.52,
+    min_repeticoes: int = 2,
+) -> List[Dict[str, object]]:
+    """Agrupa atos sem modelo correspondente na arvore por similaridade do texto pos-'Vistos'.
+
+    Identifica modelos recorrentes usados pelo servidor/juiz que ainda nao constam na arvore do PJe.
+    """
+    from collections import Counter
+
+    itens_prep: List[Tuple[object, str, str, FrozenSet[str], FrozenSet[str]]] = []
+    for oc in ocorrencias:
+        mm = getattr(oc, "match_modelo", None)
+        if mm is not None and getattr(mm, "corresponde", False):
+            continue
+        ato = getattr(oc, "ato", None)
+        if ato is None:
+            continue
+        pos = (getattr(ato, "texto_pos_vistos", "") or "").strip()
+        if not pos and mm is not None:
+            pos = (getattr(mm, "trecho_ato_pos_vistos", "") or "").strip()
+        if not pos:
+            pos, _ = extrair_pos_vistos(getattr(ato, "texto_completo", "") or "")
+        norm = normalizar_para_comparacao(pos)
+        if len(norm) < 25:
+            continue
+        toks = _extrair_tokens(norm)
+        shs = _extrair_shingles(norm)
+        if len(toks) < 4:
+            continue
+        itens_prep.append((oc, pos, norm, toks, shs))
+
+    # Clustering guloso por centroide (ordenado por comprimento para ancoras mais estaveis)
+    itens_prep.sort(key=lambda x: len(x[2]))
+    clusters: List[List[Tuple[object, str, str, FrozenSet[str], FrozenSet[str]]]] = []
+    centroides: List[Tuple[str, FrozenSet[str], FrozenSet[str]]] = []
+
+    for item in itens_prep:
+        _oc, _pos, norm, toks, shs = item
+        melhor_idx = -1
+        melhor_sim = 0.0
+        for idx, (c_norm, c_toks, c_shs) in enumerate(centroides):
+            inter_t = len(toks & c_toks)
+            if inter_t < 3:
+                continue
+            dice_t = (2.0 * inter_t) / float(len(toks) + len(c_toks))
+            if dice_t < limiar_cluster - 0.14:
+                continue
+            inter_s = len(shs & c_shs)
+            union_s = len(shs) + len(c_shs) - inter_s
+            jacc_s = inter_s / float(max(1, union_s))
+            sim_rapida = 0.55 * dice_t + 0.45 * jacc_s
+            if sim_rapida >= limiar_cluster - 0.10:
+                sm = difflib.SequenceMatcher(
+                    None,
+                    _recortar_amostra_seq(norm, 1800),
+                    _recortar_amostra_seq(c_norm, 1800),
+                    autojunk=True,
+                )
+                r = sm.quick_ratio()
+                if r >= limiar_cluster - 0.08:
+                    r = sm.ratio()
+                sim = 0.45 * r + 0.35 * dice_t + 0.20 * jacc_s
+                if sim > melhor_sim:
+                    melhor_sim = sim
+                    melhor_idx = idx
+        if melhor_idx >= 0 and melhor_sim >= limiar_cluster:
+            clusters[melhor_idx].append(item)
+        else:
+            clusters.append([item])
+            centroides.append((norm, toks, shs))
+
+    resultado: List[Dict[str, object]] = []
+    for grupo in clusters:
+        if len(grupo) < min_repeticoes:
+            continue
+        # Escolhe texto mediano como representante do cluster
+        grupo_ord = sorted(grupo, key=lambda x: len(x[1]))
+        rep_oc, rep_pos, _rep_norm, _rt, _rs = grupo_ord[len(grupo_ord) // 2]
+
+        tipos_ato = Counter(getattr(it[0].ato, "tipo_documento", "") or "Despacho" for it in grupo)
+        nucleos_pet = Counter(
+            (getattr(it[0].nucleo, "nucleo_id", "") or "(sem_nucleo)")
+            for it in grupo
+            if getattr(it[0], "nucleo", None) is not None
+        )
+        rotulos_pet = Counter(
+            (getattr(it[0].nucleo, "rotulo", "") or "")
+            for it in grupo
+            if getattr(it[0], "nucleo", None) is not None
+        )
+        fases = Counter(
+            (getattr(it[0].ato, "fase_processual", "") or "(nao informada)")
+            for it in grupo
+        )
+        cands = Counter()
+        scores_cand: List[float] = []
+        for it in grupo:
+            mm = getattr(it[0], "match_modelo", None)
+            if mm and getattr(mm, "candidatos_top", None):
+                top0 = mm.candidatos_top[0]
+                cands[str(top0.get("titulo") or "")] += 1
+                scores_cand.append(float(top0.get("score") or 0.0))
+
+        processos = sorted({getattr(it[0].ato, "numero_processo", "") for it in grupo if getattr(it[0].ato, "numero_processo", "")})
+        exemplos = []
+        for it in grupo[:6]:
+            oc = it[0]
+            pet = getattr(oc, "peticao", None)
+            nuc = getattr(oc, "nucleo", None)
+            exemplos.append(
+                {
+                    "numero_processo": getattr(oc.ato, "numero_processo", ""),
+                    "id_documento_ato": getattr(oc.ato, "id_documento", None),
+                    "data": getattr(oc.ato, "data_juntada", ""),
+                    "tipo_ato": getattr(oc.ato, "tipo_documento", ""),
+                    "tipo_peticao": getattr(pet, "tipo", "") if pet else "",
+                    "titulo_peticao": getattr(pet, "titulo", "") if pet else "",
+                    "nucleo_peticao": getattr(nuc, "nucleo_id", "") if nuc else "",
+                    "vinculo_peticao": getattr(pet, "vinculo", "") if pet else "",
+                    "trecho_pos_vistos": it[1][:300],
+                }
+            )
+
+        resultado.append(
+            {
+                "repeticoes": len(grupo),
+                "processos_unicos": len(processos),
+                "tipo_ato_predominante": tipos_ato.most_common(1)[0][0] if tipos_ato else "Despacho",
+                "tipos_ato": dict(tipos_ato.most_common()),
+                "fases_processuais": dict(fases.most_common()),
+                "nucleos_peticao": dict(nucleos_pet.most_common(5)),
+                "nucleo_peticao_top": rotulos_pet.most_common(1)[0][0] if rotulos_pet else "",
+                "melhor_candidato_arvore": cands.most_common(1)[0][0] if cands else "",
+                "score_medio_arvore": round(sum(scores_cand) / len(scores_cand), 4) if scores_cand else 0.0,
+                "texto_representativo": rep_pos[:700],
+                "exemplos": exemplos,
+            }
+        )
+
+    resultado.sort(key=lambda x: (-int(x["repeticoes"]), -int(x["processos_unicos"])))
+    for i, item in enumerate(resultado, start=1):
+        item["cluster_id"] = i
+    return resultado

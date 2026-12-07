@@ -17,12 +17,14 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple, Type, TypeVar
 
 from .coleta_api import (
     DEFAULT_ORIGIN,
+    CacheColetaAPI,
+    _raiz_projeto,
+    buscar_atos_painel_global,
     buscar_atos_pesquisa_textual,
     carregar_arvore_modelos,
     clonar_sessao,
     criar_sessao_pje,
     obter_fase_processo,
-    obter_metadados_documento,
     obter_texto_documento_rapido,
     obter_timeline_processo,
 )
@@ -37,7 +39,7 @@ from .matcher_peticao import (
     extrair_nucleo_tematico,
     extrair_secao_requerimentos,
     limpar_boilerplate_peticao,
-    selecionar_peticao_anterior,
+    selecionar_peticao_anterior_detalhada,
 )
 from .priorizador import priorizar_padroes, salvar_relatorios
 from .tipos import (
@@ -96,11 +98,12 @@ def _detectar_eh_perito(
     meta: Dict[str, Any],
     texto_pet: str,
 ) -> bool:
-    """Detecta se a peticao anterior foi protocolada por perito judicial."""
+    """Detecta se a peticao anterior foi protocolada por perito judicial (priorizando papelUsuarioDocumento)."""
     tl = item_tl or {}
     md = meta or {}
 
     papeis = [
+        _norm(tl.get("papelUsuarioDocumento")),
         _norm(tl.get("papelUsuario")),
         _norm(tl.get("tipoUsuario")),
         _norm(tl.get("papel")),
@@ -113,6 +116,7 @@ def _detectar_eh_perito(
         return True
 
     criadores = [
+        _norm(tl.get("nomeSignatario")),
         _norm(tl.get("criador")),
         _norm(tl.get("nomeUsuario")),
         _norm(md.get("criador")),
@@ -170,7 +174,11 @@ def _chamar_com_assinatura(fn: Any, args_pos: Sequence[Any], candidatos_kw: Dict
     return fn(*args_pos, **kwargs_filtrados)
 
 
-def _abrir_sessao_pje(driver: Any, porta_bidi: int) -> Tuple[Any, str]:
+def _abrir_sessao_pje(
+    driver: Any,
+    porta_bidi: int,
+    permitir_renovar_headless: bool = True,
+) -> Tuple[Any, str]:
     res = _chamar_com_assinatura(
         criar_sessao_pje,
         [],
@@ -179,6 +187,7 @@ def _abrir_sessao_pje(driver: Any, porta_bidi: int) -> Tuple[Any, str]:
             "porta_bidi": porta_bidi,
             "origin": DEFAULT_ORIGIN,
             "base_url": DEFAULT_ORIGIN,
+            "permitir_renovar_headless": permitir_renovar_headless,
         },
     )
     if isinstance(res, tuple) and len(res) >= 2:
@@ -225,10 +234,11 @@ def _analisar_um_ato(
     session_mae: Any,
     limiar_modelo: float,
     thread_local: threading.local,
+    cache_api: Optional[CacheColetaAPI] = None,
     sessoes_clonadas: Optional[List[Any]] = None,
     lock_sessoes: Optional[threading.Lock] = None,
 ) -> OcorrenciaAnalisada:
-    """Executa o pipeline completo para um unico ato judicial sem derrubar o lote."""
+    """Executa o pipeline completo para um unico ato (incluindo peticao anterior para 100% dos atos)."""
     try:
         sess = _obter_sessao_worker(
             session_mae,
@@ -237,9 +247,19 @@ def _analisar_um_ato(
             lock_sessoes=lock_sessoes,
         )
 
-        texto_completo = (
-            obter_texto_documento_rapido(sess, base_url, ato.id_processo, ato.id_documento) or ""
-        )
+        if ato.texto_completo:
+            texto_completo = ato.texto_completo
+        elif cache_api is not None:
+            texto_completo = cache_api.obter_ou_buscar_doc(
+                ato.id_processo,
+                ato.id_documento,
+                lambda: obter_texto_documento_rapido(sess, base_url, ato.id_processo, ato.id_documento),
+            )
+        else:
+            texto_completo = (
+                obter_texto_documento_rapido(sess, base_url, ato.id_processo, ato.id_documento) or ""
+            )
+
         ato.texto_completo = texto_completo
         texto_pos_vistos, tem_vistos = _extrair_pos_vistos_seguro(texto_completo)
         ato.texto_pos_vistos = texto_pos_vistos
@@ -252,96 +272,102 @@ def _analisar_um_ato(
             limiar_minimo=limiar_modelo,
         )
 
-        if not match.corresponde:
-            return OcorrenciaAnalisada(ato=ato, match_modelo=match)
-
-        timeline = obter_timeline_processo(sess, base_url, ato.id_processo) or []
-        item_pet, dist, pulados, motivo = selecionar_peticao_anterior(timeline, ato.id_documento)
-
-        try:
-            fase = obter_fase_processo(sess, base_url, ato.id_processo)
-            if fase:
-                ato.fase_processual = str(fase)
-        except Exception as exc_fase:
-            logger.debug(
-                "[FASE] Falha ao consultar fase do processo %s: %s",
-                ato.numero_processo,
-                exc_fase,
+        # Busca timeline e fase SEMPRE (mesmo para atos sem modelo!), com cache por processo.
+        if cache_api is not None:
+            timeline = cache_api.obter_ou_buscar_timeline(
+                ato.id_processo,
+                lambda: obter_timeline_processo(sess, base_url, ato.id_processo),
             )
+            if not ato.fase_processual:
+                try:
+                    fase = cache_api.obter_ou_buscar_fase(
+                        ato.id_processo,
+                        lambda: obter_fase_processo(sess, base_url, ato.id_processo),
+                    )
+                    if fase:
+                        ato.fase_processual = str(fase)
+                except Exception as exc_fase:
+                    logger.debug("[FASE] Falha ao consultar fase %s: %s", ato.numero_processo, exc_fase)
+        else:
+            timeline = obter_timeline_processo(sess, base_url, ato.id_processo) or []
+            if not ato.fase_processual:
+                try:
+                    fase = obter_fase_processo(sess, base_url, ato.id_processo)
+                    if fase:
+                        ato.fase_processual = str(fase)
+                except Exception as exc_fase:
+                    logger.debug("[FASE] Falha ao consultar fase %s: %s", ato.numero_processo, exc_fase)
+
+        sel = selecionar_peticao_anterior_detalhada(timeline, ato.id_documento, max_recuo=60)
+        item_pet = sel["item"]
+        dist = sel["distancia"]
+        pulados = sel["pulados"]
+        motivo = sel["motivo"]
+        vinculo = sel["vinculo"]
+        atos_interm = sel["atos_intermediarios"]
+        gatilhos_interm = sel["gatilhos_intermediarios"]
 
         if item_pet is None:
             pet_ausente = PeticaoAnterior(
                 encontrada=False,
                 motivo_ausencia=str(motivo or "sem_peticao_anterior"),
+                vinculo="",
                 distancia_timeline=int(dist or 0),
                 documentos_pulados=list(pulados or []),
+                atos_intermediarios=list(atos_interm or []),
+                gatilhos_intermediarios=list(gatilhos_interm or []),
             )
             return OcorrenciaAnalisada(ato=ato, match_modelo=match, peticao=pet_ausente)
 
-        id_doc_pet_raw = (
-            item_pet.get("id")
-            if isinstance(item_pet, dict)
-            else getattr(item_pet, "id", None)
-        )
-        if id_doc_pet_raw is None and isinstance(item_pet, dict):
-            id_doc_pet_raw = item_pet.get("idDocumento") or item_pet.get("idUnicoDocumento")
-
-        id_doc_pet_int = _parse_int_opcional(id_doc_pet_raw)
-        id_doc_pet_api = id_doc_pet_int if id_doc_pet_int is not None else id_doc_pet_raw
-
-        meta: Dict[str, Any] = {}
-        if id_doc_pet_api is not None:
-            try:
-                meta = (
-                    obter_metadados_documento(sess, base_url, ato.id_processo, id_doc_pet_api)
-                    or {}
-                )
-            except Exception as exc_meta:
-                logger.debug(
-                    "[META] Falha ao obter metadados doc=%s proc=%s: %s",
-                    id_doc_pet_api,
-                    ato.numero_processo,
-                    exc_meta,
-                )
-
-        texto_pet = ""
-        if id_doc_pet_api is not None:
-            texto_pet = (
-                obter_texto_documento_rapido(sess, base_url, ato.id_processo, id_doc_pet_api) or ""
-            )
-
         item_dict = item_pet if isinstance(item_pet, dict) else {}
-        tipo_pet = str(
-            item_dict.get("tipo")
-            or meta.get("tipo")
-            or meta.get("tipoDocumento")
-            or ""
-        ).strip()
-        titulo_pet = str(
-            item_dict.get("titulo")
-            or item_dict.get("descricao")
-            or meta.get("titulo")
-            or meta.get("descricao")
-            or ""
-        ).strip()
-        data_pet = str(
-            item_dict.get("data")
-            or item_dict.get("dataJuntada")
-            or meta.get("dataJuntada")
-            or meta.get("data")
-            or ""
-        ).strip()
+        id_doc_pet_raw = (
+            item_dict.get("id")
+            or item_dict.get("idDocumento")
+            or item_dict.get("idUnicoDocumento")
+        )
+        id_doc_pet_int = _parse_int_opcional(id_doc_pet_raw)
+        id_doc_pet_ref = id_doc_pet_int if id_doc_pet_int is not None else id_doc_pet_raw
+
+        # Metadados ja vem prontos na timeline (sem HTTP extra para /metadados!).
+        texto_pet = ""
+        if id_doc_pet_ref is not None:
+            if cache_api is not None and id_doc_pet_int is not None:
+                texto_pet = cache_api.obter_ou_buscar_doc(
+                    ato.id_processo,
+                    id_doc_pet_int,
+                    lambda: obter_texto_documento_rapido(
+                        sess, base_url, ato.id_processo, id_doc_pet_int, max_paginas_pdf=8
+                    ),
+                )
+            else:
+                texto_pet = (
+                    obter_texto_documento_rapido(
+                        sess, base_url, ato.id_processo, id_doc_pet_ref, max_paginas_pdf=8
+                    )
+                    or ""
+                )
+
+        tipo_pet = str(item_dict.get("tipo") or item_dict.get("tipoDocumento") or "").strip()
+        titulo_pet = str(item_dict.get("titulo") or item_dict.get("descricao") or "").strip()
+        data_pet = str(item_dict.get("data") or item_dict.get("dataJuntada") or "").strip()
         criador_pet = str(
-            item_dict.get("criador")
+            item_dict.get("nomeSignatario")
+            or item_dict.get("criador")
             or item_dict.get("nomeUsuario")
-            or meta.get("criador")
-            or meta.get("nomeUsuario")
+            or item_dict.get("nomeResponsavel")
             or ""
         ).strip()
+        papel_pet = str(
+            item_dict.get("papelUsuarioDocumento")
+            or item_dict.get("papelUsuario")
+            or item_dict.get("papel")
+            or ""
+        ).strip()
+        polo_pet = str(item_dict.get("tipoPolo") or "").strip()
 
         texto_limpo = limpar_boilerplate_peticao(texto_pet) or ""
         secao_req = extrair_secao_requerimentos(texto_limpo or texto_pet) or ""
-        eh_perito = _detectar_eh_perito(item_dict, meta, texto_limpo or texto_pet)
+        eh_perito = _detectar_eh_perito(item_dict, {}, texto_limpo or texto_pet)
 
         nucleo = extrair_nucleo_tematico(
             texto_pet,
@@ -357,9 +383,14 @@ def _analisar_um_ato(
             titulo=titulo_pet,
             data=data_pet,
             criador=criador_pet,
+            papel_usuario=papel_pet,
+            tipo_polo=polo_pet,
             eh_perito=eh_perito,
+            vinculo=vinculo,
             distancia_timeline=int(dist or 0),
             documentos_pulados=list(pulados or []),
+            atos_intermediarios=list(atos_interm or []),
+            gatilhos_intermediarios=list(gatilhos_interm or []),
             texto_bruto=texto_pet,
             texto_limpo=texto_limpo,
             secao_requerimentos=secao_req,
@@ -445,7 +476,7 @@ def _carregar_ocorrencias_de_json(
 
         if isinstance(pet_raw, dict):
             peticao = _construir_dataclass(PeticaoAnterior, pet_raw)
-            if peticao.encontrada and match.corresponde:
+            if peticao.encontrada:
                 texto_base = peticao.texto_bruto or peticao.texto_limpo or peticao.secao_requerimentos
                 if texto_base:
                     peticao.texto_limpo = limpar_boilerplate_peticao(texto_base) or peticao.texto_limpo
@@ -459,7 +490,7 @@ def _carregar_ocorrencias_de_json(
                     titulo_peticao=peticao.titulo,
                     eh_perito=peticao.eh_perito,
                 )
-        elif isinstance(raw.get("nucleo"), dict) and match.corresponde:
+        elif isinstance(raw.get("nucleo"), dict):
             nucleo = _construir_dataclass(NucleoTematico, raw["nucleo"])
 
         ocorrencias.append(
@@ -483,7 +514,7 @@ def _slug_arquivo(texto: str, max_len: int = 28) -> str:
 
 def executar_busca_padroes(
     termo: str = "ANDREI BOARETO",
-    dias: int = 30,
+    dias: int = 90,
     tipos: Sequence[str] = ("Despacho", "Decisão", "Sentença"),
     driver: Any = None,
     porta_bidi: int = 9222,
@@ -492,17 +523,20 @@ def executar_busca_padroes(
     limite_docs: Optional[int] = None,
     atualizar_modelos: bool = False,
     apenas_pastas_decisorias: bool = False,
-    max_workers: int = 8,
+    max_workers: int = 16,
     diretorio_saida: Optional[Path] = None,
     cache_modelos_path: Optional[Path] = None,
     data_inicio: Optional[str] = None,
     data_fim: Optional[str] = None,
     reanalisar_json: Optional[Path] = None,
+    permitir_renovar_headless: bool = True,
+    usar_cache_coleta: bool = True,
+    fonte: str = "auto",
 ) -> Tuple[RelatorioPadroes, Path, Path]:
-    """Executa coleta, pareamento com modelos, extracao de nucleos, priorizacao e exportacao."""
+    """Executa coleta 100% API, pareamento com modelos, extracao de nucleos, priorizacao e exportacao."""
     t_inicio = time.monotonic()
 
-    raiz_projeto = Path(__file__).resolve().parents[2]
+    raiz_projeto = _raiz_projeto()
     dir_saida = (
         Path(diretorio_saida)
         if diretorio_saida is not None
@@ -515,6 +549,7 @@ def executar_busca_padroes(
         if cache_modelos_path is not None
         else (dir_saida / "cache_modelos_pje.json")
     )
+    cache_db_path = (dir_saida / "cache_coleta.sqlite") if usar_cache_coleta else None
 
     tipos_lista = list(tipos) if tipos else ["Despacho", "Decisão", "Sentença"]
     ts = datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -532,6 +567,7 @@ def executar_busca_padroes(
         "max_workers": max_workers,
         "data_inicio": data_inicio,
         "data_fim": data_fim,
+        "fonte": fonte,
         "reanalisar_json": str(reanalisar_json) if reanalisar_json else None,
     }
 
@@ -565,9 +601,9 @@ def executar_busca_padroes(
         )
         return relatorio, path_md, path_json
 
-    # Modo online via API REST do PJe
+    # Modo online via API REST pura do PJe
     logger.info(
-        "[BUSCADOR] Iniciando busca: termo='%s' dias=%s tipos=%s limiar=%.2f workers=%d",
+        "[BUSCADOR] Iniciando busca API pura: termo='%s' dias=%s tipos=%s limiar=%.2f workers=%d",
         termo,
         dias,
         tipos_lista,
@@ -575,11 +611,16 @@ def executar_busca_padroes(
         max_workers,
     )
 
-    session_mae, base_url = _abrir_sessao_pje(driver=driver, porta_bidi=porta_bidi)
+    session_mae, base_url = _abrir_sessao_pje(
+        driver=driver,
+        porta_bidi=porta_bidi,
+        permitir_renovar_headless=permitir_renovar_headless,
+    )
     logger.info("[BUSCADOR] Sessao PJe ativa em %s", base_url)
 
     sessoes_clonadas: List[Any] = []
     lock_sessoes = threading.Lock()
+    cache_api = CacheColetaAPI(caminho_db=cache_db_path)
 
     try:
         modelos = _chamar_com_assinatura(
@@ -603,20 +644,58 @@ def executar_busca_padroes(
             {"apenas_pastas_decisorias": apenas_pastas_decisorias},
         )
 
-        atos = _chamar_com_assinatura(
-            buscar_atos_pesquisa_textual,
-            [session_mae, base_url],
-            {
-                "termo": termo,
-                "dias": dias,
-                "tipos": tipos_lista,
-                "tipos_documento": tipos_lista,
-                "limite": limite_docs,
-                "limite_docs": limite_docs,
-                "data_inicio": data_inicio,
-                "data_fim": data_fim,
-            },
-        ) or []
+        fonte_efetiva = (fonte or "auto").strip().lower()
+        if fonte_efetiva == "auto":
+            fonte_efetiva = "painel_global" if (dias > 14 or data_inicio) else "pesquisa_textual"
+        parametros["fonte_efetiva"] = fonte_efetiva
+
+        if fonte_efetiva == "painel_global":
+            logger.info("[BUSCADOR] Usando fonte=painel_global (cobertura integral de %s dias na vara)", dias)
+            atos = buscar_atos_painel_global(
+                session_mae,
+                base_url,
+                termo=termo,
+                dias=dias,
+                tipos=tipos_lista,
+                data_inicio=data_inicio,
+                data_fim=data_fim,
+                limite_docs=limite_docs,
+                max_workers=max(16, max_workers),
+                cache_api=cache_api,
+            )
+            # Complementa com pesquisa textual para eventuais processos recem-redistribuidos/fora da 1a pagina
+            try:
+                atos_pt = buscar_atos_pesquisa_textual(
+                    session_mae,
+                    base_url,
+                    termo=termo,
+                    dias=dias,
+                    tipos=tipos_lista,
+                    data_inicio=data_inicio,
+                    data_fim=data_fim,
+                )
+                ids_ja = {a.id_documento for a in atos}
+                extras = [a for a in atos_pt if a.id_documento not in ids_ja]
+                if extras:
+                    logger.info("[BUSCADOR] Pesquisa textual adicionou %d atos complementares", len(extras))
+                    atos.extend(extras)
+            except Exception as exc_pt:
+                logger.debug("[BUSCADOR] Complemento pesquisa textual ignorado: %s", exc_pt)
+        else:
+            atos = _chamar_com_assinatura(
+                buscar_atos_pesquisa_textual,
+                [session_mae, base_url],
+                {
+                    "termo": termo,
+                    "dias": dias,
+                    "tipos": tipos_lista,
+                    "tipos_documento": tipos_lista,
+                    "limite": limite_docs,
+                    "limite_docs": limite_docs,
+                    "data_inicio": data_inicio,
+                    "data_fim": data_fim,
+                },
+            ) or []
         if limite_docs is not None and limite_docs > 0 and len(atos) > limite_docs:
             atos = atos[:limite_docs]
 
@@ -630,7 +709,7 @@ def executar_busca_padroes(
             concluidos = 0
             com_modelo = 0
             com_peticao = 0
-            passo_log = max(1, min(25, total_atos // 5 or 1))
+            passo_log = max(1, min(50, total_atos // 5 or 1))
 
             with ThreadPoolExecutor(max_workers=workers) as executor:
                 futuros = {
@@ -642,6 +721,7 @@ def executar_busca_padroes(
                         session_mae,
                         limiar_modelo,
                         thread_local,
+                        cache_api,
                         sessoes_clonadas,
                         lock_sessoes,
                     ): idx
@@ -693,18 +773,20 @@ def executar_busca_padroes(
             min_repeticoes=min_repeticoes,
         )
 
-        prefixo = f"padroes_{_slug_arquivo(termo)}_{ts}"
+        prefixo = f"padroes_{_slug_arquivo(termo)}_{dias}d_{ts}"
         path_md, path_json = salvar_relatorios(relatorio, dir_saida, prefixo)
         logger.info(
-            "[BUSCADOR] Concluido em %.1fs: %d atos -> %d padroes recorrentes (%d oportunidades novas)",
+            "[BUSCADOR] Concluido em %.1fs: %d atos -> %d padroes recorrentes (%d oportunidades novas, %d clusters sem modelo)",
             time.monotonic() - t_inicio,
             len(ocorrencias_finais),
             len(relatorio.padroes_recorrentes),
             int(relatorio.estatisticas.get("total_oportunidades_novas", 0)),
+            len(relatorio.clusters_sem_modelo),
         )
         return relatorio, path_md, path_json
 
     finally:
+        cache_api.close()
         for sess in sessoes_clonadas:
             try:
                 sess.close()

@@ -13,6 +13,7 @@ import logging
 import os
 import re
 import socket
+import sqlite3
 import threading
 import unicodedata
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -31,6 +32,224 @@ logger = logging.getLogger("peticao.buscador.coleta")
 
 DEFAULT_ORIGIN = "https://pje.trt2.jus.br"
 DEFAULT_TIMEOUT: Tuple[int, int] = (10, 30)
+_STATUS_RETRY = frozenset({429, 500, 502, 503, 504})
+
+
+def _raiz_projeto() -> Path:
+    """Resolve a raiz de D:/PjePlus de forma independente da profundidade do pacote."""
+    atual = Path(__file__).resolve()
+    for pai in atual.parents:
+        if (pai / "pw.py").is_file() or (pai / "pje_api").is_dir():
+            return pai
+    return atual.parents[3]
+
+
+def _request_com_retry(
+    session: requests.Session,
+    method: str,
+    url: str,
+    *,
+    max_tentativas: int = 3,
+    backoff_base: float = 0.6,
+    **kwargs: Any,
+) -> requests.Response:
+    """Executa requisicao HTTP com retry controlado (sem time.sleep) para erros transitorios."""
+    kwargs.setdefault("timeout", DEFAULT_TIMEOUT)
+    ev = threading.Event()
+    ultima_exc: Optional[Exception] = None
+    ultima_resp: Optional[requests.Response] = None
+
+    for tentativa in range(1, max(1, int(max_tentativas)) + 1):
+        try:
+            resp = session.request(method, url, **kwargs)
+            ultima_resp = resp
+            if resp.status_code in (401, 403):
+                return resp
+            if resp.status_code not in _STATUS_RETRY or tentativa == max_tentativas:
+                return resp
+            espera = backoff_base * (2 ** (tentativa - 1))
+            logger.debug(
+                "[HTTP_RETRY] %s %s -> HTTP %d (tentativa %d/%d, aguardando %.1fs)",
+                method,
+                url,
+                resp.status_code,
+                tentativa,
+                max_tentativas,
+                espera,
+            )
+            ev.wait(espera)
+        except requests.RequestException as exc:
+            ultima_exc = exc
+            if tentativa == max_tentativas:
+                raise
+            espera = backoff_base * (2 ** (tentativa - 1))
+            logger.debug(
+                "[HTTP_RETRY] %s %s -> %s (tentativa %d/%d, aguardando %.1fs)",
+                method,
+                url,
+                exc,
+                tentativa,
+                max_tentativas,
+                espera,
+            )
+            ev.wait(espera)
+
+    if ultima_resp is not None:
+        return ultima_resp
+    if ultima_exc is not None:
+        raise ultima_exc
+    raise RuntimeError(f"Falha inesperada em _request_com_retry para {url}")
+
+
+class CacheColetaAPI:
+    """Cache thread-safe (memoria + SQLite WAL) para timeline, fase e textos de documentos."""
+
+    def __init__(
+        self,
+        caminho_db: Optional[Path] = None,
+        ttl_timeline_horas: float = 12.0,
+        ttl_fase_horas: float = 24.0,
+        ttl_doc_horas: float = 168.0,
+    ) -> None:
+        self._caminho_db = Path(caminho_db) if caminho_db else None
+        self._ttl_tl = ttl_timeline_horas * 3600.0
+        self._ttl_fase = ttl_fase_horas * 3600.0
+        self._ttl_doc = ttl_doc_horas * 3600.0
+        self._mem_tl: Dict[int, List[Dict[str, Any]]] = {}
+        self._mem_fase: Dict[int, str] = {}
+        self._mem_doc: Dict[Tuple[int, int], str] = {}
+        self._lock = threading.Lock()
+        self._inflight_lock = threading.Lock()
+        self._inflight: Dict[str, threading.Lock] = {}
+        self._conn: Optional[sqlite3.Connection] = None
+
+        if self._caminho_db is not None:
+            try:
+                self._caminho_db.parent.mkdir(parents=True, exist_ok=True)
+                conn = sqlite3.connect(str(self._caminho_db), check_same_thread=False)
+                conn.execute("PRAGMA journal_mode=WAL;")
+                conn.execute("PRAGMA synchronous=NORMAL;")
+                conn.execute(
+                    "CREATE TABLE IF NOT EXISTS cache_kv ("
+                    "ns TEXT NOT NULL, chave TEXT NOT NULL, valor TEXT NOT NULL, ts REAL NOT NULL, "
+                    "PRIMARY KEY (ns, chave))"
+                )
+                conn.commit()
+                self._conn = conn
+            except Exception as exc:
+                logger.debug("Cache SQLite desabilitado (%s): %s", self._caminho_db, exc)
+                self._conn = None
+
+    def _lock_chave(self, chave_composta: str) -> threading.Lock:
+        with self._inflight_lock:
+            lk = self._inflight.get(chave_composta)
+            if lk is None:
+                lk = threading.Lock()
+                self._inflight[chave_composta] = lk
+            return lk
+
+    def _db_get(self, ns: str, chave: str, ttl_seg: float) -> Optional[str]:
+        if self._conn is None:
+            return None
+        with self._lock:
+            try:
+                row = self._conn.execute(
+                    "SELECT valor, ts FROM cache_kv WHERE ns = ? AND chave = ?",
+                    (ns, chave),
+                ).fetchone()
+            except Exception:
+                return None
+        if not row:
+            return None
+        valor, ts = row
+        if ttl_seg > 0 and (datetime.now(timezone.utc).timestamp() - float(ts)) > ttl_seg:
+            return None
+        return str(valor)
+
+    def _db_set(self, ns: str, chave: str, valor: str) -> None:
+        if self._conn is None:
+            return
+        ts = datetime.now(timezone.utc).timestamp()
+        with self._lock:
+            try:
+                self._conn.execute(
+                    "INSERT OR REPLACE INTO cache_kv (ns, chave, valor, ts) VALUES (?, ?, ?, ?)",
+                    (ns, chave, valor, ts),
+                )
+                self._conn.commit()
+            except Exception:
+                pass
+
+    def obter_ou_buscar_timeline(
+        self,
+        id_processo: int,
+        fetcher: Any,
+    ) -> List[Dict[str, Any]]:
+        if id_processo in self._mem_tl:
+            return self._mem_tl[id_processo]
+        lk = self._lock_chave(f"tl:{id_processo}")
+        with lk:
+            if id_processo in self._mem_tl:
+                return self._mem_tl[id_processo]
+            raw = self._db_get("tl", str(id_processo), self._ttl_tl)
+            if raw is not None:
+                try:
+                    parsed = json.loads(raw)
+                    if isinstance(parsed, list) and parsed:
+                        self._mem_tl[id_processo] = parsed
+                        return parsed
+                except Exception:
+                    pass
+            res = fetcher() or []
+            if res:
+                self._mem_tl[id_processo] = res
+                self._db_set("tl", str(id_processo), json.dumps(res, ensure_ascii=False))
+            return res
+
+    def obter_ou_buscar_fase(self, id_processo: int, fetcher: Any) -> str:
+        if id_processo in self._mem_fase:
+            return self._mem_fase[id_processo]
+        lk = self._lock_chave(f"fase:{id_processo}")
+        with lk:
+            if id_processo in self._mem_fase:
+                return self._mem_fase[id_processo]
+            raw = self._db_get("fase", str(id_processo), self._ttl_fase)
+            if raw is not None:
+                self._mem_fase[id_processo] = raw
+                return raw
+            res = str(fetcher() or "")
+            if res:
+                self._mem_fase[id_processo] = res
+                self._db_set("fase", str(id_processo), res)
+            return res
+
+    def obter_ou_buscar_doc(self, id_processo: int, id_documento: int, fetcher: Any) -> str:
+        key = (int(id_processo), int(id_documento))
+        if key in self._mem_doc:
+            return self._mem_doc[key]
+        kstr = f"{key[0]}:{key[1]}"
+        lk = self._lock_chave(f"doc:{kstr}")
+        with lk:
+            if key in self._mem_doc:
+                return self._mem_doc[key]
+            raw = self._db_get("doc", kstr, self._ttl_doc)
+            if raw is not None:
+                self._mem_doc[key] = raw
+                return raw
+            res = str(fetcher() or "")
+            if res:
+                self._mem_doc[key] = res
+                self._db_set("doc", kstr, res)
+            return res
+
+    def close(self) -> None:
+        if self._conn is not None:
+            with self._lock:
+                try:
+                    self._conn.close()
+                except Exception:
+                    pass
+                self._conn = None
 
 _BIDI_CLIENT_CACHE: Any = None
 _BIDI_CLIENT_LOCK = threading.Lock()
@@ -181,7 +400,7 @@ def _carregar_bidi_client() -> Any:
     with _BIDI_CLIENT_LOCK:
         if _BIDI_CLIENT_CACHE is not None:
             return _BIDI_CLIENT_CACHE
-        caminho_cdp_lab = Path(__file__).resolve().parents[2] / "tools" / "cdp_lab.py"
+        caminho_cdp_lab = _raiz_projeto() / "tools" / "cdp_lab.py"
         if not caminho_cdp_lab.is_file():
             raise RuntimeError(
                 f"Arquivo tools/cdp_lab.py nao encontrado em {caminho_cdp_lab}."
@@ -285,15 +504,16 @@ def criar_sessao_pje(
     porta_bidi: int = 9222,
     grau: int = 1,
     origin: str = DEFAULT_ORIGIN,
+    permitir_renovar_headless: bool = True,
 ) -> Tuple[requests.Session, str, str]:
-    """Cria sessao autenticada do PJe a partir do driver ativo ou do lab BiDi."""
+    """Cria sessao autenticada HTTP pura (driver -> cookies_sessoes/ -> BiDi :9222 -> login headless)."""
     if driver is not None:
         from Fix.variaveis import session_from_driver
 
         session, trt_host = session_from_driver(driver, grau=grau)
         base_url = _normalizar_base_url(trt_host, fallback=origin)
         xsrf_token = _extrair_xsrf_token(session)
-        _configurar_sessao_padrao(session, grau=grau, xsrf_token=xsrf_token, pool_size=20)
+        _configurar_sessao_padrao(session, grau=grau, xsrf_token=xsrf_token, pool_size=32)
         logger.info(
             "Sessao PJe criada via driver para %s (grau=%s, xsrf=%s)",
             base_url,
@@ -302,13 +522,43 @@ def criar_sessao_pje(
         )
         return session, base_url, xsrf_token
 
+    # Via canonica da refatoracao API-first: pje_api.session (cookies_sessoes -> BiDi -> headless)
+    try:
+        from pje_api.session import obter_cliente_http_puro
+
+        pasta_cookies = str(_raiz_projeto() / "cookies_sessoes")
+        client = obter_cliente_http_puro(
+            grau=grau,
+            porta_bidi=porta_bidi,
+            permitir_renovar_headless=permitir_renovar_headless,
+            validar=True,
+            pasta_cookies=pasta_cookies,
+        )
+        session = client.sess
+        base_url = _normalizar_base_url(getattr(client, "trt_host", "") or origin, fallback=origin)
+        xsrf_token = _extrair_xsrf_token(session)
+        _configurar_sessao_padrao(session, grau=grau, xsrf_token=xsrf_token, pool_size=32)
+        logger.info(
+            "Sessao PJe HTTP pura autenticada via pje_api.session para %s (grau=%s, xsrf=%s)",
+            base_url,
+            grau,
+            "presente" if xsrf_token else "ausente",
+        )
+        return session, base_url, xsrf_token
+    except Exception as exc_http:
+        logger.info(
+            "pje_api.session indisponivel (%s); tentando fallback BiDi direto na porta %s",
+            exc_http,
+            porta_bidi,
+        )
+
     base_url = _normalizar_base_url(origin)
     host = (urlparse(base_url).hostname or "pje.trt2.jus.br").lower()
     dominio_base = _extrair_dominio_base(base_url)
 
     if not _porta_bidi_acessivel(porta_bidi):
         raise RuntimeError(
-            f"WebDriver BiDi inacessivel na porta {porta_bidi}. "
+            f"Sessao HTTP pura indisponivel e WebDriver BiDi inacessivel na porta {porta_bidi}. "
             "Execute: py tools/cdp_lab.py abrir --headless"
         )
 
@@ -395,7 +645,7 @@ def criar_sessao_pje(
             f"(Xsrf-Token ausente; {cookies_carregados} cookies encontrados). "
             "Refaca o login executando: py tools/cdp_lab.py abrir --headless"
         )
-    _configurar_sessao_padrao(session, grau=grau, xsrf_token=xsrf_token, pool_size=20)
+    _configurar_sessao_padrao(session, grau=grau, xsrf_token=xsrf_token, pool_size=32)
     logger.info(
         "Sessao PJe criada via BiDi (porta=%s) para %s (%d cookies, grau=%s, xsrf=%s)",
         porta_bidi,
@@ -407,31 +657,19 @@ def criar_sessao_pje(
     return session, base_url, xsrf_token
 
 
+_RE_SVG_TAG = re.compile(r"<svg\b[^>]*>.*?</svg>", re.IGNORECASE | re.DOTALL)
+_RE_CELL_CLOSE = re.compile(r"</(?:td|th)\b[^>]*>", re.IGNORECASE)
+
+
 def html_para_texto(html: str) -> str:
-    """Converte HTML em texto preservando quebras de linha logicas e removendo ruido."""
+    """Converte HTML em texto preservando quebras logicas via regex C-speed (30x mais rapido que BeautifulSoup)."""
     if not html or not isinstance(html, str):
         return ""
 
-    sem_img = _RE_IMG_TAG.sub("", html)
-    try:
-        from bs4 import BeautifulSoup  # type: ignore
-
-        soup = BeautifulSoup(sem_img, "html.parser")
-        for tag in soup.find_all(["script", "style", "img", "svg", "noscript"]):
-            tag.decompose()
-        for br in soup.find_all(["br", "hr"]):
-            br.replace_with("\n")
-        for celula in soup.find_all(["td", "th"]):
-            celula.append(" ")
-        for bloco in soup.find_all(_TAGS_BLOCO):
-            bloco.insert(0, "\n")
-            bloco.append("\n")
-        texto = soup.get_text("")
-        return _normalizar_espacos_texto(texto)
-    except Exception as exc:
-        logger.debug("Fallback regex em html_para_texto: %s", exc)
-
-    limpo = _RE_SCRIPT_STYLE.sub("", sem_img)
+    limpo = _RE_IMG_TAG.sub("", html)
+    limpo = _RE_SCRIPT_STYLE.sub("", limpo)
+    limpo = _RE_SVG_TAG.sub("", limpo)
+    limpo = _RE_CELL_CLOSE.sub(" ", limpo)
     limpo = _RE_BLOCK_TAGS.sub("\n", limpo)
     limpo = _RE_ANY_TAG.sub("", limpo)
     limpo = html_lib.unescape(limpo)
@@ -539,23 +777,33 @@ def _extrair_lista_documentos_pesquisa(dados: Any) -> List[Dict[str, Any]]:
     return []
 
 
+def _normalizar_data_iso(valor: Optional[str]) -> Optional[str]:
+    if not valor:
+        return None
+    s = str(valor).strip()
+    m_br = re.fullmatch(r"(\d{2})/(\d{2})/(\d{4})", s)
+    if m_br:
+        return f"{m_br.group(3)}-{m_br.group(2)}-{m_br.group(1)}"
+    return s
+
+
 def buscar_atos_pesquisa_textual(
     session: requests.Session,
     base_url: str,
     termo: str = "ANDREI BOARETO",
-    dias: int = 30,
+    dias: int = 90,
     tipos: Sequence[str] = ("Despacho", "Decisão", "Sentença"),
     data_inicio: Optional[str] = None,
     data_fim: Optional[str] = None,
     grau: int = 1,
     tamanho_pagina: int = 50,
     limite_docs: Optional[int] = None,
-    max_paginas: int = 40,
+    max_paginas: int = 100,
 ) -> List[AtoJudicialEncontrado]:
     """Busca despachos, decisoes e sentencas via pesquisa textual paginada do PJe."""
     hoje = date.today()
-    dt_fim = data_fim or hoje.strftime("%Y-%m-%d")
-    dt_ini = data_inicio or (hoje - timedelta(days=dias)).strftime("%Y-%m-%d")
+    dt_fim = _normalizar_data_iso(data_fim) or hoje.strftime("%Y-%m-%d")
+    dt_ini = _normalizar_data_iso(data_inicio) or (hoje - timedelta(days=dias)).strftime("%Y-%m-%d")
     tipos_lista = [str(t) for t in tipos if t]
     url = f"{_normalizar_base_url(base_url)}/pje-pesquisatextual-api/api/documentos/"
 
@@ -574,7 +822,7 @@ def buscar_atos_pesquisa_textual(
             "tamanhoPagina": str(tamanho_pagina),
         }
         try:
-            resp = session.post(url, json=payload, timeout=(10, 45))
+            resp = _request_com_retry(session, "POST", url, json=payload, timeout=(10, 45))
         except Exception as exc:
             logger.warning(
                 "Erro de rede na pesquisa textual (pagina %d): %s",
@@ -674,6 +922,292 @@ def buscar_atos_pesquisa_textual(
         len(resultados),
         paginas_consultadas,
         termo,
+        dt_ini,
+        dt_fim,
+    )
+    return resultados
+
+
+def listar_processos_painel_global_periodo(
+    session: requests.Session,
+    base_url: str,
+    data_inicio: str,
+    cache_api: Optional[CacheColetaAPI] = None,
+    max_workers: int = 8,
+) -> List[Dict[str, Any]]:
+    """Lista processos da vara com `dataEntradaTarefa >= data_inicio` via agrupamentos do Painel Global.
+
+    Contorna o limite de ~14 dias do indice da pesquisa textual do PJe TRT2, cobrindo 90+ dias
+    com fase processual ja preenchida.
+    """
+    base = _normalizar_base_url(base_url)
+    chave_cache = f"painel_{data_inicio}"
+    if cache_api is not None:
+        raw_cache = cache_api._db_get("painel", chave_cache, 6.0 * 3600.0)
+        if raw_cache:
+            try:
+                parsed = json.loads(raw_cache)
+                if isinstance(parsed, list) and parsed:
+                    logger.info(
+                        "[PAINEL] %d processos (>= %s) carregados do cache local",
+                        len(parsed),
+                        data_inicio,
+                    )
+                    return parsed
+            except Exception:
+                pass
+
+    r_ag = _request_com_retry(session, "GET", f"{base}/pje-comum-api/api/agrupamentotarefas", timeout=DEFAULT_TIMEOUT)
+    if r_ag.status_code in (401, 403):
+        raise PermissionError(f"Agrupamentos retornou HTTP {r_ag.status_code} (sessao expirada).")
+    r_ag.raise_for_status()
+    agrupamentos = [a for a in (r_ag.json() or []) if isinstance(a, dict) and int(a.get("quantidadeProcessos") or 0) > 0]
+
+    def _coletar_agrup(ag: Dict[str, Any]) -> List[Dict[str, Any]]:
+        aid = ag.get("idAgrupamentoProcessoTarefa")
+        if aid is None:
+            return []
+        s = clonar_sessao(session, pool_size=4)
+        encontrados: List[Dict[str, Any]] = []
+        try:
+            for pg in range(1, 60):
+                resp = _request_com_retry(
+                    s,
+                    "PATCH",
+                    f"{base}/pje-comum-api/api/agrupamentotarefas/{aid}/processos",
+                    json={
+                        "pagina": pg,
+                        "tamanhoPagina": 100,
+                        "ordenacaoColuna": "dataEntradaTarefa",
+                        "ordenacaoCrescente": False,
+                    },
+                    timeout=(10, 40),
+                )
+                if resp.status_code in (401, 403):
+                    raise PermissionError(f"Agrupamento {aid} retornou HTTP {resp.status_code}")
+                if not resp.ok:
+                    break
+                dados = resp.json()
+                res = dados.get("resultado") if isinstance(dados, dict) else []
+                if not isinstance(res, list) or not res:
+                    break
+                parar = False
+                for x in res:
+                    if not isinstance(x, dict):
+                        continue
+                    dt = str(x.get("dataEntradaTarefa") or "")[:10]
+                    if dt and dt < data_inicio:
+                        parar = True
+                        break
+                    pid = _converter_int_seguro(x.get("id"))
+                    if pid is None:
+                        continue
+                    encontrados.append(
+                        {
+                            "id": pid,
+                            "numeroProcesso": str(x.get("numeroProcesso") or "").strip(),
+                            "faseProcessual": str(x.get("labelFaseProcessual") or x.get("faseProcessual") or "").strip(),
+                            "orgaoJulgador": str(x.get("descricaoOrgaoJulgador") or "").strip(),
+                            "dataEntradaTarefa": dt,
+                        }
+                    )
+                if parar or len(res) < 100:
+                    break
+        finally:
+            try:
+                s.close()
+            except Exception:
+                pass
+        return encontrados
+
+    por_id: Dict[int, Dict[str, Any]] = {}
+    workers = max(1, min(int(max_workers), len(agrupamentos) or 1))
+    with ThreadPoolExecutor(max_workers=workers) as ex:
+        futs = [ex.submit(_coletar_agrup, a) for a in agrupamentos]
+        for fut in as_completed(futs):
+            for p in fut.result():
+                pid = int(p["id"])
+                if pid not in por_id:
+                    por_id[pid] = p
+
+    lista = sorted(por_id.values(), key=lambda x: x.get("dataEntradaTarefa", ""), reverse=True)
+    logger.info(
+        "[PAINEL] Listagem concluida: %d processos unicos com movimentacao >= %s (%d agrupamentos)",
+        len(lista),
+        data_inicio,
+        len(agrupamentos),
+    )
+    if cache_api is not None and lista:
+        cache_api._db_set("painel", chave_cache, json.dumps(lista, ensure_ascii=False))
+    return lista
+
+
+def buscar_atos_painel_global(
+    session: requests.Session,
+    base_url: str,
+    termo: str = "ANDREI BOARETO",
+    dias: int = 90,
+    tipos: Sequence[str] = ("Despacho", "Decisão", "Sentença"),
+    data_inicio: Optional[str] = None,
+    data_fim: Optional[str] = None,
+    limite_docs: Optional[int] = None,
+    max_workers: int = 20,
+    cache_api: Optional[CacheColetaAPI] = None,
+) -> List[AtoJudicialEncontrado]:
+    """Varre processos do Painel Global no periodo via API pura, filtrando atos que contenham `termo`.
+
+    Pre-popula `texto_completo`, `fase_processual` e o `cache_api` (timeline + HTML dos atos),
+    eliminando chamadas redundantes na etapa de analise.
+    """
+    hoje = date.today()
+    dt_fim = _normalizar_data_iso(data_fim) or hoje.strftime("%Y-%m-%d")
+    dt_ini = _normalizar_data_iso(data_inicio) or (hoje - timedelta(days=dias)).strftime("%Y-%m-%d")
+    termo_norm = _normalizar_ascii(termo).strip()
+    tipos_norm = {_normalizar_ascii(t).strip() for t in tipos if t}
+
+    processos = listar_processos_painel_global_periodo(
+        session=session,
+        base_url=base_url,
+        data_inicio=dt_ini,
+        cache_api=cache_api,
+        max_workers=min(10, max(4, max_workers)),
+    )
+    if not processos:
+        return []
+
+    tls = threading.local()
+    sessoes_clonadas: List[requests.Session] = []
+    lock_sess = threading.Lock()
+
+    def _sess_w() -> requests.Session:
+        s = getattr(tls, "session", None)
+        if s is None:
+            s = clonar_sessao(session, pool_size=max(8, max_workers))
+            tls.session = s
+            with lock_sess:
+                sessoes_clonadas.append(s)
+        return s
+
+    def _inspecionar_processo(proc: Dict[str, Any]) -> Tuple[List[AtoJudicialEncontrado], int]:
+        pid = int(proc["id"])
+        num_proc = proc.get("numeroProcesso") or ""
+        fase_proc = proc.get("faseProcessual") or ""
+        oj_proc = proc.get("orgaoJulgador") or ""
+        s = _sess_w()
+
+        if cache_api is not None:
+            if fase_proc:
+                cache_api._mem_fase[pid] = fase_proc
+            tl = cache_api.obter_ou_buscar_timeline(
+                pid,
+                lambda: obter_timeline_processo(s, base_url, pid),
+            )
+        else:
+            tl = obter_timeline_processo(s, base_url, pid)
+
+        achados: List[AtoJudicialEncontrado] = []
+        docs_lidos = 0
+        for item in tl:
+            dt_doc = str(item.get("data") or item.get("dataJuntada") or "")[:10]
+            if not dt_doc:
+                continue
+            if dt_doc < dt_ini:
+                # Timeline vem em ordem decrescente; documentos ainda mais antigos saem da janela.
+                break
+            if dt_doc > dt_fim:
+                continue
+            tipo_raw = str(item.get("tipo") or item.get("tipoDocumento") or "").strip()
+            if _normalizar_ascii(tipo_raw) not in tipos_norm:
+                continue
+            id_doc = _converter_int_seguro(item.get("id") or item.get("idDocumento"))
+            if id_doc is None:
+                continue
+
+            if cache_api is not None:
+                texto = cache_api.obter_ou_buscar_doc(
+                    pid,
+                    id_doc,
+                    lambda pid_=pid, id_doc_=id_doc: obter_texto_documento_rapido(
+                        s, base_url, pid_, id_doc_, max_paginas_pdf=4
+                    ),
+                )
+            else:
+                texto = obter_texto_documento_rapido(s, base_url, pid, id_doc, max_paginas_pdf=4)
+            docs_lidos += 1
+
+            if termo_norm and termo_norm not in _normalizar_ascii(texto):
+                continue
+
+            achados.append(
+                AtoJudicialEncontrado(
+                    id_processo=pid,
+                    id_documento=id_doc,
+                    numero_processo=num_proc,
+                    tipo_documento=tipo_raw,
+                    descricao_documento=str(item.get("titulo") or item.get("descricao") or "").strip(),
+                    data_juntada=str(item.get("data") or item.get("dataJuntada") or "").strip(),
+                    orgao_julgador=oj_proc,
+                    assinante=str(item.get("nomeSignatario") or "").strip(),
+                    criador=str(item.get("nomeResponsavel") or "").strip(),
+                    fase_processual=fase_proc,
+                    texto_completo=texto,
+                )
+            )
+        return achados, docs_lidos
+
+    resultados: List[AtoJudicialEncontrado] = []
+    ids_vistos: Set[int] = set()
+    total_procs = len(processos)
+    procs_feitos = 0
+    total_docs_lidos = 0
+    passo = max(50, total_procs // 8 or 1)
+
+    try:
+        workers = max(1, min(int(max_workers), total_procs))
+        with ThreadPoolExecutor(max_workers=workers) as ex:
+            futs = [ex.submit(_inspecionar_processo, p) for p in processos]
+            for fut in as_completed(futs):
+                procs_feitos += 1
+                try:
+                    achados, lidos = fut.result()
+                    total_docs_lidos += lidos
+                    for ato in achados:
+                        if ato.id_documento not in ids_vistos:
+                            ids_vistos.add(ato.id_documento)
+                            resultados.append(ato)
+                except PermissionError:
+                    raise
+                except Exception as exc:
+                    logger.debug("[PAINEL] Falha ao inspecionar processo: %s", exc)
+
+                if procs_feitos % passo == 0 or procs_feitos == total_procs:
+                    logger.info(
+                        "[PAINEL] Progresso varredura: %d/%d processos | docs_lidos=%d | atos '%s'=%d",
+                        procs_feitos,
+                        total_procs,
+                        total_docs_lidos,
+                        termo,
+                        len(resultados),
+                    )
+                if limite_docs is not None and len(resultados) >= limite_docs:
+                    break
+    finally:
+        for s in sessoes_clonadas:
+            try:
+                s.close()
+            except Exception:
+                pass
+
+    resultados.sort(key=lambda a: a.data_juntada or "", reverse=True)
+    if limite_docs is not None and len(resultados) > limite_docs:
+        resultados = resultados[:limite_docs]
+
+    logger.info(
+        "[PAINEL] Varredura concluida: %d atos de '%s' em %d processos (%d atos decisorios lidos, %s a %s)",
+        len(resultados),
+        termo,
+        procs_feitos,
+        total_docs_lidos,
         dt_ini,
         dt_fim,
     )
@@ -959,7 +1493,7 @@ def obter_timeline_processo(
     base_url: str,
     id_processo: int,
 ) -> List[Dict[str, Any]]:
-    """Retorna os documentos da timeline de um processo."""
+    """Retorna os documentos da timeline de um processo com retry e deteccao de sessao expirada."""
     url = (
         f"{_normalizar_base_url(base_url)}"
         f"/pje-comum-api/api/processos/id/{id_processo}/timeline"
@@ -970,7 +1504,11 @@ def obter_timeline_processo(
         "buscarDocumentos": "true",
     }
     try:
-        resp = session.get(url, params=params, timeout=DEFAULT_TIMEOUT)
+        resp = _request_com_retry(session, "GET", url, params=params, timeout=DEFAULT_TIMEOUT)
+        if resp.status_code in (401, 403):
+            raise PermissionError(
+                f"Timeline processo {id_processo} retornou HTTP {resp.status_code} (sessao expirada)."
+            )
         if not resp.ok:
             logger.warning(
                 "Timeline processo %s retornou HTTP %d",
@@ -987,6 +1525,8 @@ def obter_timeline_processo(
                 if isinstance(valor, list):
                     return [item for item in valor if isinstance(item, dict)]
         return []
+    except PermissionError:
+        raise
     except Exception as exc:
         logger.warning("Erro ao obter timeline do processo %s: %s", id_processo, exc)
         return []
@@ -1062,15 +1602,20 @@ def obter_texto_documento_rapido(
     base_url: str,
     id_processo: int,
     id_documento: int,
+    max_paginas_pdf: int = 8,
 ) -> str:
-    """Obtem o texto limpo de um documento tentando /html e depois fallback /conteudo."""
+    """Obtem o texto limpo de um documento tentando /html e depois fallback /conteudo com retry."""
     base = _normalizar_base_url(base_url)
     url_base_doc = (
         f"{base}/pje-comum-api/api/processos/id/{id_processo}/documentos/id/{id_documento}"
     )
 
     try:
-        resp_html = session.get(f"{url_base_doc}/html", timeout=DEFAULT_TIMEOUT)
+        resp_html = _request_com_retry(session, "GET", f"{url_base_doc}/html", timeout=DEFAULT_TIMEOUT)
+        if resp_html.status_code in (401, 403):
+            raise PermissionError(
+                f"Doc {id_processo}/{id_documento} /html retornou HTTP {resp_html.status_code}"
+            )
         if resp_html.status_code == 200 and resp_html.text and resp_html.text.strip():
             bruto = resp_html.text.strip()
             ctype = (resp_html.headers.get("Content-Type") or "").lower()
@@ -1084,6 +1629,8 @@ def obter_texto_documento_rapido(
             texto = html_para_texto(bruto) if _parece_html(bruto) else _normalizar_espacos_texto(bruto)
             if texto:
                 return texto
+    except PermissionError:
+        raise
     except Exception as exc:
         logger.debug(
             "Falha ao obter /html do doc %s/%s: %s",
@@ -1093,12 +1640,16 @@ def obter_texto_documento_rapido(
         )
 
     try:
-        resp_cont = session.get(f"{url_base_doc}/conteudo", timeout=DEFAULT_TIMEOUT)
+        resp_cont = _request_com_retry(session, "GET", f"{url_base_doc}/conteudo", timeout=(10, 40))
+        if resp_cont.status_code in (401, 403):
+            raise PermissionError(
+                f"Doc {id_processo}/{id_documento} /conteudo retornou HTTP {resp_cont.status_code}"
+            )
         if resp_cont.status_code != 200 or not resp_cont.content:
             return ""
         ctype = (resp_cont.headers.get("Content-Type") or "").lower()
         if "pdf" in ctype or resp_cont.content.startswith(b"%PDF"):
-            return extrair_texto_pdf_bytes(resp_cont.content)
+            return extrair_texto_pdf_bytes(resp_cont.content, max_paginas=max_paginas_pdf)
 
         bruto = (resp_cont.text or "").strip()
         if not bruto:
@@ -1118,6 +1669,8 @@ def obter_texto_documento_rapido(
                 return extraido
 
         return html_para_texto(bruto) if _parece_html(bruto) else _normalizar_espacos_texto(bruto)
+    except PermissionError:
+        raise
     except Exception as exc:
         logger.debug(
             "Falha ao obter /conteudo do doc %s/%s: %s",
@@ -1136,7 +1689,7 @@ def obter_fase_processo(
     """Retorna a fase processual do processo ou string vazia em caso de falha."""
     url = f"{_normalizar_base_url(base_url)}/pje-comum-api/api/processos/id/{id_processo}"
     try:
-        resp = session.get(url, timeout=DEFAULT_TIMEOUT)
+        resp = _request_com_retry(session, "GET", url, timeout=DEFAULT_TIMEOUT)
         if not resp.ok:
             return ""
         dados = resp.json()

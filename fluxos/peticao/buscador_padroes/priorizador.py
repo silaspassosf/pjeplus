@@ -12,7 +12,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
-from .matcher_modelos import normalizar_ascii
+from .coleta_api import _raiz_projeto
+from .matcher_modelos import clusterizar_atos_sem_modelo, normalizar_ascii
 from .matcher_peticao import sintetizar_regex_cluster
 from .tipos import OcorrenciaAnalisada, PadraoPriorizado, RelatorioPadroes
 
@@ -547,26 +548,120 @@ def _chamar_sintetizar_regex_cluster(
     return regex_base, termos_top, 0.0
 
 
+def _mapear_wrappers_ato_externos(raiz: Path) -> List[Dict[str, str]]:
+    """Extrai wrappers make_ato_wrapper de atos/wrappers_ato.py via AST."""
+    caminho = raiz / "atos" / "wrappers_ato.py"
+    wrappers: List[Dict[str, str]] = []
+    if not caminho.is_file():
+        return wrappers
+    try:
+        arvore = ast.parse(caminho.read_text(encoding="utf-8"), filename=str(caminho))
+    except Exception:
+        return wrappers
+    for node in arvore.body:
+        if isinstance(node, ast.Assign) and isinstance(node.value, ast.Call):
+            func = node.value.func
+            fn = func.id if isinstance(func, ast.Name) else getattr(func, "attr", "")
+            if fn != "make_ato_wrapper":
+                continue
+            kwargs = {kw.arg: kw.value for kw in node.value.keywords if kw.arg}
+            mn = _extrair_constante_str(kwargs.get("modelo_nome")) or ""
+            desc = _extrair_constante_str(kwargs.get("descricao")) or ""
+            conc = _extrair_constante_str(kwargs.get("conclusao_tipo")) or ""
+            for t in node.targets:
+                if isinstance(t, ast.Name):
+                    wrappers.append(
+                        {
+                            "nome": t.id,
+                            "modelo_nome": mn,
+                            "modelo_nome_norm": _norm(mn),
+                            "descricao": desc,
+                            "conclusao_tipo": conc,
+                        }
+                    )
+    return wrappers
+
+
+def _mapear_acoes_robopje(raiz: Path) -> List[Dict[str, str]]:
+    """Extrai acoes de despacho/decisao/sentenca do catalogo padrao do RoboPJE."""
+    caminho = raiz / "RoboPJE" / "src" / "core" / "config" / "catalogo-padrao.ts"
+    acoes: List[Dict[str, str]] = []
+    if not caminho.is_file():
+        return acoes
+    try:
+        texto = caminho.read_text(encoding="utf-8")
+    except Exception:
+        return acoes
+    # Captura blocos { ... "tipo": "acao", "id": "...", "categoria": "...", "nome": "...", ... "modelo": "..." }
+    for m in re.finditer(
+        r'"tipo"\s*:\s*"acao"\s*,\s*"id"\s*:\s*"([^"]+)"\s*,\s*"categoria"\s*:\s*"([^"]+)"\s*,\s*"nome"\s*:\s*"([^"]+)"[\s\S]{0,900}?"modelo"\s*:\s*"([^"]*)"',
+        texto,
+    ):
+        aid, cat, nome, modelo = m.group(1), m.group(2), m.group(3), m.group(4)
+        if modelo.strip():
+            acoes.append(
+                {
+                    "id": aid,
+                    "categoria": cat,
+                    "nome": nome,
+                    "modelo": modelo.strip(),
+                    "modelo_norm": _norm(modelo),
+                }
+            )
+    return acoes
+
+
+def _modelo_bate_lista(modelo_titulo: str, itens: Sequence[Dict[str, str]], chave_norm: str) -> List[str]:
+    mn_alvo = _norm(modelo_titulo)
+    toks_alvo = set(_tokens_significativos(modelo_titulo))
+    achados: List[str] = []
+    vistos = set()
+    for it in itens:
+        cand = it.get(chave_norm) or ""
+        if not cand or len(cand) < 3:
+            continue
+        bate = False
+        if len(cand) >= 4 and (cand in mn_alvo or (len(mn_alvo) >= 6 and mn_alvo in cand)):
+            bate = True
+        else:
+            ct = set(_tokens_significativos(cand))
+            if len(ct) >= 2 and ct.issubset(toks_alvo):
+                bate = True
+        if bate:
+            rot = f"{it.get('nome', '')} ({it.get('modelo_nome') or it.get('modelo') or ''})"
+            if rot not in vistos:
+                vistos.add(rot)
+                achados.append(rot)
+    return achados
+
+
 def priorizar_padroes(
     ocorrencias: List[OcorrenciaAnalisada],
     parametros: Dict[str, Any],
     min_repeticoes: int = 2,
     caminho_regras: Optional[Path] = None,
 ) -> RelatorioPadroes:
-    """Agrupa, prioriza por repeticoes/pureza e checa cobertura em Peticao/regras_execucao.py."""
+    """Agrupa, prioriza por repeticoes/pureza, ranqueia modelos (exato+alterado) e clusteriza sem_modelo."""
     min_rep = max(1, int(min_repeticoes))
+    raiz = _raiz_projeto()
     mapa_regras = mapear_cobertura_peticao(caminho_regras)
+    wrappers_ato = _mapear_wrappers_ato_externos(raiz)
+    acoes_robopje = _mapear_acoes_robopje(raiz)
 
     grupos_pares: Dict[Tuple[int, str], List[OcorrenciaAnalisada]] = defaultdict(list)
+    por_modelo: Dict[int, List[OcorrenciaAnalisada]] = defaultdict(list)
     sem_peticao_por_modelo: Dict[int, List[OcorrenciaAnalisada]] = defaultdict(list)
     atos_sem_modelo: List[Dict[str, Any]] = []
     erros: List[Dict[str, Any]] = []
 
     dist_tipos_ato: Counter = Counter()
     dist_classif_modelo: Counter = Counter()
+    dist_vinculos_pet: Counter = Counter()
     total_com_vistos = 0
     total_com_modelo = 0
     total_com_peticao = 0
+    total_com_peticao_global = 0
+    total_sem_peticao_global = 0
 
     for oc in ocorrencias:
         dist_tipos_ato[oc.ato.tipo_documento or "(desconhecido)"] += 1
@@ -577,6 +672,13 @@ def priorizar_padroes(
             dist_classif_modelo[oc.match_modelo.classificacao or "sem_modelo"] += 1
         else:
             dist_classif_modelo["sem_modelo"] += 1
+
+        if oc.peticao and oc.peticao.encontrada:
+            total_com_peticao_global += 1
+            dist_vinculos_pet[oc.peticao.vinculo or "direto"] += 1
+        elif oc.peticao is not None:
+            total_sem_peticao_global += 1
+            dist_vinculos_pet[f"ausente:{oc.peticao.motivo_ausencia or 'desconhecido'}"] += 1
 
         if oc.erro:
             erros.append(
@@ -592,16 +694,17 @@ def priorizar_padroes(
 
         if oc.match_modelo and oc.match_modelo.corresponde:
             total_com_modelo += 1
-            modelo_id_ef = (
+            modelo_id_ef = int(
                 oc.match_modelo.modelo_id_efetivo
                 if oc.match_modelo.modelo_id_efetivo is not None
                 else (oc.match_modelo.modelo_id or 0)
             )
+            por_modelo[modelo_id_ef].append(oc)
             if oc.peticao and oc.peticao.encontrada and oc.nucleo:
                 total_com_peticao += 1
-                grupos_pares[(int(modelo_id_ef), oc.nucleo.nucleo_id)].append(oc)
+                grupos_pares[(modelo_id_ef, oc.nucleo.nucleo_id)].append(oc)
             else:
-                sem_peticao_por_modelo[int(modelo_id_ef)].append(oc)
+                sem_peticao_por_modelo[modelo_id_ef].append(oc)
         else:
             mm = oc.match_modelo
             top_cand = (mm.candidatos_top[0] if mm and mm.candidatos_top else {}) or {}
@@ -629,11 +732,18 @@ def priorizar_padroes(
                     "id_documento": oc.ato.id_documento,
                     "tipo_documento": oc.ato.tipo_documento,
                     "data_juntada": oc.ato.data_juntada,
+                    "fase_processual": oc.ato.fase_processual,
                     "classificacao": mm.classificacao if mm else "sem_modelo",
                     "melhor_candidato": melhor_titulo,
                     "melhor_pasta": melhor_pasta,
                     "melhor_score": round(float(melhor_score or 0.0), 4),
                     "tem_vistos": oc.ato.tem_vistos,
+                    "peticao_encontrada": bool(oc.peticao and oc.peticao.encontrada),
+                    "peticao_tipo": oc.peticao.tipo if oc.peticao else "",
+                    "peticao_titulo": oc.peticao.titulo if oc.peticao else "",
+                    "peticao_vinculo": oc.peticao.vinculo if oc.peticao else "",
+                    "nucleo_id": oc.nucleo.nucleo_id if oc.nucleo else "",
+                    "nucleo_rotulo": oc.nucleo.rotulo if oc.nucleo else "",
                     "trecho_pos_vistos": _truncar(
                         (mm.trecho_ato_pos_vistos if mm else "")
                         or oc.ato.texto_pos_vistos
@@ -644,6 +754,51 @@ def priorizar_padroes(
             )
 
     atos_sem_modelo.sort(key=lambda x: (-x["melhor_score"], x["numero_processo"]))
+
+    # Ranking de modelos mais usados (exato + alto + parcial) cruzado com wrappers_ato e RoboPJE
+    ranking_modelos_usados: List[Dict[str, Any]] = []
+    for mod_id, itens in por_modelo.items():
+        titulos = Counter(i.match_modelo.modelo_titulo for i in itens if i.match_modelo.modelo_titulo)
+        pastas = Counter(i.match_modelo.modelo_pasta for i in itens if i.match_modelo.modelo_pasta)
+        classifs = Counter(i.match_modelo.classificacao for i in itens)
+        tipos_ato = Counter(i.ato.tipo_documento for i in itens if i.ato.tipo_documento)
+        fases = Counter(i.ato.fase_processual or "(nao informada)" for i in itens)
+        nucleos = Counter(i.nucleo.nucleo_id for i in itens if i.nucleo)
+        vinculos = Counter((i.peticao.vinculo if i.peticao and i.peticao.encontrada else "ausente") for i in itens)
+        titulo_top = titulos.most_common(1)[0][0] if titulos else f"Modelo #{mod_id}"
+        pasta_top = pastas.most_common(1)[0][0] if pastas else ""
+        em_wrappers = _modelo_bate_lista(titulo_top, wrappers_ato, "modelo_nome_norm")
+        em_pet_wrappers = _modelo_bate_lista(titulo_top, mapa_regras.get("wrappers", []), "modelo_nome_norm")
+        em_robopje = _modelo_bate_lista(titulo_top, acoes_robopje, "modelo_norm")
+        ranking_modelos_usados.append(
+            {
+                "modelo_id_efetivo": mod_id,
+                "modelo_titulo": titulo_top,
+                "modelo_pasta": pasta_top,
+                "total": len(itens),
+                "processos_unicos": len({i.ato.numero_processo for i in itens if i.ato.numero_processo}),
+                "exato": classifs.get("exato", 0),
+                "alto": classifs.get("alto", 0),
+                "parcial": classifs.get("parcial", 0),
+                "alterados": classifs.get("alto", 0) + classifs.get("parcial", 0),
+                "score_medio": round(sum(i.match_modelo.score_final for i in itens) / len(itens), 4),
+                "tipos_ato": dict(tipos_ato.most_common()),
+                "fases": dict(fases.most_common()),
+                "nucleos_top": dict(nucleos.most_common(5)),
+                "vinculos_peticao": dict(vinculos.most_common()),
+                "em_wrappers_ato": em_wrappers,
+                "em_peticao_wrappers": em_pet_wrappers,
+                "em_robopje_acoes": em_robopje,
+            }
+        )
+    ranking_modelos_usados.sort(key=lambda x: (-x["total"], -x["processos_unicos"], x["modelo_titulo"]))
+
+    # Clusters de atos sem modelo na arvore do PJe (candidatos a novos modelos!)
+    clusters_sem_modelo = clusterizar_atos_sem_modelo(
+        ocorrencias,
+        limiar_cluster=0.52,
+        min_repeticoes=min_rep,
+    )
 
     # Resumo de modelos sem peticao anterior
     modelos_sem_peticao: List[Dict[str, Any]] = []
@@ -833,8 +988,13 @@ def priorizar_padroes(
         "total_com_modelo": total_com_modelo,
         "taxa_match_modelo": round(total_com_modelo / total_atos, 4) if total_atos else 0.0,
         "total_com_peticao_anterior": total_com_peticao,
+        "total_com_peticao_global": total_com_peticao_global,
+        "taxa_peticao_global": round(total_com_peticao_global / total_atos, 4) if total_atos else 0.0,
         "total_sem_peticao_anterior": sum(m["ocorrencias"] for m in modelos_sem_peticao),
+        "total_sem_peticao_global": total_sem_peticao_global,
         "total_sem_modelo": len(atos_sem_modelo),
+        "total_clusters_sem_modelo": len(clusters_sem_modelo),
+        "total_modelos_distintos_usados": len(ranking_modelos_usados),
         "total_pares_recorrentes": len(padroes_recorrentes),
         "total_pares_unicos": len(padroes_unicos),
         "total_casos_em_recorrentes": total_casos_recorrentes,
@@ -842,6 +1002,7 @@ def priorizar_padroes(
         "total_casos_oportunidades_novas": total_casos_oportunidades,
         "distribuicao_tipos_ato": dict(dist_tipos_ato.most_common()),
         "distribuicao_classificacao_modelo": dict(dist_classif_modelo.most_common()),
+        "distribuicao_vinculos_peticao": dict(dist_vinculos_pet.most_common()),
         "total_erros": len(erros),
         "erros": erros[:50],
     }
@@ -852,6 +1013,8 @@ def priorizar_padroes(
         estatisticas=estatisticas,
         padroes_recorrentes=padroes_recorrentes,
         padroes_unicos=padroes_unicos,
+        ranking_modelos_usados=ranking_modelos_usados,
+        clusters_sem_modelo=clusters_sem_modelo,
         modelos_sem_peticao_anterior=modelos_sem_peticao,
         atos_sem_modelo_correspondente=atos_sem_modelo,
         ocorrencias=list(ocorrencias),
@@ -908,9 +1071,13 @@ def renderizar_relatorio_markdown(relatorio: RelatorioPadroes) -> str:
         f"| Atos com modelo correspondente | {est.get('total_com_modelo', 0)} "
         f"({_fmt_pct(float(est.get('taxa_match_modelo', 0.0)))}) |"
     )
+    linhas.append(
+        f"| Peticao anterior localizada (todos os atos) | {est.get('total_com_peticao_global', est.get('total_com_peticao_anterior', 0))} "
+        f"({_fmt_pct(float(est.get('taxa_peticao_global', 0.0)))}) |"
+    )
     linhas.append(f"| Atos com modelo + peticao anterior | {est.get('total_com_peticao_anterior', 0)} |")
     linhas.append(f"| Atos com modelo sem peticao anterior | {est.get('total_sem_peticao_anterior', 0)} |")
-    linhas.append(f"| Atos sem correspondencia de modelo | {est.get('total_sem_modelo', 0)} |")
+    linhas.append(f"| Atos sem correspondencia de modelo | {est.get('total_sem_modelo', 0)} ({est.get('total_clusters_sem_modelo', 0)} clusters recorrentes) |")
     linhas.append(
         f"| Padroes recorrentes (clusters) | {est.get('total_pares_recorrentes', 0)} "
         f"({est.get('total_casos_em_recorrentes', 0)} ocorrencias) |"
@@ -925,11 +1092,48 @@ def renderizar_relatorio_markdown(relatorio: RelatorioPadroes) -> str:
 
     dist_tipos = est.get("distribuicao_tipos_ato") or {}
     dist_classif = est.get("distribuicao_classificacao_modelo") or {}
+    dist_vinc = est.get("distribuicao_vinculos_peticao") or {}
     if dist_tipos:
         linhas.append(f"- **Distribuicao por tipo de ato:** {_fmt_dict_contagem(dist_tipos, 10)}")
     if dist_classif:
         linhas.append(f"- **Classificacao dos matches de modelo:** {_fmt_dict_contagem(dist_classif, 10)}")
+    if dist_vinc:
+        linhas.append(f"- **Vinculo da peticao anterior:** {_fmt_dict_contagem(dist_vinc, 10)}")
     linhas.append("")
+
+    # Ranking de Modelos Mais Usados (exato + alto + parcial) vs RoboPJE e wrappers_ato
+    if relatorio.ranking_modelos_usados:
+        linhas.append("## Modelos Mais Usados (Exato + Alterados) vs RoboPJE e `wrappers_ato.py`")
+        linhas.append("")
+        linhas.append("| # | Total (Proc.) | Exato / Alt. | Score | Modelo PJe | wrappers_ato | RoboPJE | Top Nucleos |")
+        linhas.append("|---:|---:|---|---:|---|---|---|---|")
+        for idx_m, m in enumerate(relatorio.ranking_modelos_usados[:50], start=1):
+            w_txt = ", ".join((m.get("em_wrappers_ato") or [])[:2]) or "NAO"
+            r_txt = ", ".join((m.get("em_robopje_acoes") or [])[:2]) or "NAO"
+            linhas.append(
+                f"| {idx_m} | {m['total']} ({m['processos_unicos']}) | "
+                f"{m['exato']} / {m['alterados']} | {m['score_medio']:.2f} | "
+                f"{_md_cell(m['modelo_titulo'], 65)} | {_md_cell(w_txt, 35)} | {_md_cell(r_txt, 35)} | "
+                f"{_md_cell(_fmt_dict_contagem(m.get('nucleos_top') or {}, 3), 50)} |"
+            )
+        linhas.append("")
+
+    # Clusters de atos recorrentes sem modelo na arvore do PJe
+    if relatorio.clusters_sem_modelo:
+        linhas.append("## Clusters de Atos Recorrentes SEM Modelo na Arvore do PJe (Candidatos a Novos Modelos)")
+        linhas.append("")
+        linhas.append("| Cluster | Rep. (Proc.) | Tipo | Peticao Top | Melhor Candidato Arvore (Score) | Trecho Representativo |")
+        linhas.append("|---:|---:|---|---|---|---|")
+        for cl in relatorio.clusters_sem_modelo[:35]:
+            cand_txt = f"{cl.get('melhor_candidato_arvore') or '-'} ({float(cl.get('score_medio_arvore', 0.0)):.2f})"
+            linhas.append(
+                f"| #{cl.get('cluster_id', 0)} | {cl.get('repeticoes', 0)} ({cl.get('processos_unicos', 0)}) | "
+                f"{_md_cell(cl.get('tipo_ato_predominante', ''), 16)} | "
+                f"{_md_cell(cl.get('nucleo_peticao_top', '-'), 38)} | "
+                f"{_md_cell(cand_txt, 45)} | "
+                f"{_md_cell(cl.get('texto_representativo', ''), 130)} |"
+            )
+        linhas.append("")
 
     # Ranking Prioritario — Casos de Repeticao
     linhas.append("## Ranking Prioritario — Casos de Repeticao (Modelo X diante do Padrao Y da Peticao)")

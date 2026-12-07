@@ -25,6 +25,25 @@ def _host_trt2_valido(host: str) -> bool:
     return h == "trt2.jus.br" or h.endswith(".trt2.jus.br")
 
 
+def _decodificar_valor_cookie(valor: Any) -> str:
+    """Desembrulha valores de cookie no formato WebDriver BiDi ({type, value}) ou string simples."""
+    if valor is None:
+        return ""
+    if isinstance(valor, dict):
+        tipo = str(valor.get("type") or "").lower()
+        bruto = valor.get("value")
+        if bruto is None:
+            return ""
+        if tipo == "base64":
+            import base64
+            try:
+                return base64.b64decode(str(bruto)).decode("utf-8", errors="replace")
+            except Exception:
+                return str(bruto)
+        return str(bruto)
+    return str(valor)
+
+
 def _montar_sessao_com_cookies(
     cookies: Iterable[Dict[str, Any]],
     *,
@@ -41,8 +60,11 @@ def _montar_sessao_com_cookies(
         if not isinstance(c, dict):
             continue
         nome = c.get("name")
-        valor = c.get("value")
-        if not nome or valor is None:
+        raw_valor = c.get("value")
+        if not nome or raw_valor is None:
+            continue
+        valor = _decodificar_valor_cookie(raw_valor)
+        if not valor:
             continue
         dom = str(c.get("domain") or "").strip().lower()
         if dom and not _host_trt2_valido(dom):
@@ -117,13 +139,29 @@ def session_from_cookies_file(
     return _montar_sessao_com_cookies(cookies, grau=grau, trt_host=trt_host)
 
 
+def _carregar_bidi_client_cls() -> Any:
+    """Carrega `_BiDiClient` de `tools/cdp_lab.py` por caminho absoluto (evita colisao com site-packages/tools)."""
+    import importlib.util
+    from pathlib import Path
+
+    caminho = Path(__file__).resolve().parents[1] / "tools" / "cdp_lab.py"
+    if not caminho.is_file():
+        raise FileNotFoundError(f"tools/cdp_lab.py nao encontrado em {caminho}")
+    spec = importlib.util.spec_from_file_location("_pjeplus_tools_cdp_lab", str(caminho))
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"Falha ao carregar spec de {caminho}")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod._BiDiClient
+
+
 def session_from_bidi(
     porta: int = 9222,
     grau: int = 1,
     timeout: float = 5.0,
 ) -> Tuple[requests.Session, str]:
     """Extrai cookies ativos diretamente do Firefox Dev Edition BiDi (`tools/cdp_lab.py`)."""
-    from tools.cdp_lab import _BiDiClient
+    _BiDiClient = _carregar_bidi_client_cls()
 
     with _BiDiClient(porta=porta, timeout=timeout) as bidi:
         res = bidi.cmd("storage.getCookies", {})
@@ -140,12 +178,15 @@ def session_from_bidi(
 
 
 def validar_sessao_http(client: Any, timeout: float = 8.0) -> bool:
-    """Ping leve GET `/pje-comum-api/api/usuario` para confirmar sessão autenticada."""
-    try:
-        res = client.request_gateway("GET", "/pje-comum-api/api/usuario", timeout=timeout)
-        return bool(res and res.get("ok") and isinstance(res.get("data"), dict))
-    except Exception:
-        return False
+    """Ping leve GET `/pje-seguranca/api/token/perfis` (fallback `/pje-comum-api/api/usuario`) para confirmar sessao autenticada."""
+    for endpoint in ("/pje-seguranca/api/token/perfis", "/pje-comum-api/api/usuario"):
+        try:
+            res = client.request_gateway("GET", endpoint, timeout=timeout)
+            if res and res.get("ok") and isinstance(res.get("data"), (dict, list)) and res.get("data"):
+                return True
+        except Exception:
+            continue
+    return False
 
 
 def _renovar_cookies_headless() -> bool:

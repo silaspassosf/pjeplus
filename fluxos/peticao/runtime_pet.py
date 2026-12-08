@@ -694,6 +694,6 @@ def processo_ja_executado_pet(processo_id: str, progresso: dict) -> bool:
 if __name__ == '__main__':
     import sys as _sys
     import os as _os
-    _sys.path.insert(0, _os.path.abspath(_os.path.join(_os.path.dirname(__file__), '..')))
+    _sys.path.insert(0, _os.path.abspath(_os.path.join(_os.path.dirname(__file__), '..', '..')))
     logger.info('[PET] executando como script')
     run_pet()

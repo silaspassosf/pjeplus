@@ -1439,7 +1439,7 @@ def execute_list_with_bucket2_callback(driver: Any) -> bool:
         return False
 
 
-_PROGRESSO_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "progresso.json")
+_PROGRESSO_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "progresso.json")
 
 
 def _carregar_progresso() -> Dict[str, Any]:

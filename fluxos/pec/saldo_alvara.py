@@ -178,7 +178,7 @@ def _extrair_cookies_firefox_ativo() -> List[Dict[str, Any]]:
     em sessionstore-backups/recovery.jsonlz4) diretamente do perfil ativo do Firefox."""
     try:
         import sys
-        tools_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'tools'))
+        tools_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..', 'tools'))
         if tools_dir not in sys.path:
             sys.path.insert(0, tools_dir)
         from probe_alvara_sessao import extrair_cookies_firefox, localizar_perfil_firefox

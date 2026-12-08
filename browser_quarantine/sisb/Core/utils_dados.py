@@ -85,7 +85,7 @@ def registrar_erro_minuta(numero_processo, erro, contexto, continuar=False):
 def carregar_dados_processo():
     """Carrega os dados do processo do arquivo dadosatuais.json no projeto."""
     try:
-        project_path = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        project_path = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
         dados_path = os.path.join(project_path, 'dadosatuais.json')
 
         if not os.path.exists(dados_path):

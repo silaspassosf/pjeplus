@@ -415,8 +415,9 @@ def _resolver_destinatarios_por_documento_api(
         for anexo in item.get('anexos') or []:
             documentos_candidatos.append(anexo)
 
-    # Filtrar documentos que correspondam ao tipo solicitado (ordem decrescente da timeline = mais recente primeiro)
+    # Filtrar documentos que correspondam ao tipo solicitado e ordenar do mais recente para o mais antigo
     docs_alvo = []
+    ids_vistos = set()
     tipos_busca_lower = [t.lower() for t in tipos_busca]
     for d in documentos_candidatos:
         tipo_doc = (d.get('tipo') or '').strip().lower()
@@ -425,15 +426,31 @@ def _resolver_destinatarios_por_documento_api(
         if any(t in tipo_doc for t in tipos_busca_lower):
             doc_id = d.get('id') or d.get('idDocumento') or d.get('idUnicoDocumento')
             if doc_id:
+                doc_id_str = str(doc_id)
+                if doc_id_str in ids_vistos:
+                    continue
+                ids_vistos.add(doc_id_str)
+                data_ord = str(
+                    d.get('dataJuntada')
+                    or d.get('dataInclusao')
+                    or d.get('data')
+                    or d.get('dataCadastro')
+                    or ''
+                )
+                id_num = int(doc_id_str) if doc_id_str.isdigit() else 0
                 docs_alvo.append({
-                    'id': str(doc_id),
+                    'id': doc_id_str,
                     'tipo': d.get('tipo'),
-                    'titulo': d.get('titulo') or d.get('tipo')
+                    'titulo': d.get('titulo') or d.get('tipo'),
+                    '_data': data_ord,
+                    '_id_num': id_num,
                 })
 
     if not docs_alvo:
         log(f'[DESTINATARIOS][WARN] Nenhum documento do tipo "{tipo_alvo}" ({tipos_busca}) encontrado na timeline')
         return []
+
+    docs_alvo.sort(key=lambda item: (item['_data'], item['_id_num']), reverse=True)
 
     limite_docs = docs_alvo[:2]
     log(f'[DESTINATARIOS] Encontrados {len(docs_alvo)} documento(s) de tipo {tipos_busca}; avaliando até {len(limite_docs)} mais recente(s)')

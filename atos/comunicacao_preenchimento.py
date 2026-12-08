@@ -16,6 +16,10 @@ from Fix.log import logger
 from Fix.utils import normalizar_texto as normalizar_string
 from Fix import espera
 from Fix.core import _executar_js
+try:
+    from pjeplay.pje import mat_checkbox
+except ImportError:
+    from play.pjeplay.pje import mat_checkbox
 
 def preencher_input_js(driver: Any, seletor: str, valor: Union[str, int], max_tentativas: int = 3, debug: bool = False) -> bool:
     for tentativa in range(1, max_tentativas + 1):

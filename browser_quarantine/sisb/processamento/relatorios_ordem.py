@@ -89,8 +89,8 @@ def _gerar_relatorio_ordem(tipo_fluxo, series_processadas, ordens_processadas, d
                 )
 
                 try:
-                    # Raiz do projeto (SISB/processamento/relatorios_ordem.py -> 3 níveis acima)
-                    base_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+                    # Raiz do projeto (browser_quarantine/sisb/processamento/relatorios_ordem.py -> 4 níveis acima)
+                    base_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
                     pec_dir = os.path.join(base_dir, "PEC")
                     os.makedirs(pec_dir, exist_ok=True)
 

@@ -16,8 +16,11 @@ from .wrappers_utils import executar_visibilidade_sigilosos_se_necessario
 from Fix import espera
 
 
-def _tentar_otp_automatico(driver: Any, timeout_fechar: float = 20.0) -> bool:
+def _tentar_otp_automatico(driver: Any, timeout_fechar: float = 20.0, log=None) -> bool:
     """Preenche input.codigo-otp com o TOTP do Credential Manager e confirma; True se o dialog fechou."""
+    if log is None:
+        def log(_msg):
+            return None
     try:
         from Fix.sessao import obter_totp_pje
         codigo = obter_totp_pje()
@@ -1215,7 +1218,7 @@ def salvar_minuta_final(driver, sigilo, gigs_extra=None, debug=False, log=None, 
             except Exception:
                 _tem_cache = False
 
-            _otp_auto_ok = _tentar_otp_automatico(driver)
+            _otp_auto_ok = _tentar_otp_automatico(driver, log=log)
             if _otp_auto_ok:
                 log('[COMUNICACAO] Validacao movel concluida via TOTP automatico.')
             elif _tem_cache:

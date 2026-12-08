@@ -240,14 +240,36 @@ def aguardar_pos_clique_assinar(
 
     if teve_dialog:
         logger.info('[%s][ASSINAR] Diálogo de assinatura/validação detectado — aguardando conclusão...', contexto)
+        _stop_pin_watcher = None
+        try:
+            from browser_quarantine.pjeoffice_pin import iniciar_watcher_pin_pjeoffice
+            _stop_pin_watcher = iniciar_watcher_pin_pjeoffice(timeout=float(teto_com_dialog))
+        except Exception:
+            _stop_pin_watcher = None
+
         limite_dialog = time.monotonic() + float(teto_com_dialog)
         dialog_fechou = False
-        while time.monotonic() < limite_dialog:
-            st = _executar_js(driver, _js_check, seletor_assinar) or {}
-            if not st.get('dialog'):
-                dialog_fechou = True
-                break
-            espera.pausa(driver, 0.5, motivo=f'[{contexto}] aguardando dialogo de assinatura fechar')
+        otp_tentado = False
+        try:
+            while time.monotonic() < limite_dialog:
+                st = _executar_js(driver, _js_check, seletor_assinar) or {}
+                if not st.get('dialog'):
+                    dialog_fechou = True
+                    break
+                if st.get('otp') and not otp_tentado:
+                    otp_tentado = True
+                    try:
+                        from atos.comunicacao_finalizacao import _tentar_otp_automatico
+                        if _tentar_otp_automatico(driver, timeout_fechar=20.0, log=logger.info):
+                            logger.info('[%s][ASSINAR] Validação móvel concluída via TOTP automático.', contexto)
+                            dialog_fechou = True
+                            break
+                    except Exception as _e_otp:
+                        logger.warning('[%s][ASSINAR] Falha no TOTP automático: %s', contexto, _e_otp)
+                espera.pausa(driver, 0.5, motivo=f'[{contexto}] aguardando dialogo de assinatura fechar')
+        finally:
+            if _stop_pin_watcher is not None:
+                _stop_pin_watcher.set()
         if not dialog_fechou:
             logger.error('[%s][ASSINAR][ERRO] Timeout de %ss aguardando diálogo de assinatura fechar',
                          contexto, teto_com_dialog)

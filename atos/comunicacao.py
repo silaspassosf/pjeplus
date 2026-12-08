@@ -430,6 +430,8 @@ def make_comunicacao_wrapper(
                 _link_ato_html = None
             if _link_ato_html:
                 _substituir_termos_api = {'--': _link_ato_html}
+                if _polo_api is None and _dest_norm_api == '':
+                    _polo_api = 'P'
                 log_fn('[COMUNICACAO][API-FIRST][LINK_ATO] Link de validação obtido via API — usando camada API para a minuta')
 
         if wrapper_name == 'pec_cpgeral':

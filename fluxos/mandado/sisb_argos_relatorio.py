@@ -129,7 +129,7 @@ def _parse_data_sisb(valor):
 def _salvar_relatorio_conciso_com_meta(relatorio_conciso, numero_processo):
     """Salva `PEC/sisbajud_conciso_ultimo.txt` e `.meta.json` com o número do processo."""
     try:
-        base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        base_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
         pec_dir = os.path.join(base_dir, 'PEC')
         os.makedirs(pec_dir, exist_ok=True)
         with open(os.path.join(pec_dir, 'sisbajud_conciso_ultimo.txt'), 'w', encoding='utf-8') as f:

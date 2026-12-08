@@ -1944,6 +1944,38 @@ def obter_chave_ultimo_despacho_decisao_sentenca(client: PjeApiClient, id_proces
 
 def obter_texto_documento(client: PjeApiClient, id_processo: str, id_documento: str) -> Optional[str]:
     """Tenta obter o conteúdo textual/HTML de um documento via API, sem abrir a"""
+    def _limpar_texto_ou_html(val: str) -> str:
+        if val.lstrip().startswith('<') or '<p' in val[:200] or '<div' in val[:200]:
+            clean = re.sub(r'<[^>]+>', ' ', val)
+            clean = _html.unescape(clean)
+            clean = re.sub(r"\s+", ' ', clean).strip()
+            return re.sub(r'\s+([,.;:!?])', r'\1', clean)
+        return re.sub(r"\s{2,}", ' ', val).strip()
+
+    def _extrair_de_base64(b64_str: str) -> Optional[str]:
+        import base64
+        try:
+            raw_dec = base64.b64decode(b64_str.strip())
+        except Exception:
+            return None
+        if not raw_dec:
+            return None
+        if raw_dec.startswith(b'%PDF'):
+            try:
+                from fluxos.mandado.apoio_fluxos import _extrair_texto_pdf_bytes
+                texto_pdf = _extrair_texto_pdf_bytes(raw_dec, log=False)
+                if texto_pdf and len(texto_pdf.strip()) >= 10:
+                    return texto_pdf.strip()
+            except Exception:
+                return None
+            return None
+        try:
+            dec_txt = raw_dec.decode('utf-8')
+        except UnicodeDecodeError:
+            dec_txt = raw_dec.decode('latin-1', errors='replace')
+        limpo = _limpar_texto_ou_html(dec_txt)
+        return limpo if len(limpo) >= 10 else None
+
     try:
         dados = client.documento_por_id(id_processo, id_documento, incluirAssinatura=True, incluirAnexos=True)
         if dados:
@@ -1951,14 +1983,12 @@ def obter_texto_documento(client: PjeApiClient, id_processo: str, id_documento: 
             for k in candidates:
                 v = dados.get(k)
                 if v and isinstance(v, str) and v.strip():
-                    text = v
-                    if text.lstrip().startswith('<') or '<p' in text[:200] or '<div' in text[:200]:
-                        clean = re.sub(r'<[^>]+>', ' ', text)
-                        clean = _html.unescape(clean)
-                        clean = re.sub(r"\s+", ' ', clean).strip()
-                        return re.sub(r'\s+([,.;:!?])', r'\1', clean)
-                    else:
-                        return re.sub(r"\s{2,}", ' ', text).strip()
+                    return _limpar_texto_ou_html(v)
+            b64_doc = dados.get('conteudoBase64')
+            if b64_doc and isinstance(b64_doc, str) and b64_doc.strip():
+                extraido = _extrair_de_base64(b64_doc)
+                if extraido:
+                    return extraido
 
         possible_paths = [
             f"/pje-comum-api/api/processos/id/{id_processo}/documentos/id/{id_documento}/conteudo",
@@ -2002,22 +2032,21 @@ def obter_texto_documento(client: PjeApiClient, id_processo: str, id_documento: 
 
             if text_body:
                 if 'html' in ctype or text_body.lstrip().startswith('<'):
-                    clean = re.sub(r'<[^>]+>', ' ', text_body)
-                    clean = _html.unescape(clean)
-                    clean = re.sub(r"\s+", ' ', clean).strip()
-                    return re.sub(r'\s+([,.;:!?])', r'\1', clean)
-                if 'json' in ctype:
+                    return _limpar_texto_ou_html(text_body)
+                if 'json' in ctype or text_body.lstrip().startswith('{'):
                     try:
                         j = r.json()
-                        for k in ['conteudo', 'conteudoHtml', 'texto', 'previewModeloDocumento']:
-                            v = j.get(k)
-                            if v and isinstance(v, str) and v.strip():
-                                if v.lstrip().startswith('<'):
-                                    clean = re.sub(r'<[^>]+>', ' ', v)
-                                    clean = _html.unescape(clean)
-                                    clean = re.sub(r"\s+", ' ', clean).strip()
-                                    return re.sub(r'\s+([,.;:!?])', r'\1', clean)
-                                return re.sub(r"\s{2,}", ' ', v).strip()
+                        if isinstance(j, dict):
+                            for k in ['conteudo', 'conteudoHtml', 'conteudoTexto', 'texto', 'previewModeloDocumento']:
+                                v = j.get(k)
+                                if v and isinstance(v, str) and v.strip():
+                                    return _limpar_texto_ou_html(v)
+                            for kb64 in ['conteudoBase64', 'arquivo', 'pdf', 'bytes']:
+                                vb64 = j.get(kb64)
+                                if vb64 and isinstance(vb64, str) and vb64.strip():
+                                    extraido = _extrair_de_base64(vb64)
+                                    if extraido:
+                                        return extraido
                     except Exception:
                         pass
 

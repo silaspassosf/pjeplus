@@ -158,12 +158,21 @@ def _diagnosticar_agrupamentos_disponiveis(client: Any) -> List[Dict[str, Any]]:
         return []
     resumo = [
         {
-            "id": a.get("id") or a.get("idAgrupamento"),
-            "nome": a.get("nome") or a.get("descricao") or a.get("titulo"),
+            "id": a.get("id") or a.get("idAgrupamento") or a.get("idAgrupamentoProcessoTarefa"),
+            "nome": (
+                a.get("nome")
+                or a.get("nomeAgrupamento")
+                or a.get("nomeAgrupamentoProcessoTarefa")
+                or a.get("descricao")
+                or a.get("titulo")
+                or a.get("label")
+            ),
             "qtd": a.get("quantidadeProcessos") or a.get("totalProcessos") or a.get("total"),
         }
         for a in lista if isinstance(a, dict)
     ]
+    if lista and isinstance(lista[0], dict) and (resumo[0]["id"] is None or resumo[0]["nome"] is None):
+        logger.info("[CPCUMPRIR][API] Chaves reais de /agrupamentotarefas[0]: %s", sorted(lista[0].keys()))
     logger.info("[CPCUMPRIR][API] Agrupamentos do Painel Global: %s", resumo)
     return resumo
 

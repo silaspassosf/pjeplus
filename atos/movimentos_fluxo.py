@@ -13,6 +13,7 @@ from Fix.core import (
     buscar_seletor_robusto,
 )
 import Fix.espera as espera
+from Fix.selectors_pje import BTN_TAREFA_PROCESSO
 
 
 def _obter_abas(driver) -> list:

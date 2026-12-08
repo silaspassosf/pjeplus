@@ -942,6 +942,8 @@ def ato_judicial_api(
     eh_sentenca = (id_tarefa == 505) or ("sentenc" in _norm(conclusao_tipo))
     if eh_sentenca and mov_payload_lancado:
         try:
+            origin_s = trt_host if str(trt_host).startswith("http") else f"https://{trt_host}"
+            referer_minutar = f"{origin_s.rstrip('/')}/pjekz/processo/{pid}/tarefa/{id_tarefa}/minutar"
             url_atual_s = str(getattr(driver, "current_url", "") or "")
             if "/tarefa/505/" in url_atual_s:
                 try:

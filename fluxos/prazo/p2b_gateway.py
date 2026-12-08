@@ -144,16 +144,65 @@ def extrair_documento_relevante(driver: Any) -> Dict[str, Any]:
             return _falha('decisao_recente_menos_5_dias', id_processo=id_processo, id_documento=id_doc, tipo=tipo, titulo=titulo, decisao_recente=True, data_extraida=data_str, idade_dias=dias_idade)
         return _falha(f'/conteudo download error: {e}', id_processo=id_processo, id_documento=id_doc, tipo=tipo, titulo=titulo)
 
-    if not pdf_bytes or not pdf_bytes.startswith(b'%PDF'):
+    texto = ''
+    ctype = (r.headers.get('content-type') or '').lower()
+    if pdf_bytes and pdf_bytes.startswith(b'%PDF'):
+        from fluxos.mandado.apoio_fluxos import _extrair_texto_pdf_bytes
+        texto = _extrair_texto_pdf_bytes(pdf_bytes, log=True) or ''
+    elif pdf_bytes and ('json' in ctype or pdf_bytes.lstrip().startswith(b'{')):
+        import base64
+        import html as _html
+        try:
+            payload = r.json()
+        except Exception:
+            payload = None
+        if isinstance(payload, dict):
+            b64_val = (
+                payload.get('conteudoBase64')
+                or payload.get('arquivo')
+                or payload.get('pdf')
+                or payload.get('conteudo')
+            )
+            if isinstance(b64_val, str) and b64_val.strip():
+                try:
+                    dec = base64.b64decode(b64_val.strip())
+                except Exception:
+                    dec = b''
+                if dec.startswith(b'%PDF'):
+                    from fluxos.mandado.apoio_fluxos import _extrair_texto_pdf_bytes
+                    texto = _extrair_texto_pdf_bytes(dec, log=True) or ''
+                elif dec:
+                    try:
+                        html_txt = dec.decode('utf-8')
+                    except UnicodeDecodeError:
+                        html_txt = dec.decode('latin-1', errors='replace')
+                    texto = re.sub(r'<[^>]+>', ' ', html_txt)
+                    texto = _html.unescape(texto)
+                    texto = re.sub(r'\s+', ' ', texto).strip()
+            if not texto:
+                for k_txt in ('conteudoHtml', 'conteudoTexto', 'texto', 'conteudo'):
+                    v_txt = payload.get(k_txt)
+                    if isinstance(v_txt, str) and v_txt.strip():
+                        texto = re.sub(r'<[^>]+>', ' ', v_txt)
+                        texto = _html.unescape(texto)
+                        texto = re.sub(r'\s+', ' ', texto).strip()
+                        break
+    elif pdf_bytes and ('html' in ctype or pdf_bytes.lstrip().startswith(b'<')):
+        import html as _html
+        try:
+            html_txt = pdf_bytes.decode('utf-8')
+        except UnicodeDecodeError:
+            html_txt = pdf_bytes.decode('latin-1', errors='replace')
+        texto = re.sub(r'<[^>]+>', ' ', html_txt)
+        texto = _html.unescape(texto)
+        texto = re.sub(r'\s+', ' ', texto).strip()
+    else:
         if dias_idade is not None and dias_idade <= 5:
             return _falha('decisao_recente_menos_5_dias', id_processo=id_processo, id_documento=id_doc, tipo=tipo, titulo=titulo, decisao_recente=True, data_extraida=data_str, idade_dias=dias_idade)
         return _falha(
             f'/conteudo não é PDF. Content-Type={r.headers.get("content-type")} primeiros bytes={pdf_bytes[:20]!r}',
             id_processo=id_processo, id_documento=id_doc, tipo=tipo, titulo=titulo,
         )
-
-    from fluxos.mandado.apoio_fluxos import _extrair_texto_pdf_bytes
-    texto = _extrair_texto_pdf_bytes(pdf_bytes, log=True)
 
     if not texto or len(texto) < 20:
         if dias_idade is not None and dias_idade <= 5:

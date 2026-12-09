@@ -735,6 +735,128 @@ def coletar_tabela_ecarta(driver, process_number, intimation_ids, log=True):
     return table_data
 
 
+def _obter_conteudo_bruto_documento(client: Any, id_proc: str, id_doc: str) -> str:
+    """Obtém HTML/texto bruto de um documento via API preservando quebras de parágrafo."""
+    try:
+        dados = client.documento_por_id(id_proc, id_doc, incluirAssinatura=False, incluirAnexos=False)
+        if isinstance(dados, dict):
+            for k in ('conteudoHtml', 'conteudo', 'html', 'conteudoTexto', 'texto', 'previewModeloDocumento'):
+                v = dados.get(k)
+                if v and isinstance(v, str) and v.strip():
+                    return v
+            b64_doc = dados.get('conteudoBase64')
+            if b64_doc and isinstance(b64_doc, str) and b64_doc.strip():
+                import base64
+                raw = base64.b64decode(b64_doc.strip())
+                if raw and not raw.startswith(b'%PDF'):
+                    try:
+                        return raw.decode('utf-8')
+                    except UnicodeDecodeError:
+                        return raw.decode('latin-1', errors='replace')
+    except Exception:
+        pass
+
+    try:
+        from Fix.variaveis import obter_texto_documento
+        return obter_texto_documento(client, id_proc, id_doc) or ''
+    except Exception:
+        return ''
+
+
+def enriquecer_enderecos_positivas(
+    driver: Any,
+    table_data: List[Dict[str, Any]],
+    id_processo: Optional[str] = None,
+    log: bool = True,
+) -> List[Dict[str, Any]]:
+    """Para cada item positivo em table_data, lê a intimação via API do PJe e preenche ENDERECO_USADO."""
+    if not table_data:
+        return table_data
+
+    from fluxos.pec.runtime_pec import _eh_item_ecarta_negativo, extrair_endereco_intimacao
+
+    pendentes = [
+        it for it in table_data
+        if not _eh_item_ecarta_negativo(it) and it.get('ID_PJE') and not it.get('ENDERECO_USADO')
+    ]
+    if not pendentes:
+        return table_data
+
+    try:
+        from Fix.core import extrair_id_processo
+        from Fix.variaveis import cliente_para
+
+        id_proc = str(id_processo or '').strip()
+        if not id_proc:
+            id_proc = str(extrair_id_processo(driver) or '').strip()
+        if not id_proc:
+            m = re.search(r'/processo/(\d+)', getattr(driver, 'current_url', '') or '')
+            if m:
+                id_proc = m.group(1)
+        if not id_proc:
+            if log:
+                logger.warning("[CARTA][ENDERECO] ID do processo não encontrado; pulando extração de endereço.")
+            return table_data
+
+        client = cliente_para(driver)
+        timeline = client.timeline(id_proc, buscarDocumentos=True, buscarMovimentos=False) or []
+
+        mapa_unico_para_id: Dict[str, str] = {}
+        for doc in timeline:
+            if not isinstance(doc, dict):
+                continue
+            doc_id = str(doc.get('id') or doc.get('idDocumento') or '').strip()
+            id_unico = str(doc.get('idUnicoDocumento') or '').strip().lower()
+            if doc_id and id_unico:
+                mapa_unico_para_id[id_unico] = doc_id
+            for anx in (doc.get('anexos') or []):
+                if not isinstance(anx, dict):
+                    continue
+                anx_id = str(anx.get('id') or anx.get('idDocumento') or '').strip()
+                anx_unico = str(anx.get('idUnicoDocumento') or '').strip().lower()
+                if anx_id and anx_unico:
+                    mapa_unico_para_id[anx_unico] = anx_id
+
+        cache_enderecos: Dict[str, str] = {}
+        for item in pendentes:
+            id_pje = str(item.get('ID_PJE') or '').strip()
+            chave = id_pje.lower()
+            if chave in cache_enderecos:
+                if cache_enderecos[chave]:
+                    item['ENDERECO_USADO'] = cache_enderecos[chave]
+                continue
+
+            id_doc_num = mapa_unico_para_id.get(chave)
+            if not id_doc_num:
+                for k_unico, v_id in mapa_unico_para_id.items():
+                    if chave in k_unico or k_unico in chave:
+                        id_doc_num = v_id
+                        break
+            if not id_doc_num and id_pje.isdigit():
+                id_doc_num = id_pje
+
+            if not id_doc_num:
+                if log:
+                    logger.info(f"[CARTA][ENDERECO] Documento {id_pje} não localizado na timeline do processo {id_proc}.")
+                cache_enderecos[chave] = ''
+                continue
+
+            conteudo = _obter_conteudo_bruto_documento(client, id_proc, id_doc_num)
+            endereco = extrair_endereco_intimacao(conteudo)
+            cache_enderecos[chave] = endereco
+            if endereco:
+                item['ENDERECO_USADO'] = endereco
+                if log:
+                    logger.info(f"[CARTA][ENDERECO] {id_pje} (doc={id_doc_num}) -> {endereco}")
+            elif log:
+                logger.info(f"[CARTA][ENDERECO] {id_pje} (doc={id_doc_num}) sem linha ENDEREÇO identificável.")
+    except Exception as e:
+        if log:
+            logger.warning(f"[CARTA][ENDERECO] Falha ao enriquecer endereços via API: {e}")
+
+    return table_data
+
+
 def carta(driver: Any, log: bool = True, limite_intimacoes: Optional[int] = None) -> Any:
     """Orquestra o fluxo de carta eCarta no PJe."""
     process_number = _obter_numero_processo(driver, log)
@@ -783,6 +905,8 @@ def carta(driver: Any, log: bool = True, limite_intimacoes: Optional[int] = None
         if log:
             logger.error("[CARTA] Nenhuma correlacao encontrada no eCarta.")
         return False
+
+    enriquecer_enderecos_positivas(driver, table_data, log=log)
 
     conteudo_final, html_para_juntada, _prazo_texto = formatar_dados_ecarta(
         table_data, intimacoes_info, log=log

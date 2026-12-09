@@ -375,9 +375,96 @@ def _obter_numero_processo(driver, log):
     return process_number
 
 
+def _eh_item_ecarta_negativo(item) -> bool:
+    status = str(item.get('STATUS', '') or '')
+    falso_positivo = bool(item.get('FALSO_POSITIVO'))
+    return bool(re.search(r'devolvid[oa]|rejeitad[oa]', status, re.IGNORECASE) or falso_positivo)
+
+
+def _ordenar_dados_ecarta(dados):
+    """Ordena resultados eCarta: positivos (entregues) primeiro, depois demais não-negativos, por fim negativos."""
+    if not dados:
+        return []
+
+    def _chave(item):
+        if _eh_item_ecarta_negativo(item):
+            return 2
+        status = str(item.get('STATUS', '') or '')
+        if item.get('DATA_ENTREGA') or re.search(r'entregue', status, re.IGNORECASE):
+            return 0
+        return 1
+
+    return sorted(dados, key=_chave)
+
+
+def extrair_endereco_intimacao(conteudo: str) -> str:
+    """Extrai o texto após 'ENDEREÇO:' (preferencialmente logo abaixo de 'DESTINATÁRIO:') de HTML ou texto de PDF."""
+    if not conteudo or not isinstance(conteudo, str):
+        return ''
+    import html as _html
+
+    texto = conteudo
+    if '<' in texto and '>' in texto:
+        texto = re.sub(r'(?i)<\s*br\s*/?\s*>', '\n', texto)
+        texto = re.sub(r'(?i)</\s*(p|div|tr|li|h[1-6])\s*>', '\n', texto)
+        texto = re.sub(r'<[^>]+>', ' ', texto)
+    texto = _html.unescape(texto).replace('\xa0', ' ')
+    linhas = [re.sub(r'[ \t]+', ' ', ln).strip() for ln in re.split(r'[\r\n]+', texto)]
+    linhas = [ln for ln in linhas if ln]
+
+    re_dest = re.compile(r'DESTINAT[ÁA]RIO\s*:', re.IGNORECASE)
+    re_end = re.compile(r'ENDERE[ÇC]O\s*:\s*(.*)', re.IGNORECASE)
+    re_cep_fim = re.compile(r'CEP\s*:?\s*\d{5}-?\d{3}\b', re.IGNORECASE)
+    re_proxima_secao = re.compile(
+        r'^(?:INTIMA[ÇC][ÃA]O|NOTIFICA[ÇC][ÃA]O|CITA[ÇC][ÃA]O|DESTINAT[ÁA]RIO\s*:|'
+        r'FICA\s+V\.?\s*SA\.?|PELO\s+PRESENTE|N[ÃA]O\s+APAGAR|PODER\s+JUDICI[ÁA]RIO|'
+        r'AUTOR\s*:|R[ÉE]U\s*:|PROCESSO\b|DATA\b|ASSUNTO\b)',
+        re.IGNORECASE,
+    )
+
+    def _coletar_a_partir(idx_end: int, resto_inicial: str) -> str:
+        partes = [resto_inicial.strip()] if resto_inicial.strip() else []
+        j = idx_end + 1
+        while j < len(linhas) and len(partes) < 4:
+            acumulado = ' '.join(partes)
+            if acumulado and re_cep_fim.search(acumulado):
+                break
+            prox = linhas[j]
+            if re_proxima_secao.match(prox):
+                break
+            partes.append(prox)
+            j += 1
+        val = ' '.join(partes)
+        val = re.split(
+            r'\s+(?:INTIMA[ÇC][ÃA]O|NOTIFICA[ÇC][ÃA]O|CITA[ÇC][ÃA]O)\b',
+            val,
+            maxsplit=1,
+            flags=re.IGNORECASE,
+        )[0]
+        return re.sub(r'\s+', ' ', val).strip(' ;.-')
+
+    for idx, ln in enumerate(linhas):
+        if re_dest.search(ln):
+            for offset in range(1, 4):
+                pos = idx + offset
+                if pos >= len(linhas):
+                    break
+                m = re_end.search(linhas[pos])
+                if m:
+                    return _coletar_a_partir(pos, m.group(1))
+
+    for idx, ln in enumerate(linhas):
+        m = re_end.search(ln)
+        if m:
+            return _coletar_a_partir(idx, m.group(1))
+
+    return ''
+
+
 def gerar_html_carta_para_juntada(dados):
+    dados_ordenados = _ordenar_dados_ecarta(dados)
     blocos_html = []
-    for _, item in enumerate(dados, 1):
+    for _, item in enumerate(dados_ordenados, 1):
         html_bloco = (
             '<p class="corpo" style="font-size: 12pt; line-height: normal; '
             'margin-left: 0px !important; text-align: justify !important; '
@@ -402,7 +489,7 @@ def gerar_html_carta_para_juntada(dados):
 
         status = item.get('STATUS', '')
         falso_positivo = bool(item.get('FALSO_POSITIVO'))
-        is_devolvido = bool(re.search(r'devolvid[oa]|rejeitad[oa]', status, re.IGNORECASE) or falso_positivo)
+        is_devolvido = _eh_item_ecarta_negativo(item)
 
         data_entrega = item.get('DATA_ENTREGA', '')
         if not is_devolvido and data_entrega:
@@ -428,6 +515,10 @@ def gerar_html_carta_para_juntada(dados):
             else:
                 html_bloco += f'OBJETO: {rastreamento}<br>'
 
+        endereco_usado = item.get('ENDERECO_USADO', '')
+        if not is_devolvido and endereco_usado:
+            html_bloco += f'Endereço usado: {endereco_usado}<br>'
+
         html_bloco += '</p>'
         blocos_html.append(html_bloco)
     return '\n'.join(blocos_html)
@@ -436,24 +527,25 @@ def gerar_html_carta_para_juntada(dados):
 def formatar_dados_ecarta(dados_mais_recentes, intimacoes_info, log=True):
     if not dados_mais_recentes:
         return "", "", ""
+    dados_ordenados = _ordenar_dados_ecarta(dados_mais_recentes)
     prazo_texto = ""
     data_base_prazo = None
     datas_entrega_validas = []
-    for item in dados_mais_recentes:
+    for item in dados_ordenados:
         data_entrega = _parse_data_ecarta(item.get('DATA_ENTREGA', ''))
         if data_entrega:
             datas_entrega_validas.append(data_entrega)
     if datas_entrega_validas:
         data_base_prazo = max(datas_entrega_validas)
     else:
-        for item in dados_mais_recentes:
+        for item in dados_ordenados:
             data_base_prazo = _parse_data_ecarta(item.get('DATA_ENVIO', ''))
             if data_base_prazo:
                 break
     if data_base_prazo:
         tem_devolvido = any(
-            re.search(r'devolvid[oa]|rejeitad[oa]', item.get('STATUS', ''), re.IGNORECASE) or item.get('FALSO_POSITIVO')
-            for item in dados_mais_recentes
+            _eh_item_ecarta_negativo(item)
+            for item in dados_ordenados
         )
         if tem_devolvido and not datas_entrega_validas:
             prazo_texto = ""
@@ -475,7 +567,7 @@ def formatar_dados_ecarta(dados_mais_recentes, intimacoes_info, log=True):
                 if prazo_8 and prazo_15:
                     prazo_texto = f"Prazos: 15 ({prazo_15.strftime('%d/%m/%Y')}) - 08 ({prazo_8.strftime('%d/%m/%Y')})"
 
-    html_para_juntada = gerar_html_carta_para_juntada(dados_mais_recentes)
+    html_para_juntada = gerar_html_carta_para_juntada(dados_ordenados)
     if prazo_texto:
         html_prazo = (
             '<p class="corpo" style="font-size: 12pt; line-height: normal; '
@@ -486,7 +578,7 @@ def formatar_dados_ecarta(dados_mais_recentes, intimacoes_info, log=True):
         html_para_juntada = f"{html_para_juntada}\n{html_prazo}" if html_para_juntada else html_prazo
 
     blocos_formatados = []
-    for i, item in enumerate(dados_mais_recentes, 1):
+    for i, item in enumerate(dados_ordenados, 1):
         bloco = []
         bloco.append(f"    Id Pje: {item.get('ID_PJE', '')}")
         rastreamento = item.get('RASTREAMENTO', '')
@@ -503,7 +595,7 @@ def formatar_dados_ecarta(dados_mais_recentes, intimacoes_info, log=True):
 
         status = item.get('STATUS', '')
         falso_positivo = bool(item.get('FALSO_POSITIVO'))
-        is_devolvido = bool(re.search(r'devolvid[oa]|rejeitad[oa]', status, re.IGNORECASE) or falso_positivo)
+        is_devolvido = _eh_item_ecarta_negativo(item)
 
         if not is_devolvido and item.get('DATA_ENTREGA'):
             bloco.append(f"    Data da entrega: {item.get('DATA_ENTREGA')}")
@@ -522,8 +614,13 @@ def formatar_dados_ecarta(dados_mais_recentes, intimacoes_info, log=True):
                 prazo_15 = _somar_dias_uteis(data_entrega, 15)
                 if prazo_8 and prazo_15:
                     bloco.append(f"    Prazo: 08 dias={prazo_8.strftime('%d/%m/%Y')} / 15 dias={prazo_15.strftime('%d/%m/%Y')}")
+
+        endereco_usado = item.get('ENDERECO_USADO', '')
+        if not is_devolvido and endereco_usado:
+            bloco.append(f"    Endereço usado: {endereco_usado}")
+
         bloco_texto = '\n'.join(bloco)
-        if i < len(dados_mais_recentes):
+        if i < len(dados_ordenados):
             bloco_texto += '\n' + '-' * 50
         blocos_formatados.append(bloco_texto)
 

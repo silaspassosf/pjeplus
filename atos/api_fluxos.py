@@ -1407,16 +1407,21 @@ def comunicacao_judicial_api(
         if not res_meios.get("ok") or not isinstance(res_meios.get("data"), list) or not res_meios["data"]:
             raise RuntimeError(f"Erro em expedientesmeioexpedicao: {res_meios.get('error')}")
 
+        meios_ordenados = sorted(
+            res_meios["data"],
+            key=lambda m: int(m.get("prioridade") or 0) if int(m.get("prioridade") or 0) > 0 else 999,
+        )
         if forcar_correios:
-            meio_obj = next((m for m in res_meios["data"] if _meio_eh_correios(m)), None)
+            meio_obj = next((m for m in meios_ordenados if _meio_eh_correios(m)), None)
             if not meio_obj:
                 raise LookupError(f"Meio Correios indisponível para destinatário {dest.get('nome') or id_pessoa_dest}")
         else:
-            meio_obj = res_meios["data"][0]
+            meio_obj = meios_ordenados[0]
 
         eh_correios = _meio_eh_correios(meio_obj)
         meio_inner = meio_obj.get("meioExpedicao") or {}
         cod_meio = str(meio_inner.get("codigo") or "").upper()
+        eh_domicilio = bool(meio_inner.get("domicilioEletronico")) or cod_meio in ("J", "G") or "domicilio" in _norm(meio_inner.get("descricao") or "")
         tipo_exp_cod = str((meio_inner.get("tipoExpedicao") or {}).get("codigo") or "").upper()
         eh_fisico = (tipo_exp_cod == "F") or (cod_meio in ("M", "C"))
 
@@ -1431,7 +1436,16 @@ def comunicacao_judicial_api(
         )
         if not res_mat.get("ok") or not isinstance(res_mat.get("data"), list) or not res_mat["data"]:
             raise RuntimeError(f"Erro em expedientesmateria/{meio_obj['id']}: {res_mat.get('error')}")
-        materia_obj = res_mat["data"][0]
+        materia_raw = next((mt for mt in res_mat["data"] if mt.get("expedienteMateriaPadrao")), res_mat["data"][0])
+        if eh_domicilio and meio_obj.get("idConfiguracaoExpedicaoSistemaExterno") is not None:
+            materia_obj = dict(materia_raw)
+            eme = dict(materia_obj.get("expedienteMeioExpedicao") or {})
+            eme["idConfiguracaoExpedicaoSistemaExterno"] = meio_obj["idConfiguracaoExpedicaoSistemaExterno"]
+            if meio_obj.get("prioridade") is not None:
+                eme["prioridade"] = meio_obj["prioridade"]
+            materia_obj["expedienteMeioExpedicao"] = eme
+        else:
+            materia_obj = materia_raw
 
         sem_prazo_efetivo = (
             codigo_tipo_prazo_base == "S"
@@ -1518,10 +1532,10 @@ def comunicacao_judicial_api(
                 "prazoLegal": prazo_legal,
                 "prazoExpedienteAutomatico": mult_auto,
                 "pessoaParte": pessoa_parte,
-                "idDestinatarioExpedienteDomicilioEletronico": int(dest.get("idDestinatarioExpedienteDomicilioEletronico") or 0) if cod_meio == "G" else -1,
+                "idDestinatarioExpedienteDomicilioEletronico": int(dest.get("idDestinatarioExpedienteDomicilioEletronico") or 0) if eh_domicilio else -1,
                 "idDestinatarioExpedienteCorreiosEcarta": -1 if cod_meio == "C" else 0,
             }
-            if cod_meio == "G" and meio_obj.get("idConfiguracaoExpedicaoSistemaExterno") is not None:
+            if eh_domicilio and meio_obj.get("idConfiguracaoExpedicaoSistemaExterno") is not None:
                 expediente_parte["idConfiguracaoExpedicaoSistemaExterno"] = meio_obj["idConfiguracaoExpedicaoSistemaExterno"]
 
             id_parte_proc = resumo_parte.get("idProcessoParte") or dest.get("idParteProcesso") or dest.get("id")

@@ -1362,18 +1362,17 @@ def anexar_pdfs_poupa_na_minuta(
             esperado = qtd_inicial + enviados_acum + len(lote)
             input_upload.set_input_files(lote)
 
-            def _lote_subiu() -> bool:
+            def _lote_subiu(_drv: Any = None) -> bool:
                 m = _buscar_minuta_anexar(client, id_proc)
                 if not m:
                     return False
                 return len(m.get("anexos") or []) >= esperado
 
-            ok_lote = espera.ate_condicao(
+            ok_lote = espera.ate(
                 driver,
                 _lote_subiu,
-                timeout=timeout_upload_s,
+                teto=timeout_upload_s,
                 intervalo=0.8,
-                descricao=f"upload lote {i // max(1, tamanho_lote) + 1} ({len(lote)} PDFs)",
             )
             enviados_acum += len(lote)
             if not ok_lote:

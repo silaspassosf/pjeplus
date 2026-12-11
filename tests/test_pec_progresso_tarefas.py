@@ -119,6 +119,43 @@ class TestPECProgressoTarefas(unittest.TestCase):
         progresso["datas_execucao"][chave] = hoje
         self.assertTrue(tarefa_ja_executada_pec(atv, progresso))
 
+    def test_protocolo_inconclusivo_fica_bloqueado_para_conferencia(self):
+        import re
+        from fluxos.pec import runtime_pec as runtime
+
+        self.atv_sob.observacao = 'xs teimosinha'
+        self.atv_sob.id_atividade = 123
+        progresso = {'tarefas_executadas': [], 'tarefas_com_erro': [],
+                     'processos_executados': [], 'processos_com_erro': [], 'datas_execucao': {}}
+        resposta = {'status': 'pendente_conferencia',
+                    'minuta_1': {'salva': True, 'codigo_minuta': 101},
+                    'minuta_2': {'salva': True, 'codigo_minuta': 102},
+                    'protocolos': {'minuta_1': 'P1'}}
+        acao = MagicMock(return_value=resposta)
+        orquestrador = runtime.PECOrquestrador(MagicMock())
+        orquestrador.api.fetch_atividades_vencidas = MagicMock(return_value=[self.atv_sob])
+
+        def lote(drv, items, spec):
+            item = items[0]
+            self.assertFalse(spec.should_skip(item))
+            resultado = spec.executar(drv, item)
+            self.assertFalse(resultado['ok'])
+            spec.persist_result(item, resultado)
+            self.assertTrue(spec.should_skip(item))
+            return {'processados': 0, 'erro': 1}
+
+        with patch.object(runtime, 'carregar_progresso_pec', return_value=progresso), \
+             patch.object(runtime, 'salvar_progresso_pec'), \
+             patch.object(runtime, 'marcar_processo_executado_unificado'), \
+             patch.object(runtime, 'determinar_regra', return_value=(re.compile('teimosinha'), 'sisbajud_teimosinha', acao)), \
+             patch('Fix.motor_fluxo.executar_fluxo_lote', side_effect=lote):
+            orquestrador.executar(filtro_d1=False)
+        self.assertIn('1000886-64.2019.5.02.0703::xs teimosinha', progresso['tarefas_sisb_pendentes'])
+        self.assertEqual(acao.call_count, 1)
+        self.assertTrue(runtime.tarefa_sisb_pendente_conferencia_pec(self.atv_sob, progresso))
+        self.atv_sob.id_atividade = 456
+        self.assertTrue(runtime.tarefa_sisb_pendente_conferencia_pec(self.atv_sob, progresso))
+
     def test_marcar_tarefa_com_erro(self):
         """Tarefa com erro deve ser registrada em tarefas_com_erro e não bloquear execução futura."""
         progresso = {

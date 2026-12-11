@@ -32,6 +32,14 @@ Objetivo: entregar edições reais rápido, sem loop de exploração.
   4. Validar o orquestrador com `node --check`, commitar e dar `git push` do orquestrador também.
   - Não considerar a alteração em `Script/` concluída sem o bump + commit + push do módulo e do orquestrador.
 
+## Pasta `RoboPJE/` (Tampermonkey TypeScript — publicação obrigatória)
+- Sempre que alterar qualquer arquivo dentro de `RoboPJE/`:
+  1. Fazer bump da versão em `RoboPJE/package.json` (ex.: `2.0.0-alpha.N` → `2.0.0-alpha.(N+1)`).
+  2. Validar com `npm run check` (`tsc --noEmit`, `vitest run` e `vite build`; se `esbuild` falhar com acesso negado em `%TEMP%`, apontar `TEMP`/`TMP` para `RoboPJE/.scratch/tmp`).
+  3. Commitar os arquivos alterados (sem incluir `dist/` ou rascunhos não relacionados) e dar `git push origin main` no repositório `RoboPJE/`.
+  4. Criar e enviar a tag de release correspondente (`git tag v<versao> && git push origin v<versao>`) para disparar o GitHub Actions (`release.yml`) e publicar `robopje.user.js` no GitHub Release.
+  - Não considerar a alteração em `RoboPJE/` concluída sem bump + validação + commit + push + tag de release.
+
 ## Estilo
 - Português do Brasil, direto, sem preâmbulo.
 - Nada de "vou analisar" sem ação na sequência.

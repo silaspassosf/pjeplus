@@ -81,7 +81,12 @@ def _driver(brutos, url=ct.URL_TEIMOSINHA):
 def _bruto(id_serie='1', protocolo='2026/0001', acao='1001439-72.2023.5.02.0703',
            bloquear='R$ 1.000,00', bloqueado='R$ 0,00',
            # data recente: dentro do prazo padrão de 30 dias usado por conferir_fluxo
-           data='01 DE NOVEMBRO DE 2026', situacao='Encerrada', linha_index=0):
+           data=None, situacao='Encerrada', linha_index=0):
+    if data is None:
+        hoje = datetime.now()
+        meses = ('JANEIRO', 'FEVEREIRO', 'MARÇO', 'ABRIL', 'MAIO', 'JUNHO',
+                 'JULHO', 'AGOSTO', 'SETEMBRO', 'OUTUBRO', 'NOVEMBRO', 'DEZEMBRO')
+        data = f'{hoje.day:02d} DE {meses[hoje.month - 1]} DE {hoje.year}'
     return {
         'linha_index': linha_index,
         'tem_id': bool(id_serie),
@@ -300,6 +305,190 @@ class TestConferir(Base):
 
         self.assertEqual(set(dados), set(numeros[:2]))
         self.assertEqual(dados['1001439-72.2023.5.02.0703']['tipo_fluxo'], 'POSITIVO')
+
+
+class TestRoteamentoPecSisb(unittest.TestCase):
+    """Confere os dois caminhos PEC sem enviar ordens ao SISBAJUD."""
+
+    def test_minuta_chama_api_apos_iniciar_sessao(self):
+        from fluxos.pec import regras_execucao as regras
+        dados = {'numero': ['1001439-72.2023.5.02.0703'], 'reu': [], 'autor': []}
+        driver_pje, driver_sisb = MagicMock(), MagicMock()
+        atividade = {'numero_processo': dados['numero'][0], 'observacao': 'teimosinha'}
+        resultado = {'status': 'concluido'}
+        with patch.object(regras, '_shared_driver_sisb', None), \
+             patch('Fix.extracao.extrair_dados_processo', return_value=dados), \
+             patch('browser_quarantine.sisb.core.iniciar_sisbajud', return_value=driver_sisb), \
+             patch('browser_quarantine.sisb.api_series.minuta_bloqueio_via_api', return_value=resultado) as minuta:
+            self.assertIs(regras._sisbajud_minuta(driver_pje, atividade), resultado)
+            self.assertIs(minuta.call_args.kwargs['driver'], driver_sisb)
+            self.assertEqual(minuta.call_args.kwargs['prazo_dias'], 30)
+
+    def test_teimosinha_sem_calculo_pede_minuta_sem_protocolar(self):
+        from fluxos.pec import regras_execucao as regras
+        dados = {'numero': ['1001439-72.2023.5.02.0703'], 'reu': [], 'autor': [],
+                 'divida': {'valor': '33,33'}}
+        atividade = {'numero_processo': dados['numero'][0], 'observacao': 'teimosinha'}
+        with patch.object(regras, '_executar_sisbajud',
+                          side_effect=lambda driver, atv, fn: fn(None, dados, None, True, False)), \
+             patch('browser_quarantine.sisb.api_series.minuta_bloqueio_via_api',
+                   return_value={'status': 'concluido'}) as minuta:
+            regras._sisbajud_minuta(None, atividade)
+            self.assertFalse(minuta.call_args.kwargs['protocolar'])
+
+    def test_teimosinha_com_calculo_mantem_protocolo_solicitado(self):
+        from fluxos.pec import regras_execucao as regras
+        dados = {'numero': ['1001439-72.2023.5.02.0703'], 'reu': [], 'autor': [],
+                 'divida': {'valor': 'R$ 1.000,00'}}
+        atividade = {'numero_processo': dados['numero'][0], 'observacao': 'teimosinha'}
+        with patch.object(regras, '_executar_sisbajud',
+                          side_effect=lambda driver, atv, fn: fn(None, dados, None, True, False)), \
+             patch('browser_quarantine.sisb.api_series.minuta_bloqueio_via_api',
+                   return_value={'status': 'concluido'}) as minuta:
+            regras._sisbajud_minuta(None, atividade)
+            self.assertTrue(minuta.call_args.kwargs['protocolar'])
+
+    def test_resultado_chama_api_apos_iniciar_sessao(self):
+        from fluxos.pec import regras_execucao as regras
+        dados = {'numero': ['1001439-72.2023.5.02.0703']}
+        driver_pje, driver_sisb = MagicMock(), MagicMock()
+        atividade = {'numero_processo': dados['numero'][0], 'observacao': 'xs resultado'}
+        resultado = {'status': 'concluido'}
+        with patch.object(regras, '_shared_driver_sisb', None), \
+             patch('Fix.extracao.extrair_dados_processo', return_value=dados), \
+             patch('browser_quarantine.sisb.core.iniciar_sisbajud', return_value=driver_sisb), \
+             patch('browser_quarantine.sisb.api_series.processar_ordem_via_api', return_value=resultado) as ordem:
+            self.assertIs(regras._sisbajud_processar_ordem(driver_pje, atividade), resultado)
+            ordem.assert_called_once_with(driver_sisb, dados_processo=dados,
+                                         driver_pje=driver_pje, log=True, fechar_driver=False)
+
+
+class TestProtocoloMinutasApi(unittest.TestCase):
+    """Simula o contrato de protocolamento sem chamadas externas ou ordens reais."""
+
+    def _executar(self, resposta_patch, series=None, falha_patch=False,
+                  identidade=('cpf', 'senha', 'juiz', 'nome'), hashes=True,
+                  valor='1000', pendencia=None):
+        from browser_quarantine.sisb import api_series as api
+        dados = {'numero': ['1001439-72.2023.5.02.0703'],
+                 'divida': {'valor': valor}, 'reu': [], 'autor': []}
+        if pendencia:
+            dados['pendencia'] = pendencia
+        executado = {'nomeExecutado': 'EXEMPLO', 'cpfCnpjExecutado': '12345678901'}
+        minutas = [{'codigoMinuta': 101, 'hashControleEntidade': 'hash1'},
+                   {'codigoMinuta': 102, 'hashControleEntidade': 'hash2' if hashes else None}]
+
+        def get_api(url, **kwargs):
+            return series if '/serie?' in url else []
+
+        with patch.object(api, '_resolver_token', return_value='token'), \
+             patch.object(api, '_identidade_minuta_api', return_value=('cpf', 'nome', 'juiz', 'nome')), \
+             patch.object(api, '_lista_executados_via_api', return_value=([executado], [])), \
+             patch.object(api, '_get_json_api', side_effect=get_api) as get, \
+             patch.object(api, '_post_json_api', side_effect=minutas) as post, \
+             patch.object(api, '_obter_identidade_e_juiz_api', return_value=identidade), \
+             patch.object(api, '_patch_json_api', side_effect=RuntimeError('falha') if falha_patch else None,
+                          return_value=resposta_patch) as protocolo, \
+             patch('atos.anexos.salvar_conteudo_clipboard') as clipboard:
+            resultado = api.minuta_bloqueio_via_api(dados_processo=dados, log=False, protocolar=True)
+            self.assertEqual(post.call_count, 2)
+            if hashes and identidade[0] and identidade[1] and not api._dados_sem_calculo(dados):
+                protocolo.assert_called_once_with(
+                    f'{api.URL_API_V2}/ordem/protocolo-resposta', 'token',
+                    [{'idMinuta': 101, 'hashControleEntidade': 'hash1'},
+                     {'idMinuta': 102, 'hashControleEntidade': 'hash2'}],
+                    cpf='cpf', chave='senha', log=False,
+                )
+            else:
+                protocolo.assert_not_called()
+            return resultado, get.call_count, clipboard.call_count
+
+    def test_valor_padrao_e_ausencia_de_calculo_nunca_protocolam(self):
+        for valor, pendencia in [(None, None), ('', None), ('0', None), ('-1', None),
+                                 ('nan', None), ('33,33', None), (33.33, None),
+                                 ('R$ 33,33', None), ('1000', 'sem_calculo')]:
+            with self.subTest(valor=valor, pendencia=pendencia):
+                retorno, _, clipboard = self._executar(None, valor=valor, pendencia=pendencia)
+                self.assertEqual(retorno['status'], 'concluido')
+                self.assertFalse(retorno['protocolar'])
+                self.assertEqual(retorno['pendencia'], 'sem_calculo')
+                self.assertEqual(retorno['protocolos'], {})
+                self.assertIn('sem protocolo/assinatura', retorno['relatorio_consolidado'])
+                self.assertEqual(clipboard, 1)
+
+    def test_sem_calculo_mantem_juntada_e_gigs_calc_sem_assinar(self):
+        from browser_quarantine.sisb import api_series as api
+        dados = {'numero': ['1001439-72.2023.5.02.0703'], 'divida': {'valor': '33,33'},
+                 'reu': [], 'autor': []}
+        alvo = {'nomeExecutado': 'EXEMPLO', 'cpfCnpjExecutado': '12345678901'}
+        with patch.object(api, '_resolver_token', return_value='token'), \
+             patch.object(api, '_identidade_minuta_api', return_value=('cpf', 'nome', 'juiz', 'nome')), \
+             patch.object(api, '_lista_executados_via_api', return_value=([alvo], [])), \
+             patch.object(api, '_get_json_api', return_value=[]), \
+             patch.object(api, '_post_json_api', side_effect=[{'codigoMinuta': 101}, {'codigoMinuta': 102}]), \
+             patch.object(api, '_patch_json_api') as protocolar, \
+             patch('atos.anexos.salvar_conteudo_clipboard'), \
+             patch('atos.anexos.anex_sisbconsulta', return_value=True), \
+             patch('atos.wrappers_utils.executar_visibilidade_sigilosos_se_necessario', return_value=True), \
+             patch('pje_api.gigs.criar_gigs_api', return_value={'ok': True}) as gigs, \
+             patch('Fix.extracao.criar_comentario') as comentario:
+            retorno = api.minuta_bloqueio_via_api(
+                dados_processo=dados, driver_pje=MagicMock(), protocolar=True, log=False,
+            )
+            protocolar.assert_not_called()
+            self.assertEqual(retorno['status'], 'concluido')
+            self.assertTrue(retorno['juntada_executada'])
+            self.assertTrue(retorno['gigs_resultado'].endswith('/xs resultado CALC'))
+            gigs.assert_called_once()
+            comentario.assert_called_once()
+
+    def test_confirma_resposta_da_tela(self):
+        retorno, chamadas_get, clipboard = self._executar([
+            {'codigo': 101, 'protocolo': 'P1', 'varaBacenjudMigrada': False},
+            {'codigo': 102, 'protocolo': 'P2', 'varaBacenjudMigrada': False},
+        ])
+        self.assertEqual(retorno['status'], 'concluido')
+        self.assertEqual(retorno['protocolos'], {'minuta_1': 'P1', 'minuta_2': 'P2'})
+        self.assertEqual(chamadas_get, 1)  # tipos de ação; sem consulta extra
+        self.assertEqual(clipboard, 1)
+
+    def test_confirma_por_id_da_ordem_na_serie(self):
+        series = [{'ordemOriginal': {'codOrdemJudicial': 101, 'protocolo': 'P1'}},
+                  {'ordemOriginal': {'codOrdemJudicial': 102, 'protocolo': 'P2'}}]
+        retorno, chamadas_get, _ = self._executar([], series=series)
+        self.assertEqual(retorno['status'], 'concluido')
+        self.assertEqual(retorno['protocolos'], {'minuta_1': 'P1', 'minuta_2': 'P2'})
+        self.assertEqual(chamadas_get, 2)
+
+    def test_falha_patch_confere_series_sem_repetir_protocolo(self):
+        series = [{'ordemOriginal': {'codOrdemJudicial': 101, 'protocolo': 'P1'}},
+                  {'ordemOriginal': {'codOrdemJudicial': 102, 'protocolo': 'P2'}}]
+        retorno, _, clipboard = self._executar(None, series=series, falha_patch=True)
+        self.assertEqual(retorno['status'], 'concluido')
+        self.assertEqual(retorno['protocolos'], {'minuta_1': 'P1', 'minuta_2': 'P2'})
+        self.assertEqual(clipboard, 1)
+
+    def test_resposta_parcial_nao_declara_protocolo_completo(self):
+        retorno, _, clipboard = self._executar([{'codigo': 101, 'protocolo': 'P1'}], series=[])
+        self.assertEqual(retorno['status'], 'pendente_conferencia')
+        self.assertEqual(retorno['protocolos'], {'minuta_1': 'P1'})
+        self.assertEqual(clipboard, 0)
+
+    def test_falha_da_solicitacao_nao_reenvia_nem_certifica(self):
+        retorno, _, clipboard = self._executar(None, series=None, falha_patch=True)
+        self.assertEqual(retorno['status'], 'pendente_conferencia')
+        self.assertEqual(retorno['protocolos'], {})
+        self.assertEqual(clipboard, 0)
+
+    def test_sem_senha_nao_envia_protocolamento(self):
+        retorno, _, clipboard = self._executar(None, series=[], identidade=('cpf', '', 'juiz', 'nome'))
+        self.assertEqual(retorno['status'], 'pendente_conferencia')
+        self.assertEqual(clipboard, 0)
+
+    def test_hash_ausente_nao_envia_protocolo_parcial(self):
+        retorno, _, clipboard = self._executar(None, series=[], hashes=False)
+        self.assertEqual(retorno['status'], 'pendente_conferencia')
+        self.assertEqual(clipboard, 0)
 
 
 # ───────────────────────────── utilidades ─────────────────────────────

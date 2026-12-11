@@ -130,10 +130,16 @@ def carregar_tokens_sisbajud() -> dict:
 def injetar_tokens_sisbajud(driver, access_token: str, refresh_token: str = None) -> bool:
     """Injeta tokens SISBAJUD em localStorage do driver."""
     try:
+        from urllib.parse import urlsplit
+
+        injetado = False
         for dom in ['https://sisbajud.cnj.jus.br/', 'https://sisbajud.pdpj.jus.br/']:
             try:
                 driver.get(dom)
                 espera.assentar(driver, 0.5)
+                if urlsplit(driver.current_url).hostname != urlsplit(dom).hostname:
+                    logger.info('[SISBAJUD][TOKEN] Redirecionado ao SSO; não injetando token fora do domínio SISBAJUD')
+                    continue
                 _exec_js(driver, """
                     localStorage.setItem('sisbajud-token', arguments[0]);
                     localStorage.setItem('LS.sisbajud-token', arguments[0]);
@@ -142,11 +148,15 @@ def injetar_tokens_sisbajud(driver, access_token: str, refresh_token: str = None
                         localStorage.setItem('LS.sisbajud-refresh-token', arguments[1]);
                     }
                 """, access_token, refresh_token)
-            except Exception:
-                pass
+                injetado = True
+            except Exception as e:
+                logger.debug('[SISBAJUD][TOKEN] Falha ao restaurar token em %s: %s', dom, e)
 
-        logger.info('[SISBAJUD][TOKEN] Tokens injetados em localStorage')
-        return True
+        if injetado:
+            logger.info('[SISBAJUD][TOKEN] Tokens injetados em localStorage')
+        else:
+            logger.info('[SISBAJUD][TOKEN] Nenhum domínio SISBAJUD aceitou a injeção')
+        return injetado
     except Exception as e:
         logger.warning(f'[SISBAJUD][TOKEN] Erro ao injetar tokens: {e}')
         return False
@@ -457,7 +467,11 @@ def carregar_cookies_sisbajud(driver, max_idade_horas=12) -> bool:
         if itens_restaurar:
             for dominio_alvo in ['https://sisbajud.cnj.jus.br/', 'https://sisbajud.pdpj.jus.br/']:
                 try:
+                    from urllib.parse import urlsplit
                     driver.get(dominio_alvo)
+                    if urlsplit(driver.current_url).hostname != urlsplit(dominio_alvo).hostname:
+                        logger.debug('[SISBAJUD][COOKIES] Redirecionado ao SSO; storage não restaurado em %s', dominio_alvo)
+                        continue
                     for item in itens_restaurar:
                         _exec_js(driver, 
                             "localStorage.setItem(arguments[0], arguments[1]);",
@@ -468,7 +482,13 @@ def carregar_cookies_sisbajud(driver, max_idade_horas=12) -> bool:
 
         for bloco in dados.get('session_storage') or []:
             try:
-                driver.get(bloco.get('origin') or 'https://sisbajud.cnj.jus.br/')
+                from urllib.parse import urlsplit
+                origem = bloco.get('origin') or 'https://sisbajud.cnj.jus.br/'
+                if urlsplit(origem).hostname not in ('sisbajud.cnj.jus.br', 'sisbajud.pdpj.jus.br'):
+                    continue
+                driver.get(origem)
+                if urlsplit(driver.current_url).hostname != urlsplit(origem).hostname:
+                    continue
                 for k, v in (bloco.get('items') or {}).items():
                     _exec_js(driver, 
                         "sessionStorage.setItem(arguments[0], arguments[1]);", k, v
@@ -485,7 +505,8 @@ def carregar_cookies_sisbajud(driver, max_idade_horas=12) -> bool:
             return True
 
         logger.info('[SISBAJUD][COOKIES] Sessão não reaproveitada após carregar %s (url=%s) — seguindo para login',
-                    os.path.basename(arquivo_mais_recente), getattr(driver, 'current_url', ''))
+                    os.path.basename(arquivo_mais_recente),
+                    (getattr(driver, 'current_url', '') or '').split('?')[0].split('#')[0])
         return False
     except Exception as e:
         logger.error(f"[SISBAJUD][COOKIES] Falha ao carregar cookies: {e}")
@@ -556,8 +577,12 @@ def login_automatico_sisbajud(driver):
         URL_MINUTA = 'https://sisbajud.cnj.jus.br/minuta'
         # sisbajud.pdpj.jus.br/ e o fluxo vai direto para /minuta — por isso o tratamento
         SEL_MINUTAS = 'uikit-breadcrumb, uikit-userinfo, div.breadcrumb breadcrumb a.mat-button, div.breadcrumb breadcrumb'
-        logger.info('[SISBAJUD][LOGIN] Navegando para URL certa: %s', URL_MINUTA)
-        driver.get(URL_MINUTA)
+        url_atual = (getattr(driver, 'current_url', '') or '').lower()
+        if 'sso.cloud.pje.jus.br' in url_atual and '/auth/realms/' in url_atual:
+            logger.info('[SISBAJUD][LOGIN] Tela SSO já aberta — evitando nova navegação')
+        else:
+            logger.info('[SISBAJUD][LOGIN] Navegando para URL certa: %s', URL_MINUTA)
+            driver.get(URL_MINUTA)
 
         def _verificar_estado(d):
             u = (getattr(d, 'current_url', '') or '').lower()
@@ -686,6 +711,13 @@ def login_automatico_sisbajud(driver):
                             continue
                         if '/minuta' not in u_path:
                             continue
+                        # O callback OAuth pode coexistir com um JWT antigo no
+                        # localStorage. Aguarde a SPA consumir o código antes de
+                        # considerar a sessão pronta ou salvar seus tokens.
+                        from urllib.parse import parse_qs, urlsplit
+                        partes_url = urlsplit(getattr(d, 'current_url', '') or '')
+                        if any('code' in parse_qs(parte) for parte in (partes_url.query, partes_url.fragment)):
+                            continue
                         if not _visto['dump'] and (time.monotonic() - _visto['t0']) > 8:
                             _visto['dump'] = True
                             try:
@@ -704,9 +736,6 @@ def login_automatico_sisbajud(driver):
                                 logger.info('[SISBAJUD][LOGIN][DUMP] %s', info)
                             except Exception as e_dump:
                                 logger.warning('[SISBAJUD][LOGIN][DUMP] falhou: %s', e_dump)
-                        if is_sessao_ativa_sisbajud(d):
-                            logger.info('[SISBAJUD][LOGIN] prova: sessão ativa (JWT/DOM autenticado)')
-                            return True
                         if espera.ate_aparecer(d, SEL_MINUTAS, teto=0.3):
                             logger.info('[SISBAJUD][LOGIN] prova: breadcrumb/header (listagem pronta)')
                             return True
@@ -723,7 +752,8 @@ def login_automatico_sisbajud(driver):
                 logger.error('[SISBAJUD][LOGIN] ✗ Timeout aguardando login. URL final: %s', getattr(driver, 'current_url', ''))
                 return False
 
-            logger.info('[SISBAJUD][LOGIN] ✓ Login confirmado! URL atual: %s', getattr(driver, 'current_url', ''))
+            logger.info('[SISBAJUD][LOGIN] ✓ Login confirmado! URL atual: %s',
+                        (getattr(driver, 'current_url', '') or '').split('?')[0].split('#')[0])
 
             u_atual = (getattr(driver, 'current_url', '') or '').lower()
             if any(k in u_atual for k in ('sso.cloud', '/realms/', 'openid-connect', 'login-actions')):
@@ -859,7 +889,15 @@ def iniciar_sisbajud(driver_pje=None, extrair_dados=False):
         login_ok = cookie_restored
         login_recem_confirmado = False
 
-        if not login_ok:
+        # Se a restauração terminou no SSO, repetir navegações para injetar
+        # tokens apenas dispara novos redirects antes do mesmo login interativo.
+        url_apos_cookies = (getattr(driver, 'current_url', '') or '').lower()
+        sso_apos_cookies = ('sso.cloud.pje.jus.br' in url_apos_cookies and
+                            '/auth/realms/' in url_apos_cookies)
+        if not login_ok and sso_apos_cookies:
+            logger.info('[SISBAJUD] Restauração redirecionou ao SSO — seguindo diretamente para login')
+
+        if not login_ok and not sso_apos_cookies:
             try:
                 result_token = carregar_tokens_sisbajud()
                 if result_token.get('sucesso'):

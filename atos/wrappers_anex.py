@@ -437,7 +437,7 @@ def _obter_substituicoes_dados_api(
 _builder_conteudo_dados.obter_substituicoes_api = _obter_substituicoes_dados_api
 
 
-# Juntada de extração de dados SISBAJUD (observação `inffo <protocolo>`).
+# Juntada de extração de dados SISBAJUD (observação `inff <protocolo>` ou `inffo`).
 anex_dados = make_juntada_wrapper(
     tipo='Certidão',
     descricao='Dados SISBAJUD',

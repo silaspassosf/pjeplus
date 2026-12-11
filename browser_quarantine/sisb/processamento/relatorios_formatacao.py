@@ -78,7 +78,8 @@ def gerar_relatorio_bloqueios_processados(dados_bloqueios, log=True, tipo_fluxo=
                         continue
 
             total_format = _fmt_brl(total_executado)
-            relatorio_html += f'<p {pStyle}><strong>Total bloqueado do executado: {total_format}</strong></p>'
+            total_label = 'Total desbloqueado do executado' if eh_desbloqueio else 'Total bloqueado do executado'
+            relatorio_html += f'<p {pStyle}><strong>{total_label}: {total_format}</strong></p>'
 
             bancos_001 = dados_exec.get('bancos_001', [])
             if bancos_001:
@@ -156,7 +157,8 @@ def gerar_relatorio_bloqueios_conciso(dados_bloqueios, log=True, series_validas=
                 if nums:
                     relatorio_html += f'<p {pStyle}>Protocolos: {", ".join(nums)}</p>'
 
-            relatorio_html += f'<p {pStyle}><strong>Total bloqueado da parte: {_fmt_brl(total_executado)}</strong></p>'
+            total_parte_label = 'Total desbloqueado da parte' if eh_desbloqueio else 'Total bloqueado da parte'
+            relatorio_html += f'<p {pStyle}><strong>{total_parte_label}: {_fmt_brl(total_executado)}</strong></p>'
 
             bancos_001 = dados_exec.get('bancos_001', [])
             if bancos_001:

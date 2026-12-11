@@ -224,6 +224,16 @@ def obter_chave_tarefa_pec(atv: Any, observacao: Optional[str] = None) -> str:
     return "::".join(partes)
 
 
+def _chave_sisb_pendente_pec(atv: Any) -> str:
+    """Chave estável mesmo se o GIGS receber outro id de atividade."""
+    return '::'.join(p for p in obter_chave_tarefa_pec(atv).split('::') if not p.startswith('id:'))
+
+
+def tarefa_sisb_pendente_conferencia_pec(atv: Any, progresso: Dict[str, Any]) -> bool:
+    pendentes = progresso.get('tarefas_sisb_pendentes') or {}
+    return isinstance(pendentes, dict) and _chave_sisb_pendente_pec(atv) in pendentes
+
+
 def tarefa_ja_executada_pec(atv: Any, progresso: Optional[Dict[str, Any]] = None) -> bool:
     """Verifica se uma tarefa específica do PEC já foi executada."""
     if not atv:
@@ -717,21 +727,69 @@ def criar_gigs_prazo_certidao(driver, prazo_texto, obs_15='xs pzi', obs_8=None, 
     return criados > 0
 
 
+def _coletar_destinatarios_negativos(dados_mais_recentes):
+    """Retorna lista ordenada (ordem de aparição) dos destinatários com APENAS resultados negativos."""
+    if not dados_mais_recentes:
+        return []
+    grupos = {}
+    nomes_originais = {}
+    for item in dados_mais_recentes:
+        nome_bruto = (item.get('DESTINATARIO') or '').strip()
+        chave = nome_bruto.upper()
+        if not chave:
+            continue
+        nomes_originais.setdefault(chave, nome_bruto)
+        devolvido = _eh_item_ecarta_negativo(item)
+        grupos.setdefault(chave, []).append(devolvido)
+    return [
+        nomes_originais[chave]
+        for chave, todos in grupos.items()
+        if todos and all(todos)
+    ]
+
+
 def _tem_resultado_negativo_por_destinatario(dados_mais_recentes):
     """True se pelo menos um destinatario tem APENAS resultados devolvidos."""
-    if not dados_mais_recentes:
-        return False
-    grupos = {}
-    for item in dados_mais_recentes:
-        destinatario = (item.get('DESTINATARIO') or '').strip().upper()
-        if not destinatario:
-            continue
-        status = item.get('STATUS', '') or ''
-        devolvido = bool(
-            re.search(r'devolvid[oa]|rejeitad[oa]', status, re.IGNORECASE) or item.get('FALSO_POSITIVO')
-        )
-        grupos.setdefault(destinatario, []).append(devolvido)
-    return any(todos and all(todos) for todos in grupos.values())
+    return bool(_coletar_destinatarios_negativos(dados_mais_recentes))
+
+
+def _formatar_lista_partes_edital(nomes) -> str:
+    """Formata nomes das partes com endereço negativo ('A', 'A e B', 'A, B e C')."""
+    limpos = [str(n).strip() for n in (nomes or []) if str(n).strip()]
+    if not limpos:
+        return ''
+    if len(limpos) == 1:
+        return limpos[0]
+    if len(limpos) == 2:
+        return f'{limpos[0]} e {limpos[1]}'
+    return f"{', '.join(limpos[:-1])} e {limpos[-1]}"
+
+
+def _criar_inseridor_partes_negativas_edital(destinatarios_negativos):
+    """Cria callback `inserir_conteudo` (API-first + fallback DOM) para inserir os nomes
+    das partes com endereço negativo logo após 'supra, comunique-se por Edital'."""
+    import html as _html
+
+    ancora = 'supra, comunique-se por Edital'
+    nomes_fmt = _formatar_lista_partes_edital(destinatarios_negativos)
+    if not nomes_fmt:
+        return None
+
+    substituicao_html = f'{ancora} ({_html.escape(nomes_fmt)})'
+
+    def _inserir_dom(driver):
+        try:
+            from Fix.utils_editor import substituir_marcador_por_conteudo
+            return bool(substituir_marcador_por_conteudo(driver, substituicao_html, marcador=ancora))
+        except Exception as exc:
+            logger.warning('[CARTA][EDITAL] Fallback DOM ao inserir partes negativas falhou: %s', exc)
+            return False
+
+    def _obter_substituicoes_api(_driver=None):
+        return {ancora: substituicao_html}
+
+    _inserir_dom.obter_substituicoes_api = _obter_substituicoes_api
+    return _inserir_dom
 
 
 def executar_edital_idpj_negativo(driver, dados_mais_recentes, intimacoes_info, log=True):
@@ -747,7 +805,8 @@ def executar_edital_idpj_negativo(driver, dados_mais_recentes, intimacoes_info, 
             )
         return False
 
-    if not _tem_resultado_negativo_por_destinatario(dados_mais_recentes):
+    destinatarios_negativos = _coletar_destinatarios_negativos(dados_mais_recentes)
+    if not destinatarios_negativos:
         if log:
             logger.info(
                 '[CARTA][EDITAL] Nenhum destinatario com resultado apenas devolvido '
@@ -756,7 +815,10 @@ def executar_edital_idpj_negativo(driver, dados_mais_recentes, intimacoes_info, 
         return False
 
     if log:
-        logger.info('[CARTA][EDITAL] IDPJ + resultado negativo — criando GIGS "xs pec idpj"...')
+        logger.info(
+            '[CARTA][EDITAL] IDPJ + resultado negativo (%s) — criando GIGS "xs pec idpj"...',
+            ', '.join(destinatarios_negativos),
+        )
 
     try:
         ok_gigs = criar_gigs(driver, 1, '', 'xs pec idpj', log=log)
@@ -772,7 +834,8 @@ def executar_edital_idpj_negativo(driver, dados_mais_recentes, intimacoes_info, 
 
     try:
         from atos import ato_edidpj
-        ok_edital = bool(ato_edidpj(driver, debug=log))
+        inserir_partes = _criar_inseridor_partes_negativas_edital(destinatarios_negativos)
+        ok_edital = bool(ato_edidpj(driver, debug=log, inserir_conteudo=inserir_partes))
         if log:
             if ok_edital:
                 logger.info('[CARTA][EDITAL] ato_edidpj (edital IDPJ) executado com sucesso.')
@@ -887,6 +950,13 @@ class PECOrquestrador:
             ultimo_retorno = True
             for fn in acoes:
                 retorno = fn(drv, atv)
+                if isinstance(retorno, dict) and retorno.get('status') == 'pendente_conferencia':
+                    return resultado_falha(
+                        'SISBAJUD: protocolo não confirmado; conferir minutas antes de repetir',
+                        sisb_pendente_conferencia=True,
+                        minutas={chave: retorno.get(chave) for chave in ('minuta_1', 'minuta_2')},
+                        protocolos=retorno.get('protocolos') or {},
+                    )
                 if retorno is None or retorno is False or (isinstance(retorno, tuple) and not all(retorno)):
                     nome_acao = getattr(fn, '__name__', repr(fn))
                     return resultado_falha(f"Acao {nome_acao} retornou {retorno!r}", observacao=atv.observacao)
@@ -904,11 +974,25 @@ class PECOrquestrador:
             # a tarefa como erro definitivo para permitir retomada imediata a partir dela.
             if dados.get('critical'):
                 return
+            if dados.get('sisb_pendente_conferencia'):
+                pendentes = progresso.setdefault('tarefas_sisb_pendentes', {})
+                pendentes[_chave_sisb_pendente_pec(atv)] = {
+                    'minutas': dados.get('minutas') or {},
+                    'protocolos': dados.get('protocolos') or {},
+                    'motivo': result.get('erro'),
+                    'registrado_em': datetime.now().isoformat(),
+                }
+                logger.error('[PEC][SISBAJUD] Bloqueado para conferência manual: %s; não repetir automaticamente',
+                             atv.numero_processo)
             status = 'SUCESSO' if result.get('ok') else 'ERRO'
             marcar_tarefa_executada_pec(atv, progresso, status=status, detalhes=result.get('erro'))
 
         def _should_skip_pec(item):
             atv, _ = item
+            if tarefa_sisb_pendente_conferencia_pec(atv, progresso):
+                logger.warning('[PEC][SISBAJUD] Skip por conferência manual pendente: %s (%s)',
+                               atv.numero_processo, atv.observacao)
+                return True
             if tarefa_ja_executada_pec(atv, progresso):
                 logger.info('[PEC] Skip já executado: %s (%s)', atv.numero_processo, atv.observacao)
                 return True

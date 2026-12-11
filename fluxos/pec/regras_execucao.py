@@ -296,6 +296,9 @@ def _executar_sisbajud(driver, atv, fn_sisb):
         raise RuntimeError('Falha ao iniciar o driver SISBAJUD')
 
     try:
+        logger.info('[SISBAJUD] Iniciando ação %s para o processo %s',
+                    getattr(fn_sisb, '__name__', type(fn_sisb).__name__),
+                    _atv_get(atv, 'numero_processo', '?'))
         resultado = fn_sisb(
             _shared_driver_sisb,
             dados_processo=dados_processo,
@@ -339,6 +342,7 @@ def _obs_da_atividade(atv) -> str:
 
 def _minuta_bloqueio_api_first(driver, atv, prazo_dias):
     from browser_quarantine.sisb.api_series import (
+        _dados_sem_calculo,
         filtrar_reus_teimosinha,
         interpretar_observacao_teimosinha,
         minuta_bloqueio_via_api,
@@ -387,9 +391,13 @@ def _minuta_bloqueio_api_first(driver, atv, prazo_dias):
                     }
             dados_alvo['reu'] = reus_filtrados
 
+        sem_calculo = _dados_sem_calculo(dados_alvo)
+        protocolar_efetivo = protocolar_auto and not sem_calculo
+        if sem_calculo:
+            logger.warning('[SISBAJUD][OBS] Sem cálculo ou valor padrão 33,33 — minuta será salva sem protocolo/assinatura')
         res_api = minuta_bloqueio_via_api(
             driver=d, dados_processo=dados_alvo, driver_pje=driver_pje,
-            log=log, prazo_dias=prazo_dias, protocolar=protocolar_auto, observacao=obs,
+            log=log, prazo_dias=prazo_dias, protocolar=protocolar_efetivo, observacao=obs,
         )
         if isinstance(res_api, dict) and res_api.get('status') == 'concluido':
             return res_api
@@ -678,7 +686,7 @@ registry = RuleRegistry("pec", BUCKET_ORDEM)
 registry.register(r'(?:teimosinha|t2)[\s\-_/:(]*60|(?:teimosinha|t2)[\s\-_/:(]*sessenta|\b60\s*d\b|60\s+dias|sessenta\s+dias?',    'sisbajud_teimosinha', _sisbajud_minuta_60)
 registry.register(r'\bteimosinha\b|\bt2\b',                             'sisbajud_teimosinha', _sisbajud_minuta)
 registry.register(r'\b(?:xs\s+)?resultado\b|\bsisbajud\s+resultado\b|\bresultado\s+teimosinha\b', 'sisbajud_resultado', _sisbajud_processar_ordem)
-registry.register(r'\binffo\b', 'sisbajud_resultado', _sisbajud_extrair_dados)
+registry.register(r'\binff(?:o)?\b', 'sisbajud_resultado', _sisbajud_extrair_dados)
 registry.register(r'\bxs[\s\-–—_:/]+carta\b',                           'carta',    _carta_exec)
 registry.register(r'\bsob\s+chip\b',                                    'xs_sob',   _w(def_chip))
 registry.register(r'\bsobrestamento\s+vencido\b',                       'sobrestamento', _def_sob)

@@ -250,5 +250,122 @@ class TestConfirmacaoAbaIntimacoes(unittest.TestCase):
         self.assertNotIn('mat-tab-body-active', jf._JS_ESTADO_ABA)
 
 
+class TestAtoJudicialApiAssinatura(unittest.TestCase):
+    """A transição API envia para assinatura, mas não assina digitalmente."""
+
+    def _executar(self, assinar, vista, tarefa_atual=None):
+        from atos import api_fluxos as api
+        client = MagicMock()
+
+        def gateway(metodo, caminho, **kwargs):
+            if caminho.endswith('/conclusao/vista'):
+                if isinstance(vista, Exception):
+                    raise vista
+                return vista
+            if caminho.endswith('/tarefas') and metodo == 'GET':
+                return {'ok': True, 'data': [tarefa_atual] if tarefa_atual else []}
+            if caminho.endswith('/minuta/M/parametros'):
+                return {'ok': True, 'data': {'estruturasDocumento': [{'id': 70, 'padraoFuncionalidade': True}]}}
+            if caminho.endswith('/minuta/M/metadados') and metodo == 'GET':
+                return {'ok': False}
+            if caminho.endswith('/minuta/M/metadados') and metodo == 'POST':
+                return {'ok': True, 'data': {'id': 456}}
+            if caminho.endswith('/intimacoes/') and metodo == 'GET':
+                return {'ok': True, 'data': {'intimacoes': []}}
+            return {'ok': True, 'data': {}}
+
+        client.request_gateway.side_effect = gateway
+        topicos = [{'somenteLeitura': False, 'conteudo': ''}]
+        with patch.object(api, '_extrair_id_processo', return_value='123'), \
+             patch.object(api, '_criar_client', return_value=(client, 'pje.trt2.jus.br')), \
+             patch.object(api, '_cls_api_puro', return_value=503), \
+             patch.object(api, '_resolver_tipo_documento', return_value={'id': 1}), \
+             patch.object(api, '_obter_topicos_template', return_value=topicos), \
+             patch.object(api, '_topicos_reais_da_minuta', return_value=(topicos, 1, 'md5')), \
+             patch.object(api, 'buscar_modelo_por_nome', return_value={'id': 7, 'titulo': 'taparc'}), \
+             patch.object(api, 'obter_corpo_modelo', return_value='<p>teste</p>'):
+            resultado = api.ato_judicial_api(client=client, modelo_nome='taparc', assinar=assinar)
+        return resultado, client
+
+    def test_padrao_nao_envia_para_assinatura(self):
+        for opcao in (False, 'nao', ''):
+            with self.subTest(opcao=opcao):
+                resultado, client = self._executar(opcao, None)
+                self.assertTrue(resultado['ok'])
+                self.assertFalse(resultado['enviado_para_assinatura'])
+                self.assertFalse(resultado['assinatura_pendente'])
+                self.assertFalse(resultado['assinado'])
+                self.assertFalse(any('/conclusao/vista' in c.args[1] for c in client.request_gateway.call_args_list))
+
+    def test_envia_para_tarefa_sem_afirmar_assinatura(self):
+        resultado, client = self._executar('sim', {'ok': True, 'data': {'idTarefa': 506, 'nomeTarefa': 'Assinar despacho'}})
+        self.assertTrue(resultado['ok'])
+        self.assertTrue(resultado['enviado_para_assinatura'])
+        self.assertTrue(resultado['assinatura_pendente'])
+        self.assertFalse(resultado['assinado'])
+        self.assertEqual(resultado['id_tarefa'], 506)
+        client.request_gateway.assert_any_call('POST', '/pje-comum-api/api/processos/id/123/tarefas/503/conclusao/vista')
+
+    def test_resposta_sem_tarefa_confirma_por_consulta(self):
+        resultado, client = self._executar(True, {'ok': True, 'data': {}},
+                                          tarefa_atual={'idTarefa': 507, 'nomeTarefa': 'Assinar decisão'})
+        self.assertTrue(resultado['enviado_para_assinatura'])
+        self.assertEqual(resultado['id_tarefa'], 507)
+        client.request_gateway.assert_any_call('GET', '/pje-comum-api/api/processos/id/123/tarefas',
+                                               params={'maisRecente': 'true'})
+
+    def test_resposta_aceita_sem_transicao_nao_afirma_envio(self):
+        resultado, client = self._executar(True, {'ok': True, 'data': {}},
+                                          tarefa_atual={'idTarefa': 503, 'nomeTarefa': 'Elaborar despacho'})
+        self.assertFalse(resultado['ok'])
+        self.assertFalse(resultado['enviado_para_assinatura'])
+        self.assertTrue(resultado['minuta_salva'])
+        self.assertTrue(resultado['assinatura_pendente'])
+        self.assertEqual(sum('/conclusao/vista' in c.args[1] for c in client.request_gateway.call_args_list), 1)
+
+    def test_falha_preserva_id_da_minuta_e_nao_repete(self):
+        for vista in ({'ok': False, 'error': 'HTTP 403'},
+                      {'ok': True, 'data': {'sucesso': False, 'mensagemDeErro': 'recusado'}},
+                      TimeoutError('tempo esgotado')):
+            with self.subTest(vista=vista):
+                resultado, client = self._executar(True, vista)
+                self.assertFalse(resultado['ok'])
+                self.assertTrue(resultado['minuta_salva'])
+                self.assertTrue(resultado['assinatura_pendente'])
+                self.assertFalse(resultado['enviado_para_assinatura'])
+                self.assertFalse(resultado['assinado'])
+                self.assertEqual(resultado['id_documento'], 456)
+                self.assertEqual(sum('/conclusao/vista' in c.args[1] for c in client.request_gateway.call_args_list), 1)
+
+
+class TestAtoJudicialApiAssinarWrapper(unittest.TestCase):
+    def _executar(self, resultado_api):
+        driver = MagicMock()
+        driver.current_url = 'https://pje.trt2.jus.br/pjekz/processo/123/detalhe'
+        driver._pje_api_gravou_minuta = None
+        with patch('atos.api_fluxos.api_fluxos_habilitada', return_value=True), \
+             patch('atos.api_fluxos.ato_judicial_api', return_value=resultado_api) as api, \
+             patch.object(jf, 'fluxo_cls') as dom, \
+             patch.object(jf, 'log_start'), patch.object(jf, 'log_fim'):
+            resultado = jf.ato_judicial(driver, conclusao_tipo='Despacho',
+                                        modelo_nome='taparc', Assinar=True)
+            return resultado, api, dom
+
+    def test_assinar_usa_transicao_api_sem_abrir_dom(self):
+        resultado, api, dom = self._executar({'ok': True, 'id_documento': 456,
+                                               'enviado_para_assinatura': True})
+        self.assertEqual(resultado, (True, False))
+        self.assertTrue(api.call_args.kwargs['assinar'])
+        dom.assert_not_called()
+
+    def test_envio_inconclusivo_nao_repete_via_dom(self):
+        resultado, api, dom = self._executar({'ok': False, 'minuta_salva': True,
+                                               'id_documento': 456,
+                                               'erro_assinatura': 'não confirmado'})
+        self.assertEqual(resultado, (False, False))
+        self.assertTrue(api.call_args.kwargs['assinar'])
+        dom.assert_not_called()
+
+
 if __name__ == '__main__':
     unittest.main()

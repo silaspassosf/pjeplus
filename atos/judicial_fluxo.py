@@ -630,8 +630,8 @@ def ato_judicial(
 
         _api_gravou_minuta = False
         if modelo_nome:
-            # ── Via API-first (sem risco): apenas quando não há assinatura nem CKEditor custom
-            # sem suporte a substituições via API. Qualquer erro cai no fluxo DOM abaixo.
+            # Via API-first quando não há CKEditor/coleta sem suporte à API.
+            # Assinar envia à tarefa correspondente, sem repetir após falha ambígua.
             _via_api_opt = kwargs.get('via_api', None)
             _inserir_suporta_api = (
                 not inserir_conteudo
@@ -639,7 +639,6 @@ def ato_judicial(
             )
             _pode_ato_api = (
                 bool(conclusao_tipo)
-                and not Assinar
                 and _inserir_suporta_api
                 and not coleta_conteudo
                 and not kwargs.get('forcar_minutar_elaborar', False)
@@ -668,7 +667,15 @@ def ato_judicial(
                             substituir_termos=_subs_api,
                             sigilo=sigilo,
                             atribuir_visibilidade_autor=atribuir_visibilidade_autor,
+                            assinar=Assinar,
                         )
+                        if res_api and not res_api.get('ok') and res_api.get('minuta_salva'):
+                            logger.error('[ATO][API-FIRST] Minuta %s salva, mas envio à assinatura não confirmado: %s — sem fallback automático',
+                                         res_api.get('id_documento'), res_api.get('erro_assinatura'))
+                            return False, False
+                        if Assinar and res_api and res_api.get('ok') and not res_api.get('enviado_para_assinatura'):
+                            logger.error('[ATO][API-FIRST] Envio para assinatura não confirmado — sem repetir ato automaticamente')
+                            return False, False
                         if res_api and res_api.get('ok'):
                             if gigs:
                                 _gigs_ok = False
@@ -735,6 +742,10 @@ def ato_judicial(
                             log_fim('ATO', {'status': 'sucesso_api', 'sigilo': sig_on, 'tempo': f'{dur_api:.3f}s'})
                             return True, sig_on
                 except Exception as e_api:
+                    if Assinar and bool(getattr(driver, '_pje_api_gravou_minuta', None)):
+                        logger.error('[ATO][API-FIRST] Minuta já salva; falha antes da confirmação da assinatura (%s) — sem fallback automático',
+                                     type(e_api).__name__)
+                        return False, False
                     logger.warning('[ATO][API-FIRST] Fallback para DOM (%s: %s)', type(e_api).__name__, e_api)
 
             logger.info(f'[ATO] Executando fluxo CLS com modelo: {modelo_nome}')

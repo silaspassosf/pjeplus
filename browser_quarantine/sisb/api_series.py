@@ -1,6 +1,7 @@
 """SISB/api_series.py — leitura das séries da Teimosinha por API."""
 
 import logging
+import math
 import re
 from datetime import datetime, timedelta
 
@@ -393,6 +394,51 @@ def construir_dados_bloqueios_via_api(series, token=None, http_get=None, log=Tru
     return dados_consolidados
 
 
+def _protocolos_minutas_na_resposta(resposta, minutas):
+    """Interpreta o retorno da API de protocolo conforme a tela do SISBAJUD."""
+    if not isinstance(resposta, list):
+        return {}
+    ids = {str(info.get('codigo_minuta')): chave for chave, info in minutas.items()
+           if isinstance(info, dict) and info.get('salva') and info.get('codigo_minuta')}
+    protocolos = {}
+    for item in resposta:
+        if not isinstance(item, dict) or item.get('varaBacenjudMigrada'):
+            continue
+        codigo = item.get('codigo') or item.get('idMinuta') or item.get('codOrdemJudicial')
+        chave = ids.get(str(codigo or ''))
+        protocolo = str(item.get('protocolo') or '').strip()
+        if chave and protocolo:
+            protocolos[chave] = protocolo
+    return protocolos
+
+
+def _protocolos_minutas_nas_series(numero_processo, minutas, token, http_get=None, log=True):
+    """Confirma protocolos por ID da ordem original, sem alterar o SISBAJUD."""
+    digitos = ''.join(ch for ch in str(numero_processo or '') if ch.isdigit())
+    if len(digitos) != 20:
+        return {}
+    series = _get_json_api(
+        '%s?codProcesso=%s' % (URL_API, digitos), token=token,
+        timeout=10, http_get=http_get, log=log, tentativas=1,
+    )
+    if not isinstance(series, list):
+        return {}
+    ids = {str(info.get('codigo_minuta')): chave for chave, info in minutas.items()
+           if isinstance(info, dict) and info.get('salva') and info.get('codigo_minuta')}
+    protocolos = {}
+    for serie in series:
+        if not isinstance(serie, dict):
+            continue
+        ordem = serie.get('ordemOriginal') or {}
+        if not isinstance(ordem, dict):
+            continue
+        chave = ids.get(str(ordem.get('codOrdemJudicial') or ''))
+        protocolo = str(ordem.get('protocolo') or '').strip()
+        if chave and protocolo:
+            protocolos[chave] = protocolo
+    return protocolos
+
+
 def ler_series_api(numero_processo, data_limite=None, timeout=20,
                    token=None, http_get=None, log=True):
     """Lê as séries da Teimosinha por API e devolve o mesmo contrato de `_filtrar_series`."""
@@ -423,6 +469,9 @@ def ler_series_api(numero_processo, data_limite=None, timeout=20,
     headers = {'Accept': 'application/json', 'Authorization': 'Bearer %s' % token}
     getter = http_get or _http_get
 
+    if log:
+        logger.info('[SISBAJUD][API] Consultando séries do processo %s (timeout=%ss)',
+                    numero_processo, timeout)
     try:
         status, texto = getter(url, headers, timeout)
     except Exception as e:
@@ -709,6 +758,8 @@ def _obter_identidade_e_juiz_api(token, log=True):
 
     senha_usuario = ''
     try:
+        if log:
+            logger.info('[SISBAJUD][API] Obtendo credenciais para consulta de delegação')
         from Fix.sessao import obter_credencial
         if not cpf_usuario:
             cpf_cred = obter_credencial('SISB_CPF', servicos=('sisbajud', 'pjeplus', 'SISB'), aliases=('BP_SISB', 'PJE_USER', 'PJE_CPF'))
@@ -720,6 +771,8 @@ def _obter_identidade_e_juiz_api(token, log=True):
 
     juiz_cpf, juiz_nome = '', ''
     try:
+        if log:
+            logger.info('[SISBAJUD][API] Consultando delegação de juiz (timeout=20s)')
         headers = {'Accept': 'application/json', 'Authorization': 'Bearer %s' % token}
         r = requests.get(
             '%s/delegacao-protocolizacao/ativa/juiz' % URL_API_BASE,
@@ -1184,6 +1237,15 @@ def _valor_bloqueio_float(valor):
         return 0.0
 
 
+def _dados_sem_calculo(dados_processo):
+    """Considera o valor sentinela 33,33 inseguro para protocolo automático."""
+    dados = dados_processo if isinstance(dados_processo, dict) else {}
+    divida = dados.get('divida') if isinstance(dados.get('divida'), dict) else {}
+    valor = _valor_bloqueio_float(divida.get('valor'))
+    return (str(dados.get('pendencia') or '').strip().lower() == 'sem_calculo'
+            or not math.isfinite(valor) or valor <= 0 or valor == 33.33)
+
+
 def _numero_por_extenso_br(numero):
     unidades = ['zero', 'um', 'dois', 'tres', 'quatro', 'cinco', 'seis', 'sete', 'oito', 'nove',
                 'dez', 'onze', 'doze', 'treze', 'quatorze', 'quinze', 'dezesseis', 'dezessete', 'dezoito', 'dezenove']
@@ -1601,8 +1663,16 @@ def minuta_bloqueio_via_api(driver=None, dados_processo=None, driver_pje=None, l
 
     divida = dados_processo.get('divida', {}) if isinstance(dados_processo.get('divida', {}), dict) else {}
     valor_bloqueio = _valor_bloqueio_float(divida.get('valor'))
-    if not valor_bloqueio:
+    if not math.isfinite(valor_bloqueio) or valor_bloqueio <= 0:
         valor_bloqueio = 33.33
+    sem_calculo = _dados_sem_calculo(dados_processo)
+    if sem_calculo:
+        if protocolar:
+            logger.warning('[SISBAJUD][API] Sem cálculo ou valor padrão 33,33 — protocolo e assinatura desativados; minuta para conferência')
+        protocolar = False
+    resultado['protocolar'] = bool(protocolar)
+    if sem_calculo:
+        resultado['pendencia'] = 'sem_calculo'
 
     if prazo_dias is None:
         prazo_dias = 30
@@ -1771,7 +1841,7 @@ def minuta_bloqueio_via_api(driver=None, dados_processo=None, driver_pje=None, l
             'data_protocolo': data_protocolo.strftime('%d/%m/%Y'),
         }
         if log:
-            logger.info('[SISBAJUD][API] %s salva via API (codigo=%s, protocolo=%s)',
+            logger.info('[SISBAJUD][API] %s salva via API (codigo=%s, data_prevista=%s)',
                         chave, resultado[chave].get('codigo_minuta'), data_protocolo.strftime('%d/%m/%Y'))
 
     if not (resultado.get('minuta_1') or {}).get('salva') and not (resultado.get('minuta_2') or {}).get('salva'):
@@ -1780,44 +1850,51 @@ def minuta_bloqueio_via_api(driver=None, dados_processo=None, driver_pje=None, l
 
     protocolos = {}
     if protocolar:
-        itens_protocolo = []
-        for chave in ('minuta_1', 'minuta_2'):
-            info = resultado.get(chave) or {}
-            if info.get('salva') and info.get('codigo_minuta'):
-                itens_protocolo.append({'idMinuta': info.get('codigo_minuta'),
-                                        'hashControleEntidade': info.get('hash_controle_entidade')})
-        if itens_protocolo:
+        minutas = {chave: resultado.get(chave) or {} for chave in ('minuta_1', 'minuta_2')}
+        itens_protocolo = [
+            {'idMinuta': info['codigo_minuta'], 'hashControleEntidade': info.get('hash_controle_entidade')}
+            for info in minutas.values()
+            if info.get('salva') and info.get('codigo_minuta') and info.get('hash_controle_entidade')
+        ]
+        if len(itens_protocolo) == len(minutas):
             try:
                 cpf_u, senha_u, _, _ = _obter_identidade_e_juiz_api(tok, log=log)
-                resp_prot = _patch_json_api('%s/ordem/protocolo-resposta' % URL_API_V2, tok, itens_protocolo,
-                                            cpf=cpf_u, chave=senha_u, log=log)
-                resultado['protocolo_resposta'] = resp_prot
-                for chave in ('minuta_1', 'minuta_2'):
-                    info = resultado.get(chave) or {}
-                    codigo = info.get('codigo_minuta')
-                    if not codigo:
-                        continue
-                    try:
-                        detalhe = _get_json_api('%s/ordem/minuta/%s' % (URL_API_BASE, codigo),
-                                                token=tok, http_get=http_get, log=log) or {}
-                        protocolo = None
-                        if isinstance(detalhe, dict):
-                            for campo in ('protocolo', 'numeroProtocolo', 'numero_protocolo'):
-                                if detalhe.get(campo):
-                                    protocolo = str(detalhe[campo]).strip()
-                                    break
-                        if protocolo:
-                            protocolos[chave] = protocolo
-                            info['protocolo'] = protocolo
-                    except Exception as e_det:
-                        if log:
-                            logger.info('[SISBAJUD][API] Falha ao leer protocolo da minuta %s: %s', codigo, e_det)
-                if log:
-                    logger.info('[SISBAJUD][API] Minutas protocoladas via API: %s', protocolos)
+                if not cpf_u or not senha_u:
+                    raise RuntimeError('CPF ou senha SISBAJUD indisponível para protocolar')
+                resultado['protocolo_resposta'] = _patch_json_api(
+                    '%s/ordem/protocolo-resposta' % URL_API_V2, tok, itens_protocolo,
+                    cpf=cpf_u, chave=senha_u, log=log,
+                )
             except Exception as e_prot:
-                resultado['erros'].append('Erro ao protocolar minutas via API: %s' % e_prot)
+                resultado['erros'].append('Erro ao solicitar protocolo via API: %s' % e_prot)
                 if log:
-                    logger.info('[SISBAJUD][API] Erro ao protocolar minutas: %s', e_prot)
+                    logger.warning('[SISBAJUD][API] Falha ao solicitar protocolo: %s', e_prot)
+
+        # Após protocolar, o identificador deixa de ser minuta e passa a ordem.
+        # Mesmo após erro de rede, consulte: o servidor pode ter efetivado o PATCH.
+        resposta_protocolo = resultado.get('protocolo_resposta')
+        protocolos = _protocolos_minutas_na_resposta(resposta_protocolo, minutas)
+        if log:
+            logger.info('[SISBAJUD][API] Resposta de protocolamento: tipo=%s itens=%s confirmados=%d/%d',
+                        type(resposta_protocolo).__name__,
+                        len(resposta_protocolo) if isinstance(resposta_protocolo, list) else 'n/a',
+                        len(protocolos), len(minutas))
+        if len(protocolos) != len(minutas):
+            protocolos.update(_protocolos_minutas_nas_series(
+                numero_processo, minutas, tok, http_get=http_get, log=log,
+            ))
+        for chave, protocolo in protocolos.items():
+            minutas[chave]['protocolo'] = protocolo
+        resultado['protocolos'] = protocolos
+        if len(protocolos) != len(minutas):
+            resultado['status'] = 'pendente_conferencia'
+            resultado['erros'].append(
+                'Protocolo não confirmado para todas as minutas; conferir IDs antes de qualquer repetição.'
+            )
+            logger.error('[SISBAJUD][API] Protocolos confirmados %s; conferência manual obrigatória; não recriar minutas', protocolos)
+            return resultado
+        if log:
+            logger.info('[SISBAJUD][API] Protocolos das minutas confirmados: %s', protocolos)
 
     def _fmt_doc_rel(doc_str):
         nums = ''.join(ch for ch in str(doc_str or '') if ch.isdigit())
@@ -1835,7 +1912,7 @@ def minuta_bloqueio_via_api(driver=None, dados_processo=None, driver_pje=None, l
             return 'R$ %.2f' % val
 
     data_limite_txt = datetime.fromtimestamp(int(data_limite_repeticao) / 1000).strftime('%d/%m/%Y')
-    valor_exibicao = '(ver planilha mais recente)' if valor_bloqueio == 33.33 else _fmt_brl_rel(valor_bloqueio)
+    valor_exibicao = '(ver planilha mais recente)' if sem_calculo else _fmt_brl_rel(valor_bloqueio)
     protocolo_campo = protocolos.get('minuta_1') or ''
     if protocolos.get('minuta_1') and protocolos.get('minuta_2'):
         protocolo_campo = '%s e %s' % (protocolos['minuta_1'], protocolos['minuta_2'])
@@ -1900,7 +1977,7 @@ def minuta_bloqueio_via_api(driver=None, dados_processo=None, driver_pje=None, l
                 except Exception:
                     pass
 
-                pendencia = dados_processo.get('pendencia') or ('sem_calculo' if valor_bloqueio == 33.33 else None)
+                pendencia = 'sem_calculo' if sem_calculo else dados_processo.get('pendencia')
                 obs_gigs = 'xs resultado CALC' if pendencia in ('calculo_antigo', 'sem_calculo') else 'xs resultado'
                 gigs_str = f'{gigs_dias}/{obs_gigs}'
                 resultado['gigs_resultado'] = gigs_str

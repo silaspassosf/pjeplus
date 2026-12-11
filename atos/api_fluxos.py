@@ -4,8 +4,8 @@ atos/api_fluxos.py — Protótipo de camada API-pura (sem DOM/CKEditor) para:
   2. ato_   (CLS-API + /documentos/minuta/M/* + /intimacoes/ + /lancadormovimentos/)
   3. pec_   (comunicação processual via POST /comunicacoesprocessuais)
 
-Todos os fluxos operam sem assinatura (somente gravação de minuta/expediente temporário)
-e usam substituição de variáveis server-side em /modelosdocumentos/modelos/{id}/corpo.
+Os fluxos gravam minutas sem assinatura digital; ato_ pode enviá-las à tarefa
+"Assinar". Os modelos usam substituição server-side de variáveis.
 """
 
 from __future__ import annotations
@@ -150,6 +150,44 @@ def substituir_termos_html(
         novo, n = padrao.subn(lambda _m, d=str(destino): d, novo)
         total += n
     return novo, total
+
+
+_MARCADOR_TRAVESSAO_PARAGRAFO = re.compile(
+    r"<p\b[^>]*>(?:\s|&nbsp;|<(?!\/?p\b)[^>]+>)*(?:--(?!-)|\u2013|\u2014|&ndash;|&mdash;)"
+    r"(?:\s|&nbsp;|<(?!\/?p\b)[^>]+>)*</p>",
+    re.IGNORECASE,
+)
+
+_MARCADOR_TEXTO = re.compile(r"(?<!-)--(?!-)|\u2013|\u2014")
+
+
+def _inserir_no_marcador_travessao(html: str, conteudo: str) -> Optional[str]:
+    """Troca o marcador ``--`` do modelo PJe pelo conteúdo, fora de comentários/atributos.
+
+    Retorna ``None`` quando o HTML não tem o marcador, para o chamador usar o fallback.
+    """
+    partes = re.split(r"(<!--.*?-->)", html, flags=re.DOTALL)
+    for i, parte in enumerate(partes):
+        if parte.startswith("<!--"):
+            continue
+        m = _MARCADOR_TRAVESSAO_PARAGRAFO.search(parte)
+        if m:
+            partes[i] = parte[:m.start()] + conteudo + parte[m.end():]
+            return "".join(partes)
+
+    for i, parte in enumerate(partes):
+        if parte.startswith("<!--"):
+            continue
+        pedacos = re.split(r"(<[^>]+>)", parte)
+        for j, pedaco in enumerate(pedacos):
+            if pedaco.startswith("<"):
+                continue
+            m = _MARCADOR_TEXTO.search(pedaco)
+            if m:
+                pedacos[j] = pedaco[:m.start()] + conteudo + pedaco[m.end():]
+                partes[i] = "".join(pedacos)
+                return "".join(partes)
+    return None
 
 
 def _obter_usuario_logado(client: Any) -> Optional[Dict[str, Any]]:
@@ -619,8 +657,9 @@ def ato_judicial_api(
     substituir_termos: Optional[Dict[str, str]] = None,
     sigilo: Any = False,
     atribuir_visibilidade_autor: bool = False,
+    assinar: Any = False,
 ) -> Dict[str, Any]:
-    """Executa fluxo completo de ato judicial (minuta M + intimações + movimento) 100% via API (sem assinar)."""
+    """Salva ato via API; ``assinar=True`` envia à tarefa de assinatura, sem assiná-lo digitalmente."""
     alvo_ctx = client if client is not None else driver
     pid = _extrair_id_processo(alvo_ctx, id_processo)
     if not pid:
@@ -1220,7 +1259,11 @@ def ato_judicial_api(
         atribuir_visibilidade_sigilo_api(driver_ou_client, [id_doc], id_processo=pid, polo="ATIVO", visibilidade=True)
         visibilidade_autor_ok = True
 
-    return {
+    quer_assinar = (
+        assinar.strip().lower() in ("sim", "true", "1", "s")
+        if isinstance(assinar, str) else bool(assinar)
+    )
+    resultado = {
         "ok": True,
         "id_processo": pid,
         "id_tarefa": id_tarefa,
@@ -1230,7 +1273,65 @@ def ato_judicial_api(
         "movimento_lancado": movimento_lancado,
         "visibilidade_autor": visibilidade_autor_ok,
         "substituicoes": n_subs,
+        "minuta_salva": True,
+        "enviado_para_assinatura": False,
+        "assinatura_pendente": False,
+        "assinado": False,
     }
+    if quer_assinar:
+        # Mesmo endpoint usado por RoboPJE/despacho.ts. Esta transição NÃO é a
+        # assinatura digital: ela deixa o ato na tarefa para o assinador.
+        try:
+            res_vista = client.request_gateway(
+                "POST",
+                f"/pje-comum-api/api/processos/id/{pid}/tarefas/{id_tarefa}/conclusao/vista",
+            )
+            tarefa_final = res_vista.get("data") if isinstance(res_vista, dict) else None
+            erro_tarefa = (tarefa_final.get("mensagemDeErro") or tarefa_final.get("erro")
+                           if isinstance(tarefa_final, dict) else None)
+            if (not isinstance(res_vista, dict) or not res_vista.get("ok") or erro_tarefa
+                    or (isinstance(tarefa_final, dict) and tarefa_final.get("sucesso") is False)):
+                detalhe = erro_tarefa or (res_vista.get("error") if isinstance(res_vista, dict) else "resposta inválida")
+                resultado.update(ok=False, assinatura_pendente=True,
+                                 erro_assinatura=f"Envio para assinatura não confirmado: {detalhe}")
+                logger.error("[ATO-API][ASSINAR] Envio não confirmado para documento %s; minuta já salva", id_doc)
+                return resultado
+            def _tarefa_de_assinatura(tarefa: Any) -> bool:
+                if not isinstance(tarefa, dict):
+                    return False
+                try:
+                    tarefa_id = int(tarefa.get("idTarefa") or 0)
+                except (TypeError, ValueError):
+                    tarefa_id = 0
+                nome = _norm(tarefa.get("nomeTarefa") or "")
+                rota = _norm(tarefa.get("caminhoRecursoTarefa") or "")
+                return tarefa_id in (506, 507, 508) or "assinar" in nome or "assinar" in rota
+
+            if not _tarefa_de_assinatura(tarefa_final):
+                res_tarefa = client.request_gateway(
+                    "GET", f"/pje-comum-api/api/processos/id/{pid}/tarefas",
+                    params={"maisRecente": "true"},
+                )
+                tarefas = res_tarefa.get("data") if isinstance(res_tarefa, dict) and res_tarefa.get("ok") else None
+                tarefa_final = tarefas[0] if isinstance(tarefas, list) and tarefas else tarefas
+            if not _tarefa_de_assinatura(tarefa_final):
+                resultado.update(ok=False, assinatura_pendente=True,
+                                 erro_assinatura="Tarefa de assinatura não confirmada após envio; conferir antes de repetir")
+                logger.error("[ATO-API][ASSINAR] Tarefa de assinatura não confirmada para documento %s", id_doc)
+                return resultado
+            if tarefa_final.get("idTarefa"):
+                resultado["id_tarefa"] = tarefa_final["idTarefa"]
+            resultado["enviado_para_assinatura"] = True
+            resultado["assinatura_pendente"] = True
+            logger.info("[ATO-API][ASSINAR] Documento %s enviado para tarefa de assinatura", id_doc)
+        except Exception as exc:
+            # Uma falha de transporte pode ocorrer depois de o servidor receber o POST.
+            # Não reenviar nem refazer a minuta automaticamente.
+            resultado.update(ok=False, assinatura_pendente=True,
+                             erro_assinatura=f"Envio para assinatura não confirmado: {type(exc).__name__}")
+            logger.error("[ATO-API][ASSINAR] Falha no envio de documento %s (%s); conferir tarefa antes de repetir",
+                         id_doc, type(exc).__name__)
+    return resultado
 
 
 def ato_meiosub_api(
@@ -1564,6 +1665,9 @@ def comunicacao_judicial_api(
     def _aplicar_conteudo(html: str) -> str:
         if not conteudo_texto:
             return html
+        com_marcador = _inserir_no_marcador_travessao(html, conteudo_texto)
+        if com_marcador is not None:
+            return com_marcador
         for marcador in ("##", "{conteudo}", "{CONTEUDO}", "%CONTEUDO%", "<!--CONTEUDO-->"):
             if marcador in html:
                 return html.replace(marcador, conteudo_texto, 1)

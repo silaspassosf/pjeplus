@@ -16,16 +16,31 @@ from __future__ import annotations
 
 import difflib
 import html as html_lib
+import http.cookiejar
+import json
 import logging
 import re
+import ssl
+import sys
 import unicodedata
+import urllib.error
+import urllib.parse
+import urllib.request
 from html.parser import HTMLParser
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 logger = logging.getLogger(__name__)
 
+URL_ECAC_BASE = "https://cav.receita.fazenda.gov.br"
 URL_BASE_CPF = "https://cav.receita.fazenda.gov.br/Servicos/ATSDR/Decjuiz/detalheNICPF.asp?NI="
 URL_BASE_CNPJ = "https://cav.receita.fazenda.gov.br/Servicos/ATSDR/Decjuiz/detalheNICNPJ.asp?NI="
+_USER_AGENT_FIREFOX = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:138.0) Gecko/20100101 Firefox/138.0"
+_COOKIES_AUTENTICACAO_ECAC = ("COOKIECAV", "ASP.NET_SessionId", "ecacrlmp")
+
+# Cache leve em memória para evitar reler cookies.sqlite/recovery.jsonlz4 a cada CPF no mesmo lote
+_CACHE_COOKIES_ECAC: List[Dict[str, Any]] = []
+_CACHE_COOKIE_JAR: Optional[http.cookiejar.CookieJar] = None
 
 
 def _apenas_numeros(valor: Any) -> str:
@@ -49,12 +64,15 @@ def _formatar_doc(doc: str) -> str:
 
 def _limpar_logradouro(txt: Any) -> str:
     s = _norm(txt)
+    s = re.sub(r"[^A-Z0-9\s]", " ", s)
     s = re.sub(
-        r"^(RUA|R\.?|AVENIDA|AV\.?|ALAMEDA|AL\.?|PRACA|PCA\.?|TRAVESSA|TV\.?|ESTRADA|ESTR\.?|RODOVIA|ROD\.?|LARGO|VIELA|BECO|PASSAGEM)\s+",
-        "",
+        r"\b(RUA|R|AVENIDA|AV|ALAMEDA|AL|TRAVESSA|TV|TRAV|PRACA|PCA|ESTRADA|EST|ESTR|RODOVIA|ROD|"
+        r"LARGO|VIELA|BECO|PASSAGEM|DOUTOR|DR|DRA|PROFESSOR|PROF|ENGENHEIRO|ENG|PRESIDENTE|PRES|"
+        r"GENERAL|GEN|CORONEL|CEL|MARECHAL|MAL|SENADOR|SEN|DEPUTADO|DEP|DONA|SAO|SANTO|SANTA|"
+        r"DE|DA|DO|DAS|DOS)\b",
+        " ",
         s,
     )
-    s = re.sub(r"[^A-Z0-9\s]", " ", s)
     return re.sub(r"\s+", " ", s).strip()
 
 
@@ -73,7 +91,7 @@ def _similaridade(a: str, b: str) -> float:
 
 
 def _parse_endereco(raw: str) -> Dict[str, str]:
-    """Separa logradouro, número e complemento de uma linha de endereço da Receita Federal."""
+    """Separa logradouro, número e complemento (alinhado a RoboPJE/decjuiz.ts `parsearEnderecoRaw`)."""
     s = re.sub(r"\s+", " ", str(raw or "")).strip()
     if not s:
         return {"rua": "", "numero": "", "complemento": "", "cep": ""}
@@ -83,12 +101,21 @@ def _parse_endereco(raw: str) -> Dict[str, str]:
     if m_cep:
         cep = m_cep.group(1) + m_cep.group(2)
 
-    # Padrão comum Receita: "RUA FULANO, 123, APTO 4" ou "AV X 456 BLOCO B"
+    # Padrão com vírgula explícita: "RUA FULANO, 123, APTO 4" ou "RUA FULANO, S/N"
     m_virg = re.match(r"^([^,]+),\s*([0-9]+|S/?N)\b(.*)$", s, flags=re.IGNORECASE)
     if m_virg:
         rua = m_virg.group(1).strip()
         num = m_virg.group(2).strip().upper()
         comp = m_virg.group(3).lstrip(" ,-/").strip()
+        return {"rua": rua, "numero": num, "complemento": comp, "cep": cep}
+
+    # Padrão Receita Federal por tokens ("AL HONOLULU 33 TAMBORE"): primeiro token puramente numérico
+    tokens = s.split(" ")
+    idx_num = next((i for i, tok in enumerate(tokens) if re.fullmatch(r"\d+", tok)), -1)
+    if idx_num > 0:
+        rua = " ".join(tokens[:idx_num]).rstrip(" ,-").strip()
+        num = tokens[idx_num]
+        comp = " ".join(tokens[idx_num + 1:]).lstrip(" ,-/").strip()
         return {"rua": rua, "numero": num, "complemento": comp, "cep": cep}
 
     m_esp = re.match(r"^([^\d,]+?)\s+(\d{1,6})\b(.*)$", s)
@@ -159,21 +186,23 @@ def _extrair_dados_cpf(html_texto: str) -> Dict[str, Any]:
     }
     for raw_label, valor in _extrair_pares_html(html_texto):
         label = _norm(raw_label)
-        if "NOME" in label and "COMPLETO" in label:
-            d["nome"] = valor
+        if "NOME" in label and ("COMPLETO" in label or not d["nome"]):
+            if not any(k in label for k in ("MAE", "PAI", "MUNICIP")):
+                d["nome"] = valor
         if label == "CPF" or "CPF" in label:
             d["cpf"] = _apenas_numeros(valor)
         if label == "CEP" or "CEP" in label:
             d["cepRaw"] = valor
-        if label == "ENDERECO" or any(k in label for k in ("ENDERE", "LOGRADOURO", "RUA", "AV")):
-            d["endRaw"] = valor
+        if label in ("ENDERECO", "RUA", "AVENIDA") or "ENDERE" in label or "LOGRADOURO" in label:
+            if not d["endRaw"] or label == "ENDERECO" or "LOGRADOURO" in label:
+                d["endRaw"] = valor
         if "COMPLEMENTO" in label:
             d["complemento"] = valor
         if "BAIRRO" in label:
             d["bairro"] = valor
-        if "MUNICIP" in label or "MUNICI" in label:
+        if "MUNICIP" in label or "MUNICI" in label or "CIDADE" in label:
             d["municipio"] = valor
-        if label == "UF":
+        if label in ("UF", "ESTADO"):
             d["uf"] = valor
 
     if d["cepRaw"]:
@@ -192,6 +221,7 @@ def _extrair_dados_cpf(html_texto: str) -> Dict[str, Any]:
 def _extrair_dados_cnpj(html_texto: str) -> Dict[str, Any]:
     d: Dict[str, Any] = {
         "empresaNome": "", "empresaCep": "", "empresaEnderecoRaw": "", "empresaEndereco": None,
+        "empresaBairro": "", "empresaMunicipio": "", "empresaUf": "",
         "cpfResponsavel": "", "cnpj": "", "logradouro": "", "complemento": "",
         "bairro": "", "municipio": "", "uf": "",
     }
@@ -209,19 +239,23 @@ def _extrair_dados_cnpj(html_texto: str) -> Dict[str, Any]:
             if len(cep) == 7:
                 cep = "0" + cep
             d["empresaCep"] = cep
-        if label == "ENDERECO" or any(k in label for k in ("ENDERE", "LOGRADOURO", "RUA", "AVENIDA", "AV")):
-            d["empresaEnderecoRaw"] = valor
-            d["empresaEndereco"] = _parse_endereco(valor)
-            d["logradouro"] = d["empresaEndereco"]["rua"]
-            d["complemento"] = d["empresaEndereco"]["complemento"]
+        if label in ("ENDERECO", "RUA", "AVENIDA") or "ENDERE" in label or "LOGRADOURO" in label:
+            if not d["empresaEnderecoRaw"] or label == "ENDERECO" or "LOGRADOURO" in label:
+                d["empresaEnderecoRaw"] = valor
+                d["empresaEndereco"] = _parse_endereco(valor)
+                d["logradouro"] = d["empresaEndereco"]["rua"]
+                d["complemento"] = d["empresaEndereco"]["complemento"]
         if "COMPLEMENTO" in label:
             d["complemento"] = valor
         if "BAIRRO" in label:
             d["bairro"] = valor
-        if "MUNICIP" in label or "MUNICI" in label:
+            d["empresaBairro"] = valor
+        if "MUNICIP" in label or "MUNICI" in label or "CIDADE" in label:
             d["municipio"] = valor
-        if label == "UF":
+            d["empresaMunicipio"] = valor
+        if label in ("UF", "ESTADO"):
             d["uf"] = valor
+            d["empresaUf"] = valor
 
     if not d["empresaEndereco"] and (d["logradouro"] or d["complemento"] or d["bairro"]):
         assembled = f"{d['logradouro']} {d['complemento']}".strip()
@@ -231,6 +265,8 @@ def _extrair_dados_cnpj(html_texto: str) -> Dict[str, Any]:
 
 
 def _obter_page_playwright(driver: Any) -> Any:
+    if driver is None:
+        return None
     for attr in ("page", "_page"):
         p = getattr(driver, attr, None)
         if p is not None:
@@ -238,36 +274,285 @@ def _obter_page_playwright(driver: Any) -> Any:
     return None
 
 
-def _get_html_decjuiz(driver: Any, url: str) -> Dict[str, Any]:
-    """Busca HTML da página Decjuiz usando `page.context.request.get` (cookies do Firefox Playwright)."""
+def _decodificar_html_decjuiz(body_bytes: bytes, content_type: str = "") -> str:
+    """Espelha `decodificarHtmlIso88591` de RoboPJE/src/modules/infojud/decjuiz.ts."""
+    ct = str(content_type or "").lower()
+    if any(k in ct for k in ("8859", "1252", "latin")):
+        return body_bytes.decode("iso-8859-1", errors="replace")
+    if "utf-8" in ct or "utf8" in ct:
+        return body_bytes.decode("utf-8", errors="replace")
+    try:
+        return body_bytes.decode("utf-8", errors="strict")
+    except UnicodeDecodeError:
+        return body_bytes.decode("iso-8859-1", errors="replace")
+
+
+def _eh_pagina_sessao_inativa(html_txt: str, status: int = 200, final_url: str = "") -> bool:
+    """Espelha `ehPaginaSessaoInativa` de RoboPJE/src/modules/infojud/decjuiz.ts."""
+    if status in (401, 403) or status >= 500:
+        return True
+    url_l = str(final_url or "").lower()
+    if any(k in url_l for k in ("/autenticacao/", "acesso.gov.br", "/login", "ecac/default")):
+        return True
+    tem_celula = bool(re.search(r"\bazulEsquerdaNeg\b", html_txt or "", flags=re.IGNORECASE))
+    if re.search(r"autenticacao/login|formul[aá]rio de login", html_txt or "", flags=re.IGNORECASE):
+        return True
+    if not tem_celula:
+        texto = re.sub(r"<[^>]+>", " ", html_txt or "")
+        if re.search(
+            r"(acesso\.gov\.br|certificado\s+digital|sess[aã]o\s+expirada|autentica[cç][aã]o|"
+            r"fa[cç]a\s+login|entrar\s+com\s+gov\.br|acesso\s+negado|acessar\s+o\s+e-?cac)",
+            texto,
+            flags=re.IGNORECASE,
+        ):
+            return True
+    return False
+
+
+def _tem_cookies_sessao_ecac(cookies: List[Dict[str, Any]]) -> bool:
+    nomes = {str(c.get("name") or "") for c in cookies if isinstance(c, dict)}
+    return bool(nomes.intersection(_COOKIES_AUTENTICACAO_ECAC))
+
+
+def _extrair_cookies_do_contexto_pw(driver: Any) -> List[Dict[str, Any]]:
     page = _obter_page_playwright(driver)
     if page is None or not hasattr(page, "context"):
-        return {"ok": False, "motivo": "sem_playwright_page"}
+        return []
     try:
-        resp = page.context.request.get(url, timeout=15000)
-        status = int(resp.status)
-        final_url = str(resp.url or "").lower()
-        body_bytes = resp.body()
-        try:
-            ctype = str(resp.headers.get("content-type") or "").lower()
-            if "utf-8" in ctype:
-                html_txt = body_bytes.decode("utf-8", errors="replace")
-            else:
-                html_txt = body_bytes.decode("iso-8859-1", errors="replace")
-        except Exception:
-            html_txt = body_bytes.decode("latin-1", errors="replace")
+        raw = page.context.cookies([URL_ECAC_BASE])
+        return [dict(c) for c in (raw or []) if isinstance(c, dict) and c.get("name")]
+    except Exception:
+        return []
 
-        if status in (401, 403) or status >= 500:
-            return {"ok": False, "motivo": "nao_autenticado", "status": status}
-        if any(k in final_url for k in ("acesso.gov.br", "login", "autentic", "ecac/default")):
-            return {"ok": False, "motivo": "nao_autenticado", "status": status}
-        if "azulesquerdaneg" not in html_txt.lower():
-            if any(k in html_txt.lower() for k in ("certificado digital", "gov.br", "acessar o e-cac", "sessão expirada", "sessao expirada")):
-                return {"ok": False, "motivo": "nao_autenticado", "status": status}
-        return {"ok": True, "html": html_txt, "status": status}
+
+def _extrair_cookies_firefox_ou_arquivo(perfil: Optional[str] = None) -> Tuple[List[Dict[str, Any]], str]:
+    """Lê cookies do e-CAC (persistentes + HttpOnly de sessão em recovery.jsonlz4) do Firefox ativo ou JSON."""
+    raiz = Path(__file__).resolve().parent.parent
+    tools_dir = raiz / "tools"
+    if str(tools_dir) not in sys.path:
+        sys.path.insert(0, str(tools_dir))
+
+    # 1) Firefox ativo via tools/probe_ecac_sessao.py
+    try:
+        from probe_ecac_sessao import extrair_cookies_firefox, localizar_perfil_firefox  # type: ignore
+
+        prof = localizar_perfil_firefox(perfil)
+        cookies = extrair_cookies_firefox(prof, incluir_sso=False)
+        if cookies:
+            return cookies, f"firefox:{prof.name}"
+    except Exception as e_ff:
+        logger.debug("[INFOJUD_API] Leitura de cookies do Firefox ativo indisponível: %s", e_ff)
+
+    # 2) Fallback: tools/ecac_sessao.json salvo previamente
+    json_path = tools_dir / "ecac_sessao.json"
+    if json_path.is_file():
+        try:
+            dados = json.loads(json_path.read_text(encoding="utf-8"))
+            cookies = dados.get("cookies") or []
+            if isinstance(cookies, list) and cookies:
+                return cookies, f"arquivo:{json_path.name}"
+        except Exception as e_js:
+            logger.debug("[INFOJUD_API] Falha ao ler %s: %s", json_path, e_js)
+
+    return [], "nenhuma"
+
+
+def _injetar_cookies_no_contexto_pw(driver: Any, cookies: List[Dict[str, Any]]) -> bool:
+    """Injeta cookies do e-CAC no `page.context` do Playwright quando disponível."""
+    page = _obter_page_playwright(driver)
+    if page is None or not hasattr(page, "context") or not cookies:
+        return False
+    try:
+        limpos: List[Dict[str, Any]] = []
+        for c in cookies:
+            if not isinstance(c, dict) or not c.get("name") or not c.get("domain"):
+                continue
+            item: Dict[str, Any] = {
+                "name": str(c["name"]),
+                "value": str(c.get("value") or ""),
+                "domain": str(c["domain"]),
+                "path": str(c.get("path") or "/"),
+                "secure": bool(c.get("secure")),
+                "httpOnly": bool(c.get("httpOnly")),
+            }
+            if c.get("expires") is not None:
+                try:
+                    item["expires"] = float(c["expires"])
+                except Exception:
+                    pass
+            ss = c.get("sameSite")
+            if ss in ("Strict", "Lax", "None"):
+                if ss == "None" and not item["secure"]:
+                    ss = "Lax"
+                item["sameSite"] = ss
+            limpos.append(item)
+        if limpos:
+            page.context.add_cookies(limpos)
+            return True
     except Exception as e:
-        logger.debug("[INFOJUD_API] Erro HTTP Decjuiz (%s): %s", url, e)
-        return {"ok": False, "motivo": f"erro_http:{type(e).__name__}"}
+        logger.debug("[INFOJUD_API] Falha ao injetar cookies no Playwright: %s", e)
+    return False
+
+
+def _popular_cookie_jar(cookies: List[Dict[str, Any]]) -> http.cookiejar.CookieJar:
+    cj = http.cookiejar.CookieJar()
+    for c in cookies:
+        if not isinstance(c, dict) or not c.get("name"):
+            continue
+        domain = str(c.get("domain") or "cav.receita.fazenda.gov.br")
+        domain_dot = domain.startswith(".")
+        path = str(c.get("path") or "/")
+        exp = c.get("expires")
+        try:
+            exp_int = int(float(exp)) if exp is not None else None
+        except Exception:
+            exp_int = None
+        cookie = http.cookiejar.Cookie(
+            version=0,
+            name=str(c["name"]),
+            value=str(c.get("value") or ""),
+            port=None,
+            port_specified=False,
+            domain=domain,
+            domain_specified=True,
+            domain_initial_dot=domain_dot,
+            path=path,
+            path_specified=True,
+            secure=bool(c.get("secure")),
+            expires=exp_int,
+            discard=exp_int is None,
+            comment=None,
+            comment_url=None,
+            rest={"HttpOnly": None} if c.get("httpOnly") else {},
+            rfc2109=False,
+        )
+        cj.set_cookie(cookie)
+    return cj
+
+
+def sincronizar_cookies_ecac(
+    driver: Any = None,
+    perfil: Optional[str] = None,
+    forcar: bool = False,
+) -> Dict[str, Any]:
+    """Carrega cookies e-CAC (Playwright -> Firefox ativo -> ecac_sessao.json) e sincroniza no driver."""
+    global _CACHE_COOKIES_ECAC, _CACHE_COOKIE_JAR
+
+    if not forcar and _CACHE_COOKIES_ECAC and _tem_cookies_sessao_ecac(_CACHE_COOKIES_ECAC):
+        if driver is not None and not _tem_cookies_sessao_ecac(_extrair_cookies_do_contexto_pw(driver)):
+            _injetar_cookies_no_contexto_pw(driver, _CACHE_COOKIES_ECAC)
+        return {
+            "ok": True,
+            "origem": "cache",
+            "qtd": len(_CACHE_COOKIES_ECAC),
+            "autenticado": True,
+            "injetado_pw": False,
+        }
+
+    # 1) Se não forçou refresh, tenta aproveitar cookies já existentes no contexto Playwright
+    if not forcar and driver is not None:
+        pw_cookies = _extrair_cookies_do_contexto_pw(driver)
+        if _tem_cookies_sessao_ecac(pw_cookies):
+            _CACHE_COOKIES_ECAC = pw_cookies
+            _CACHE_COOKIE_JAR = _popular_cookie_jar(pw_cookies)
+            return {
+                "ok": True,
+                "origem": "playwright",
+                "qtd": len(pw_cookies),
+                "autenticado": True,
+                "injetado_pw": False,
+            }
+
+    # 2) Extrai do Firefox ativo (cookies.sqlite + recovery.jsonlz4) ou tools/ecac_sessao.json
+    ff_cookies, origem = _extrair_cookies_firefox_ou_arquivo(perfil=perfil)
+    if ff_cookies:
+        _CACHE_COOKIES_ECAC = ff_cookies
+        _CACHE_COOKIE_JAR = _popular_cookie_jar(ff_cookies)
+        injetado = _injetar_cookies_no_contexto_pw(driver, ff_cookies) if driver is not None else False
+        tem_auth = _tem_cookies_sessao_ecac(ff_cookies)
+        logger.info(
+            "[INFOJUD_API] Sessão e-CAC sincronizada (%s): %d cookies | auth=%s | injetado_pw=%s",
+            origem,
+            len(ff_cookies),
+            tem_auth,
+            injetado,
+        )
+        return {
+            "ok": tem_auth,
+            "origem": origem,
+            "qtd": len(ff_cookies),
+            "autenticado": tem_auth,
+            "injetado_pw": injetado,
+        }
+
+    return {"ok": False, "origem": "nenhuma", "qtd": 0, "autenticado": False, "injetado_pw": False}
+
+
+def _http_get_decjuiz_urllib(url: str, cookie_jar: http.cookiejar.CookieJar, timeout_s: float = 15.0) -> Tuple[int, str, str, bytes]:
+    """GET direto em `cav.receita.fazenda.gov.br` via urllib (evita ECONNRESET/cert do Node.js Playwright)."""
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme != "https" or parsed.hostname != "cav.receita.fazenda.gov.br":
+        raise ValueError(f"URL não permitida no cliente INFOJUD: {url}")
+
+    # Cadeia ICP-Brasil da Receita Federal não vem no bundle padrão do Python/Node no Windows
+    ssl_ctx = ssl.create_default_context()
+    ssl_ctx.check_hostname = False
+    ssl_ctx.verify_mode = ssl.CERT_NONE
+
+    opener = urllib.request.build_opener(
+        urllib.request.HTTPSHandler(context=ssl_ctx),
+        urllib.request.HTTPCookieProcessor(cookie_jar),
+    )
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": _USER_AGENT_FIREFOX,
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            "Accept-Language": "pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7",
+            "Referer": f"{URL_ECAC_BASE}/Servicos/ATSDR/Decjuiz/principal.asp",
+        },
+        method="GET",
+    )
+    try:
+        with opener.open(req, timeout=timeout_s) as resp:
+            status = int(getattr(resp, "status", 200) or 200)
+            final_url = str(resp.geturl() or url)
+            content_type = str(resp.headers.get("Content-Type") or "")
+            body_bytes = resp.read()
+            return status, final_url, content_type, body_bytes
+    except urllib.error.HTTPError as he:
+        body_bytes = he.read() if hasattr(he, "read") else b""
+        content_type = str(he.headers.get("Content-Type") or "") if he.headers else ""
+        return int(he.code), str(he.geturl() or url), content_type, body_bytes
+
+
+def _get_html_decjuiz(driver: Any, url: str) -> Dict[str, Any]:
+    """Busca HTML da página Decjuiz via HTTP direto com cookies do e-CAC sincronizados (Playwright/Firefox)."""
+    global _CACHE_COOKIE_JAR
+
+    sync = sincronizar_cookies_ecac(driver=driver, forcar=False)
+    if not sync.get("autenticado") or _CACHE_COOKIE_JAR is None:
+        sync = sincronizar_cookies_ecac(driver=driver, forcar=True)
+        if not sync.get("autenticado") or _CACHE_COOKIE_JAR is None:
+            return {"ok": False, "motivo": "nao_autenticado", "status": 0}
+
+    for tentativa in range(2):
+        try:
+            status, final_url, content_type, body_bytes = _http_get_decjuiz_urllib(url, _CACHE_COOKIE_JAR, timeout_s=15.0)
+            html_txt = _decodificar_html_decjuiz(body_bytes, content_type)
+            if _eh_pagina_sessao_inativa(html_txt, status=status, final_url=final_url):
+                if tentativa == 0:
+                    # Sessão em cache pode ter expirado — recarrega cookies frescos do Firefox ativo 1x
+                    sync_refresh = sincronizar_cookies_ecac(driver=driver, forcar=True)
+                    if sync_refresh.get("autenticado") and _CACHE_COOKIE_JAR is not None:
+                        continue
+                return {"ok": False, "motivo": "nao_autenticado", "status": status}
+            return {"ok": True, "html": html_txt, "status": status, "final_url": final_url}
+        except Exception as e:
+            msg_curta = str(e).splitlines()[0][:140]
+            logger.warning("[INFOJUD_API] Erro HTTP Decjuiz (%s): %s: %s", url, type(e).__name__, msg_curta)
+            return {"ok": False, "motivo": f"erro_http:{type(e).__name__}:{msg_curta}"}
+    return {"ok": False, "motivo": "nao_autenticado", "status": 0}
 
 
 def consultar_doc_infojud_http(driver: Any, doc: str) -> Dict[str, Any]:
@@ -451,13 +736,19 @@ def resolver_ou_cadastrar_endereco_infojud(
 
 def _formatar_endereco_certidao(d: Dict[str, Any], empresa: bool = False) -> str:
     if empresa and d.get("empresaEnderecoRaw"):
-        end = str(d["empresaEnderecoRaw"]).strip()
+        partes = [str(d["empresaEnderecoRaw"]).strip()]
+        b_emp = _norm(d.get("empresaBairro") or "")
+        if b_emp and b_emp not in _norm(partes[0]):
+            partes.append(b_emp)
+        cid_emp = "/".join(p for p in (_norm(d.get("empresaMunicipio")), _norm(d.get("empresaUf"))) if p)
+        if cid_emp:
+            partes.append(cid_emp)
         cep = _apenas_numeros(d.get("empresaCep") or "")
         if len(cep) == 8:
             cep_fmt = f"{cep[:5]}-{cep[5:]}"
-            if cep_fmt not in end and cep not in end:
-                end += f" - CEP: {cep_fmt}"
-        return end
+            if cep_fmt not in partes[0] and cep not in partes[0]:
+                partes.append(f"CEP: {cep_fmt}")
+        return " - ".join(p for p in partes if p)
 
     partes: List[str] = []
     if d.get("rua"):

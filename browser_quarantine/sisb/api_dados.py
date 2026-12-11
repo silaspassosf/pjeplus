@@ -2,7 +2,7 @@
 """SISB/api_dados.py — Extração de dados (contas/agências, endereços e e-mails)
 de ordens de Requisição de Informações do SISBAJUD 100% via API.
 
-Fluxo acionado no bucket `sisb` do PEC pela observação `inffo <protocolo>`:
+Fluxo acionado no bucket `sisb` do PEC pela observação `inff <protocolo>` (ou `inffo`):
   1. GET /v1/ordem?protocolo=<protocolo>&... -> codOrdemJudicial
   2. GET /v1/ordem/judicial/{codOrdemJudicial} -> cabeçalho (processo, protocolo, juízo)
   3. GET /v1/ordem/{codOrdemJudicial}/pessoas-pesquisadas-com-resposta (fallback reus-com-resposta)
@@ -210,9 +210,9 @@ def _formatar_conta_bancaria(banco: str, texto_ag_conta: str) -> str:
 
 
 def extrair_protocolo_da_observacao(observacao: str) -> str | None:
-    """Extrai o número de protocolo SISBAJUD (10-18 dígitos) da observação `inffo <protocolo>`."""
+    """Extrai o número de protocolo SISBAJUD (10-18 dígitos) da observação `inff <protocolo>`."""
     txt = str(observacao or '')
-    m = re.search(r'\binff?o\b[^\d]*(\d{10,18})', txt, flags=re.IGNORECASE)
+    m = re.search(r'\b(?:inffo|inff|info)\b[^\d]*(\d{10,18})', txt, flags=re.IGNORECASE)
     if m:
         return m.group(1)
     m2 = re.search(r'\b(\d{12,18})\b', txt)
@@ -491,7 +491,7 @@ def ler_dados_requisicao_api(protocolo_ou_id: str, token=None, driver=None,
 
 def executar_extracao_dados_sisb_api(driver, dados_processo, driver_pje=None,
                                      observacao='', log=True, fechar_driver=True):
-    """Entry point do bucket `sisb` no PEC para observação `inffo <protocolo>`:
+    """Entry point do bucket `sisb` no PEC para observação `inff <protocolo>` (ou `inffo`):
       1. Extrai protocolo da observação
       2. Busca dados da ordem 100% via API SISBAJUD
       3. Salva HTML no clipboard e executa `anex_dados(driver_pje)`

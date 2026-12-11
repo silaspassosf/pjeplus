@@ -184,15 +184,96 @@ def executar_movimento_judicial(driver, movimento: Union[str, int]) -> bool:
     async (movimentoStr) => {
         function norm(t) {
             if (!t) return '';
-            return t.normalize('NFKD')
+            return String(t).normalize('NFKD')
                 .replace(/[\\u0300-\\u036f]/g, '')
                 .toLowerCase()
                 .replace(/[\\r\\n\\t]+/g, ' ')
+                .replace(/\\s+/g, ' ')
                 .trim();
+        }
+
+        function normSemParen(t) {
+            return norm(String(t || '').replace(/\\(s\\)/gi, '').replace(/[()]+/g, ' '));
+        }
+
+        function escapeRegExp(s) {
+            return String(s || '').replace(/[.*+?^${}()|[\\]\\\\]/g, '\\\\$&');
         }
 
         function sleep(ms) {
             return new Promise(r => setTimeout(r, ms));
+        }
+
+        function parsearMovimentos(raw) {
+            const s = String(raw || '').trim().replace(/\\)\\s*-\\s*/g, '),');
+            if (!s) return [];
+            const grupos = [];
+            for (const blocoPv of s.split(';').map(x => x.trim()).filter(Boolean)) {
+                let buf = '';
+                let nivel = 0;
+                for (let i = 0; i < blocoPv.length; i++) {
+                    const ch = blocoPv[i];
+                    if (ch === '(') { nivel++; buf += ch; continue; }
+                    if (ch === ')') { nivel = Math.max(0, nivel - 1); buf += ch; continue; }
+                    if (ch === '-' && nivel === 0) {
+                        const depois = blocoPv.slice(i + 1);
+                        const ehCnj = /\\d{7}$/.test(buf);
+                        const ehArtLetra = /^[A-Za-z]\\b/.test(depois);
+                        const ehCodDesc = /^\\s*\\d+\\s*$/.test(buf) && /^\\s*[A-Za-zÀ-ÿ]/.test(depois);
+                        if (!ehCnj && !ehArtLetra && !ehCodDesc && buf.trim() && depois.trim()) {
+                            grupos.push(buf.trim());
+                            buf = '';
+                            continue;
+                        }
+                    }
+                    buf += ch;
+                }
+                if (buf.trim()) grupos.push(buf.trim());
+            }
+            return grupos
+                .map(g => g.split(/[+,/]/).map(x => x.trim()).filter(Boolean))
+                .filter(arr => arr.length > 0);
+        }
+
+        async function buscarMapaComplementosApi(idMov) {
+            const mapa = new Map();
+            try {
+                const mPid = String(window.location.href || '').match(/\\/processo\\/(\\d+)/);
+                if (!mPid || !idMov) return mapa;
+                const resp = await fetch(
+                    `/pje-comum-api/api/lancadormovimentos/${mPid[1]}/${idMov}/complementos?filtrarLancamentoManual=true`,
+                    { credentials: 'include' }
+                );
+                if (!resp.ok) return mapa;
+                const defs = await resp.json();
+                if (!Array.isArray(defs)) return mapa;
+                for (const cdef of defs) {
+                    for (const op of (cdef && Array.isArray(cdef.opcoes) ? cdef.opcoes : [])) {
+                        const val = String(op.valor || '').trim();
+                        if (!val) continue;
+                        if (op.codigo !== undefined && op.codigo !== null && String(op.codigo).trim()) {
+                            mapa.set(String(op.codigo).trim(), val);
+                        }
+                        if (op.id !== undefined && op.id !== null && String(op.id).trim()) {
+                            mapa.set(String(op.id).trim(), val);
+                        }
+                    }
+                }
+            } catch (_) {
+                // fallback silencioso apenas por texto do DOM
+            }
+            return mapa;
+        }
+
+        function detectarSnackbarPericias() {
+            const snacks = Array.from(document.querySelectorAll('simple-snack-bar, snack-bar-container'));
+            for (const s of snacks) {
+                const txt = norm(s.innerText || s.textContent || '');
+                if (txt.includes('quantidade de pericia') || (txt.includes('pericia') && txt.includes('erro ao salvar'))) {
+                    return s.innerText || s.textContent || 'Erro ao salvar quantidade de pericias';
+                }
+            }
+            return '';
         }
 
         if (!movimentoStr) return { sucesso: false, erro: 'Movimento vazio' };
@@ -201,73 +282,73 @@ def executar_movimento_judicial(driver, movimento: Union[str, int]) -> bool:
         let guia = document.querySelector('pje-editor-lateral div[aria-posinset="2"]');
         if (!guia) {
             const tabs = Array.from(document.querySelectorAll('pje-editor-lateral div[role="tab"], .mat-tab-label'));
-            guia = tabs.find(t => {
-                const txt = norm(t.textContent || '');
-                return txt.includes('movimento');
-            });
+            guia = tabs.find(t => norm(t.textContent || '').includes('movimento'));
         }
-        if (guia) {
-            if (guia.getAttribute('aria-selected') === 'false') {
-                guia.click();
-                await sleep(600);
-            }
+        if (guia && guia.getAttribute('aria-selected') === 'false') {
+            guia.click();
+            await sleep(600);
         }
 
-        // 2. Decomposição do movimento (gigs-plugin ~11854)
-        // Suporta divisores de movimentos múltiplos e estágios (/ ou , ou ; ou ' - ')
-        let str = String(movimentoStr).trim();
-        let padraoDivisor = /(?<!\\d{7})\\-/gm;
-        let complementosPrimarios = str.includes('/') ? [str] : str.split(padraoDivisor);
+        // 2. Decomposição multi-movimento e multi-estágio (suporta +, /, ,, ; e - estilo aaDespacho)
+        const gruposMov = parsearMovimentos(movimentoStr);
+        if (gruposMov.length === 0) {
+            return { sucesso: false, erro: 'Especificação de movimento inválida: ' + movimentoStr };
+        }
 
         const lancador = document.querySelector('pje-lancador-de-movimentos') || document;
 
-        for (let comp of complementosPrimarios) {
-            comp = comp.trim();
-            if (!comp) continue;
+        for (const partes of gruposMov) {
+            const primario = partes[0] || '';
+            const secundarios = partes.slice(1);
+            const mPrimPuro = primario.match(/^(\\d+)$/);
+            const mPrimPref = primario.match(/^(\\d+)\\s*[-–:]\\s*(.+)$/);
+            const primCod = mPrimPuro ? mPrimPuro[1] : (mPrimPref ? mPrimPref[1] : '');
+            const primNorm = normSemParen(mPrimPref ? mPrimPref[2] : primario);
+            const primPalavras = primNorm.split(' ').filter(Boolean);
 
-            let partes = [];
-            if (comp.includes('/')) {
-                partes = comp.split('/').map(s => s.trim()).filter(Boolean);
-            } else if (comp.includes(',')) {
-                partes = comp.split(',').map(s => s.trim()).filter(Boolean);
-            } else if (comp.includes(';')) {
-                partes = comp.split(';').map(s => s.trim()).filter(Boolean);
-            } else {
-                partes = [comp];
-            }
-
-            let primario = partes[0] || '';
-            let secundarios = partes.slice(1);
-            let primarioNorm = norm(primario);
-
-            // 3. Localizar pje-movimento mat-checkbox e label (gigs-plugin ~11870)
+            // 3. Localizar pje-movimento mat-checkbox e label (aceita código OU descrição por texto)
             let chkAlvo = null;
             let labelAlvo = null;
             let blocoAlvo = null;
+            let idMovDetectado = primCod || '';
 
             const blocos = Array.from(lancador.querySelectorAll('pje-movimento'));
+            const rePrimFrase = primNorm ? new RegExp('\\\\b' + escapeRegExp(primNorm) + '\\\\b') : null;
+            const rePrimPalavras = primPalavras.map(w => new RegExp('\\\\b' + escapeRegExp(w)));
+            let melhorPrio = 99;
+            let melhorLen = 1e9;
             for (const b of blocos) {
                 const chk = b.querySelector('mat-checkbox');
                 const lbl = b.querySelector('mat-checkbox label, label.mat-checkbox-layout, label') || chk;
                 if (!chk || !lbl) continue;
-                const txt = norm(lbl.innerText || lbl.textContent || '');
+                const txtRaw = lbl.innerText || lbl.textContent || '';
+                const txt = norm(txtRaw);
+                const txtSp = normSemParen(txtRaw);
 
-                let match = false;
-                if (txt.includes(primarioNorm)) {
-                    match = true;
-                } else if (/^\\d+$/.test(primarioNorm)) {
-                    if (txt.includes('(' + primarioNorm + ')') || txt.split(/\\s+/).includes(primarioNorm)) {
-                        match = true;
-                    }
-                } else if (primarioNorm === 'frustrada' && (txt.includes('execucao frustrada') || txt.includes('276'))) {
-                    match = true;
+                let prio = 99;
+                if (primCod && (txt.includes('(' + primCod + ')') || txt.startsWith(primCod + ' ') || txt.split(/[^0-9]+/).includes(primCod))) {
+                    prio = 1;
+                } else if (primNorm && (txt === primNorm || txtSp === primNorm)) {
+                    prio = 2;
+                } else if (rePrimFrase && (rePrimFrase.test(txt) || rePrimFrase.test(txtSp))) {
+                    prio = 3;
+                } else if (rePrimPalavras.length > 0 && rePrimPalavras.every(rx => rx.test(txtSp))) {
+                    prio = 4;
+                } else if (primNorm && (txt.includes(primNorm) || txtSp.includes(primNorm))) {
+                    prio = 5;
+                } else if (primNorm === 'frustrada' && (txt.includes('execucao frustrada') || txt.includes('276'))) {
+                    prio = 6;
                 }
 
-                if (match) {
+                if (prio < melhorPrio || (prio === melhorPrio && prio < 99 && txtSp.length < melhorLen)) {
+                    melhorPrio = prio;
+                    melhorLen = txtSp.length;
                     blocoAlvo = b;
                     chkAlvo = chk;
                     labelAlvo = lbl;
-                    break;
+                    const mIdLbl = txtRaw.match(/\\((\\d+)\\)/);
+                    if (mIdLbl) idMovDetectado = mIdLbl[1];
+                    if (prio === 1) break;
                 }
             }
 
@@ -276,11 +357,18 @@ def executar_movimento_judicial(driver, movimento: Union[str, int]) -> bool:
                 const todosChk = Array.from(lancador.querySelectorAll('mat-checkbox'));
                 for (const chk of todosChk) {
                     const lbl = chk.querySelector('label') || chk;
-                    const txt = norm(lbl.innerText || lbl.textContent || '');
-                    if (txt.includes(primarioNorm) || (/^\\d+$/.test(primarioNorm) && txt.includes('(' + primarioNorm + ')'))) {
+                    const txtRaw = lbl.innerText || lbl.textContent || '';
+                    const txt = norm(txtRaw);
+                    const txtSp = normSemParen(txtRaw);
+                    if (
+                        (primCod && (txt.includes('(' + primCod + ')') || txt.split(/[^0-9]+/).includes(primCod))) ||
+                        (primNorm && (txt.includes(primNorm) || txtSp.includes(primNorm)))
+                    ) {
                         chkAlvo = chk;
                         labelAlvo = lbl;
                         blocoAlvo = chk.closest('pje-movimento') || chk.parentElement.parentElement || chk.parentElement;
+                        const mIdLbl = txtRaw.match(/\\((\\d+)\\)/);
+                        if (mIdLbl) idMovDetectado = mIdLbl[1];
                         break;
                     }
                 }
@@ -290,91 +378,121 @@ def executar_movimento_judicial(driver, movimento: Union[str, int]) -> bool:
                 return { sucesso: false, erro: 'Movimento não localizado no lançador: ' + primario };
             }
 
-            // Marcar checkbox caso não esteja marcado (gigs-plugin ~11872)
             const isChecked = chkAlvo.classList.contains('mat-checkbox-checked') ||
                               chkAlvo.classList.contains('mat-mdc-checkbox-checked') ||
-                              (chkAlvo.querySelector('input[type=\"checkbox\"]') && chkAlvo.querySelector('input[type=\"checkbox\"]').checked);
+                              (chkAlvo.querySelector('input[type="checkbox"]') && chkAlvo.querySelector('input[type="checkbox"]').checked);
 
             if (!isChecked) {
                 const target = labelAlvo || chkAlvo.querySelector('.mat-checkbox-inner-container') || chkAlvo;
                 target.click();
-                await sleep(600); // Aguarda Angular instanciar complementos
+                await sleep(700); // Aguarda Angular instanciar complementos
             }
 
-            // 4. Preencher complementos secundários (dropdown / opção / input)
+            // 4. Preencher complementos secundários (suporta código OU texto + múltiplos dropdowns / parExcludente)
             if (secundarios.length > 0) {
-                await sleep(500);
+                await sleep(400);
+                const mapaCodParaTexto = await buscarMapaComplementosApi(idMovDetectado);
+                const containerMov = blocoAlvo || chkAlvo.closest('pje-movimento') || chkAlvo.parentElement.parentElement || lancador;
 
-                for (let i = 0; i < secundarios.length; i++) {
-                    const item = secundarios[i];
-                    const itemNorm = norm(item);
+                for (const itemRaw of secundarios) {
+                    const itemLimpo = String(itemRaw || '').replace(/[()]+/g, '').trim();
+                    if (!itemLimpo) continue;
+                    const mCod = itemLimpo.match(/^(\\d+)$/);
+                    const codStr = mCod ? mCod[1] : '';
+                    const textoApi = codStr && mapaCodParaTexto.has(codStr) ? mapaCodParaTexto.get(codStr) : '';
+                    const alvosNorm = [normSemParen(itemLimpo)];
+                    if (textoApi) alvosNorm.push(normSemParen(textoApi));
 
-                    const containerMov = blocoAlvo || chkAlvo.closest('pje-movimento') || chkAlvo.parentElement.parentElement;
-
-                    // Localiza o próximo complemento não preenchido (gigs-plugin ~11880: pje-complemento mat-form-field[class*=\"ng-untouched\"])
-                    let compSecundario = containerMov.querySelector('pje-complemento mat-form-field[class*=\"ng-untouched\"]');
-                    if (!compSecundario) {
-                        const comps = Array.from(containerMov.querySelectorAll('pje-complemento'));
-                        for (const c of comps) {
-                            const sel = c.querySelector('mat-select');
-                            if (sel) {
-                                const valTxt = (sel.querySelector('.mat-select-value-text, .mat-select-value') || {}).innerText || '';
-                                if (!valTxt.trim()) { compSecundario = c; break; }
-                            }
-                            const inp = c.querySelector('input:not([type=\"checkbox\"]), textarea');
-                            if (inp && !inp.value.trim()) { compSecundario = c; break; }
+                    const matchOpcao = (txtOptRaw) => {
+                        const t = norm(txtOptRaw);
+                        const tSp = normSemParen(txtOptRaw);
+                        if (codStr && (t.includes('(' + codStr + ')') || t.split(/[^0-9]+/).includes(codStr))) {
+                            return 1;
                         }
-                        if (!compSecundario && comps.length > i) {
-                            compSecundario = comps[i];
+                        for (const alvo of alvosNorm) {
+                            if (!alvo) continue;
+                            if (t === alvo || tSp === alvo) return 1;
                         }
-                    }
+                        for (const alvo of alvosNorm) {
+                            if (!alvo) continue;
+                            if (t.includes(alvo) || tSp.includes(alvo)) return 2;
+                            const palavras = alvo.split(' ').filter(Boolean);
+                            if (palavras.length > 1 && palavras.every(w => tSp.includes(w))) return 3;
+                        }
+                        return 0;
+                    };
 
-                    if (!compSecundario) {
-                        compSecundario = lancador.querySelector('pje-complemento mat-form-field[class*=\"ng-untouched\"]');
-                    }
+                    const fecharOverlaySelect = async () => {
+                        const backdrop = document.querySelector('.cdk-overlay-backdrop-showing, .cdk-overlay-backdrop');
+                        if (backdrop) {
+                            backdrop.click();
+                        } else {
+                            document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true }));
+                        }
+                        await sleep(200);
+                    };
 
-                    if (!compSecundario) {
-                        return { sucesso: false, erro: 'Campo de complemento secundário não encontrado para: ' + item };
-                    }
+                    // Coleta todos os mat-select ainda vazios e habilitados do movimento (resolve parExcludente como classe processual vs nome do incidente)
+                    const todosSelects = Array.from(containerMov.querySelectorAll('pje-complemento mat-select, mat-select'))
+                        .filter(sel => {
+                            if (sel.getAttribute('aria-disabled') === 'true' || sel.classList.contains('mat-select-disabled')) return false;
+                            const style = window.getComputedStyle(sel);
+                            if (style.display === 'none' || style.visibility === 'hidden') return false;
+                            const valTxt = ((sel.querySelector('.mat-select-value-text, .mat-select-value') || {}).innerText || '').trim();
+                            return !valTxt;
+                        });
 
-                    // Complemento combobox (mat-select) - gigs-plugin ~12122 / escolherOpcaoTeste2 ~36759
-                    const comboBox = compSecundario.querySelector('mat-select');
-                    if (comboBox) {
+                    let preenchido = false;
+                    for (const comboBox of todosSelects) {
                         comboBox.focus();
                         comboBox.click();
-                        await sleep(400);
+                        await sleep(350);
 
-                        let optEncontrada = null;
-                        for (let tentativa = 0; tentativa < 10; tentativa++) {
-                            const opts = Array.from(document.querySelectorAll('mat-option[role=\"option\"], mat-option, .mat-select-panel mat-option'));
-                            for (const opt of opts) {
-                                const txtOpt = norm(opt.innerText || opt.textContent || '');
-                                if (txtOpt.includes(itemNorm)) {
-                                    optEncontrada = opt;
-                                    break;
+                        let melhorOpt = null;
+                        let melhorPrioOpt = 99;
+                        for (let tentativa = 0; tentativa < 6; tentativa++) {
+                            const opts = Array.from(document.querySelectorAll('mat-option[role="option"], mat-option, .mat-select-panel mat-option'));
+                            if (opts.length > 0) {
+                                for (const opt of opts) {
+                                    const p = matchOpcao(opt.innerText || opt.textContent || '');
+                                    if (p > 0 && p < melhorPrioOpt) {
+                                        melhorPrioOpt = p;
+                                        melhorOpt = opt;
+                                        if (p === 1) break;
+                                    }
                                 }
+                                break;
                             }
-                            if (optEncontrada) break;
-                            await sleep(200);
+                            await sleep(180);
                         }
 
-                        if (!optEncontrada) {
-                            return { sucesso: false, erro: 'Opção do dropdown não encontrada: ' + item };
+                        if (melhorOpt) {
+                            melhorOpt.scrollIntoView({ block: 'center' });
+                            melhorOpt.click();
+                            await sleep(550);
+                            preenchido = true;
+                            break;
                         }
-
-                        optEncontrada.scrollIntoView({ block: 'center' });
-                        optEncontrada.click();
-                        await sleep(600);
+                        await fecharOverlaySelect();
                     }
 
-                    // Complemento input / textarea - gigs-plugin ~12127
-                    const input = compSecundario.querySelector('input:not([type=\"checkbox\"]), textarea');
-                    if (input) {
-                        input.focus();
-                        input.value = item;
-                        input.dispatchEvent(new Event('input', { bubbles: true }));
-                        input.dispatchEvent(new Event('change', { bubbles: true }));
-                        await sleep(400);
+                    if (!preenchido) {
+                        // Fallback para complemento input / textarea livre
+                        const inputs = Array.from(containerMov.querySelectorAll('pje-complemento input:not([type="checkbox"]), pje-complemento textarea'))
+                            .filter(inp => !inp.disabled && !(inp.value || '').trim());
+                        if (inputs.length > 0) {
+                            const input = inputs[0];
+                            input.focus();
+                            input.value = itemLimpo;
+                            input.dispatchEvent(new Event('input', { bubbles: true }));
+                            input.dispatchEvent(new Event('change', { bubbles: true }));
+                            await sleep(400);
+                            preenchido = true;
+                        }
+                    }
+
+                    if (!preenchido) {
+                        return { sucesso: false, erro: 'Opção/campo de complemento não encontrado para: ' + itemRaw };
                     }
                 }
             }
@@ -382,8 +500,8 @@ def executar_movimento_judicial(driver, movimento: Union[str, int]) -> bool:
 
         // 5. Clicar no botão Gravar do lançador (gigs-plugin ~11886)
         await sleep(400);
-        let btnGravar = lancador.querySelector('button[aria-label*=\"Gravar\"]') ||
-                        document.querySelector('pje-lancador-de-movimentos button[aria-label*=\"Gravar\"]');
+        let btnGravar = lancador.querySelector('button[aria-label*="Gravar"]') ||
+                        document.querySelector('pje-lancador-de-movimentos button[aria-label*="Gravar"]');
         if (!btnGravar) {
             const botoes = Array.from(lancador.querySelectorAll('button'));
             btnGravar = botoes.find(b => norm(b.innerText || b.getAttribute('aria-label') || '').includes('gravar'));
@@ -404,11 +522,18 @@ def executar_movimento_judicial(driver, movimento: Union[str, int]) -> bool:
                     });
                     if (btnSim) {
                         btnSim.click();
-                        await sleep(300);
+                        await sleep(400);
                         break;
                     }
                 }
                 await sleep(200);
+            }
+
+            // 7. Detectar snackbar "erro ao salvar quantidade de pericias"
+            await sleep(300);
+            const msgPericias = detectarSnackbarPericias();
+            if (msgPericias) {
+                return { sucesso: false, erro_pericias: true, erro: msgPericias };
             }
         } else {
             return { sucesso: false, erro: 'Botão Gravar movimento não encontrado' };
@@ -418,24 +543,39 @@ def executar_movimento_judicial(driver, movimento: Union[str, int]) -> bool:
     }
     """
 
-    try:
+    def _rodar_js_mov():
         page = getattr(driver, 'page', None)
         if page is not None:
-            res = page.evaluate(js_movimento, mov_str)
-        else:
-            fn = getattr(driver, "execute_" + "script", None)
-            if fn is not None:
-                res = fn(js_movimento, mov_str)
-            else:
+            return page.evaluate(js_movimento, mov_str)
+        fn = getattr(driver, "execute_" + "script", None)
+        if fn is not None:
+            return fn(js_movimento, mov_str)
+        return {'sucesso': False, 'erro': 'Driver sem evaluate/script'}
+
+    try:
+        for tentativa in range(1, 3):
+            res = _rodar_js_mov()
+            if isinstance(res, dict) and res.get('erro_pericias') and tentativa == 1:
+                from Fix.log import logger
+                logger.warning(
+                    "[MOVIMENTO] Detectado 'erro ao salvar quantidade de pericias' — dando refresh e tentando novamente"
+                )
+                try:
+                    driver.refresh()
+                except Exception:
+                    pass
+                _espera.elemento(driver, 'pje-editor-lateral, pje-lancador-de-movimentos', teto=15)
+                _espera.assentar(driver, 0.8)
+                continue
+
+            if isinstance(res, dict) and not res.get('sucesso'):
+                from Fix.log import logger
+                logger.error("[MOVIMENTO] Falha no lançamento de movimento: %s", res.get('erro'))
                 return False
 
-        if isinstance(res, dict) and not res.get('sucesso'):
-            from Fix.log import logger
-            logger.error("[MOVIMENTO] Falha no lançamento de movimento: %s", res.get('erro'))
-            return False
-
-        _espera.assentar(driver, 0.5)
-        return True
+            _espera.assentar(driver, 0.5)
+            return True
+        return False
     except Exception as e:
         from Fix.log import logger
         logger.error("[MOVIMENTO] Exceção ao executar movimento judicial '%s': %s", mov_str, e)

@@ -766,7 +766,7 @@ def ato_judicial_api(
         )
         intimacoes_salvas = bool(res_int_post.get("ok"))
 
-    # 7) Lançar movimento (ex.: '50071', '276', 'bloqueio', 'frustrada', ou multi-estágio '219 / incidente de desco / polo ativo')
+    # 7) Lançar movimento (suporta código ou descrição, multi-estágio '+' / '/' / ',' e múltiplos movimentos estilo aaDespacho)
     movimento_lancado = None
     mov_payload_lancado = None
     if movimento:
@@ -775,177 +775,383 @@ def ato_judicial_api(
             "execucao frustrada": 276,
             "sobrestamento frustrada": 276,
             "bloqueio": 11382,
+            "mero expediente": 11010,
         }
-        mov_str = str(movimento).strip()
-        partes_mov = [p.strip() for p in re.split(r"[/,]", mov_str) if p.strip()]
-        primeiro_tok = partes_mov[0] if partes_mov else mov_str
-        termos_comp = partes_mov[1:] if len(partes_mov) > 1 else []
 
-        m_cod = re.search(r"(\d+)", primeiro_tok)
-        cod_mov = int(m_cod.group(1)) if m_cod else None
-        id_mov_resolvido = None
+        def _eh_erro_qtd_pericias(resp_ou_txt: Any) -> bool:
+            if isinstance(resp_ou_txt, dict):
+                txt = f"{resp_ou_txt.get('error') or ''} {resp_ou_txt.get('data') or ''}"
+            else:
+                txt = str(resp_ou_txt or "")
+            t = _norm(txt)
+            return ("quantidade de pericia" in t) or ("pericia" in t and "erro ao salvar" in t)
 
-        if cod_mov is None:
-            mov_norm = re.sub(r"\s+", " ", _norm(primeiro_tok)).strip()
+        def _parsear_especificacao_movimentos(raw: str) -> List[List[str]]:
+            s = re.sub(r"\)\s*-\s*", "),", str(raw or "").strip())
+            if not s:
+                return []
+            grupos_raw: List[str] = []
+            for bloco_pv in [b.strip() for b in s.split(";") if b.strip()]:
+                # Separa múltiplos movimentos primários por '-' fora de parênteses (estilo aaDespacho: (?<!\d{7})-),
+                # preservando prefixo "219 - Descrição" e sufixos legais tipo "art. 852-B".
+                buf: List[str] = []
+                nivel_paren = 0
+                i = 0
+                n = len(bloco_pv)
+                while i < n:
+                    ch = bloco_pv[i]
+                    if ch == "(":
+                        nivel_paren += 1
+                        buf.append(ch)
+                        i += 1
+                        continue
+                    if ch == ")":
+                        nivel_paren = max(0, nivel_paren - 1)
+                        buf.append(ch)
+                        i += 1
+                        continue
+                    if ch == "-" and nivel_paren == 0:
+                        antes = "".join(buf)
+                        depois = bloco_pv[i + 1:]
+                        eh_cnj = bool(re.search(r"\d{7}$", antes))
+                        eh_artigo_letra = bool(re.match(r"^[A-Za-z]\b", depois))
+                        eh_cod_desc = bool(
+                            re.fullmatch(r"\s*\d+\s*", antes)
+                            and re.match(r"^\s*[A-Za-zÀ-ÿ]", depois)
+                        )
+                        if not eh_cnj and not eh_artigo_letra and not eh_cod_desc and antes.strip() and depois.strip():
+                            grupos_raw.append(antes.strip())
+                            buf = []
+                            i += 1
+                            continue
+                    buf.append(ch)
+                    i += 1
+                resto = "".join(buf).strip()
+                if resto:
+                    grupos_raw.append(resto)
+
+            resultado: List[List[str]] = []
+            for g in grupos_raw:
+                tokens = [p.strip() for p in re.split(r"[+,/]", g) if p.strip()]
+                if tokens:
+                    resultado.append(tokens)
+            return resultado
+
+        def _achatar_defs(itens: List[Any]) -> List[Dict[str, Any]]:
+            acc: List[Dict[str, Any]] = []
+            for it in itens or []:
+                if not isinstance(it, dict):
+                    continue
+                filhos = it.get("filhos") or it.get("movimentos")
+                if isinstance(filhos, list) and filhos:
+                    acc.extend(_achatar_defs(filhos))
+                elif it.get("id"):
+                    acc.append(it)
+            return acc
+
+        def _codigo_def(item: Dict[str, Any]) -> str:
+            v = item.get("codigo")
+            if v is None:
+                v = item.get("codEvento")
+            if v is None:
+                v = item.get("codigoEvento")
+            if v is None:
+                v = item.get("id")
+            return str(v or "").strip()
+
+        _defs_poss_cache: Optional[List[Dict[str, Any]]] = None
+
+        def _obter_defs_possiveis() -> List[Dict[str, Any]]:
+            nonlocal _defs_poss_cache
+            if _defs_poss_cache is not None:
+                return _defs_poss_cache
             movs_possiveis = params.get("movimentosPossiveis") or []
-            if movs_possiveis and mov_norm:
-                res_poss = client.request_gateway(
-                    "POST",
-                    "/pje-comum-api/api/definicaomovimentos",
-                    params={"agrupamento": "true"},
-                    json_data=movs_possiveis,
-                    headers={"Content-Type": "application/json"},
+            if not movs_possiveis:
+                _defs_poss_cache = []
+                return _defs_poss_cache
+            res_poss = client.request_gateway(
+                "POST",
+                "/pje-comum-api/api/definicaomovimentos",
+                params={"agrupamento": "true"},
+                json_data=movs_possiveis,
+                headers={"Content-Type": "application/json"},
+            )
+            bruto = res_poss.get("data") if (res_poss.get("ok") and isinstance(res_poss.get("data"), list)) else []
+            achatado = _achatar_defs(bruto)
+            _defs_poss_cache = achatado if achatado else [x for x in bruto if isinstance(x, dict) and x.get("id")]
+            return _defs_poss_cache
+
+        def _resolver_id_por_codigo(cod_num: int) -> Optional[int]:
+            res_def = client.request_gateway(
+                "POST",
+                "/pje-comum-api/api/definicaomovimentos",
+                params={"agrupamento": "false"},
+                json_data=[cod_num],
+                headers={"Content-Type": "application/json"},
+            )
+            if res_def.get("ok") and isinstance(res_def.get("data"), list) and res_def["data"]:
+                defs = [d for d in res_def["data"] if isinstance(d, dict) and d.get("id")]
+                exact = next(
+                    (d for d in defs if _codigo_def(d) == str(cod_num) or int(d["id"]) == cod_num),
+                    defs[0] if defs else None,
                 )
-                itens_poss = res_poss.get("data") if (res_poss.get("ok") and isinstance(res_poss.get("data"), list)) else []
+                if exact and exact.get("id"):
+                    return int(exact["id"])
+            for d in _obter_defs_possiveis():
+                if _codigo_def(d) == str(cod_num) or int(d["id"]) == cod_num:
+                    return int(d["id"])
+            return cod_num
+
+        def _resolver_id_movimento(tok: str) -> Optional[int]:
+            tok_limpo = str(tok or "").strip()
+            if not tok_limpo:
+                return None
+            # Código puro ("219") ou prefixo "219 - Julgado..."
+            m_puro = re.fullmatch(r"\d+", tok_limpo)
+            m_pref = re.match(r"^(\d+)\s*[-–:]\s+", tok_limpo)
+            if m_puro or m_pref:
+                cod_num = int(m_puro.group(0) if m_puro else m_pref.group(1))
+                return _resolver_id_por_codigo(cod_num)
+
+            def _norm_mov_txt(txt: str) -> str:
+                s_clean = re.sub(r"\(s\)", "", str(txt or ""), flags=re.IGNORECASE)
+                s_clean = re.sub(r"[()]+", " ", s_clean)
+                return re.sub(r"\s+", " ", _norm(s_clean)).strip()
+
+            mov_norm = _norm_mov_txt(tok_limpo)
+            if mov_norm:
+                itens_poss = _obter_defs_possiveis()
                 palavras_alvo = [w for w in mov_norm.split(" ") if w]
+                re_frase = re.compile(r"\b" + re.escape(mov_norm) + r"\b")
+                re_palavras = [re.compile(r"\b" + re.escape(w)) for w in palavras_alvo]
                 melhor = None
                 melhor_prio = 99
+                melhor_len = 10**9
                 for item in itens_poss:
-                    if not isinstance(item, dict) or not item.get("id"):
-                        continue
                     desc_raw = str(item.get("descricao") or item.get("nome") or item.get("textoFinal") or "")
-                    desc_norm = re.sub(r"\s+", " ", _norm(desc_raw)).strip()
+                    desc_norm = _norm_mov_txt(desc_raw)
                     if not desc_norm:
                         continue
                     prio = 99
                     if desc_norm == mov_norm:
                         prio = 1
-                    elif mov_norm in desc_norm:
+                    elif re_frase.search(desc_norm):
                         prio = 2
-                    elif palavras_alvo and all(w in desc_norm for w in palavras_alvo):
+                    elif re_palavras and all(rx.search(desc_norm) for rx in re_palavras):
                         prio = 3
-                    if prio < melhor_prio:
+                    elif mov_norm in desc_norm:
+                        prio = 4
+                    elif palavras_alvo and all(w in desc_norm for w in palavras_alvo):
+                        prio = 5
+                    if prio < melhor_prio or (prio == melhor_prio and prio < 99 and len(desc_norm) < melhor_len):
                         melhor_prio = prio
+                        melhor_len = len(desc_norm)
                         melhor = item
                         if prio == 1:
                             break
-                if melhor:
-                    id_mov_resolvido = int(melhor["id"])
-                    cod_mov = int(melhor.get("codigo") or melhor["id"])
+                if melhor and melhor.get("id"):
                     logger.info(
                         "[ATO-API] Movimento %r resolvido via movimentosPossiveis → id=%s (%s)",
-                        primeiro_tok,
-                        id_mov_resolvido,
+                        tok_limpo,
+                        melhor["id"],
                         re.sub(r"\s+", " ", str(melhor.get("descricao") or melhor.get("nome") or "")).strip(),
                     )
+                    return int(melhor["id"])
 
-            if cod_mov is None:
                 for chave_txt, cod_txt in _MOVIMENTOS_TEXTO.items():
                     if chave_txt in mov_norm:
-                        cod_mov = cod_txt
-                        break
+                        return _resolver_id_por_codigo(cod_txt)
 
-        if cod_mov is None:
-            logger.warning("[ATO-API] Movimento %r sem código ou descrição reconhecida — ignorado", movimento)
-        else:
-            if id_mov_resolvido is not None:
-                id_mov = id_mov_resolvido
-            else:
-                res_def = client.request_gateway(
-                    "POST",
-                    "/pje-comum-api/api/definicaomovimentos",
-                    params={"agrupamento": "false"},
-                    json_data=[cod_mov],
-                    headers={"Content-Type": "application/json"},
-                )
-                id_mov = cod_mov
-                if res_def.get("ok") and isinstance(res_def.get("data"), list) and res_def["data"]:
-                    id_mov = int(res_def["data"][0].get("id", cod_mov))
+            m_fallback = re.search(r"\b(\d+)\b", tok_limpo)
+            if m_fallback:
+                return _resolver_id_por_codigo(int(m_fallback.group(1)))
+            return None
 
-            complementos_payload = []
-            if termos_comp:
-                res_comps = client.request_gateway(
-                    "GET",
-                    f"/pje-comum-api/api/lancadormovimentos/{pid}/{id_mov}/complementos",
-                    params={"filtrarLancamentoManual": "true"},
-                )
-                defs_comp = res_comps.get("data") if (res_comps.get("ok") and isinstance(res_comps.get("data"), list)) else []
-                usados_ids = set()
-                excluidos_desc = set()
-                for termo in termos_comp:
-                    t_limpo = re.sub(r"[()]+", "", termo).strip()
-                    if not t_limpo:
-                        continue
-                    t_norm = _norm(t_limpo)
-                    t_dig = re.sub(r"\D+", "", t_limpo)
-                    achou = None
+        def _resolver_complementos_api(id_mov_alvo: int, termos: List[str]) -> List[Dict[str, Any]]:
+            if not termos:
+                return []
+            res_comps = client.request_gateway(
+                "GET",
+                f"/pje-comum-api/api/lancadormovimentos/{pid}/{id_mov_alvo}/complementos",
+                params={"filtrarLancamentoManual": "true"},
+            )
+            defs_comp = res_comps.get("data") if (res_comps.get("ok") and isinstance(res_comps.get("data"), list)) else []
+            usados_ids = set()
+            excluidos_desc = set()
+            payload_comps: List[Dict[str, Any]] = []
+
+            for termo in termos:
+                t_limpo = re.sub(r"[()]+", "", str(termo or "")).strip()
+                if not t_limpo:
+                    continue
+                t_norm = re.sub(r"\s+", " ", _norm(t_limpo)).strip()
+                m_cod_puro = re.fullmatch(r"\d+", t_limpo)
+                m_cod_pref = re.match(r"^(\d+)\s*[-–:]\s*(.+)$", t_limpo)
+                t_cod = m_cod_puro.group(0) if m_cod_puro else (m_cod_pref.group(1) if m_cod_pref else "")
+                t_txt_norm = re.sub(r"\s+", " ", _norm(m_cod_pref.group(2))).strip() if m_cod_pref else t_norm
+                palavras_t = [w for w in t_txt_norm.split(" ") if w]
+
+                def _buscar_comp(modo: str):
                     for cdef in defs_comp:
                         if not isinstance(cdef, dict):
                             continue
                         cid = cdef.get("id")
-                        cdesc = _norm(cdef.get("descricao") or cdef.get("nomeParametrizado") or "")
+                        cdesc = re.sub(r"\s+", " ", _norm(cdef.get("descricao") or cdef.get("nomeParametrizado") or "")).strip()
                         if cid in usados_ids or (cdesc and cdesc in excluidos_desc):
                             continue
-                        opcoes = cdef.get("opcoes") or []
-                        for op in opcoes:
+                        for op in (cdef.get("opcoes") or []):
                             if not isinstance(op, dict):
                                 continue
                             op_cod = str(op.get("codigo") or "").strip()
                             op_id = str(op.get("id") or "").strip()
-                            op_val = _norm(op.get("valor") or "")
-                            if (t_dig and (op_cod == t_dig or op_id == t_dig)) or (t_norm and t_norm in op_val):
-                                achou = (cdef, op)
-                                break
-                        if achou:
-                            break
-                    if achou:
-                        cdef, op = achou
-                        usados_ids.add(cdef.get("id"))
-                        par_exc = _norm(cdef.get("parExcludente") or "")
-                        if par_exc:
-                            excluidos_desc.add(par_exc)
-                        complementos_payload.append({
-                            "id": cdef.get("id"),
-                            "idOpcao": op.get("id"),
-                            "tipoComplemento": cdef.get("tipoComplemento"),
+                            op_val_raw = str(op.get("valor") or "")
+                            op_val = re.sub(r"\s+", " ", _norm(op_val_raw)).strip()
+                            op_val_sp = re.sub(r"\s+", " ", _norm(re.sub(r"[()]+", " ", op_val_raw))).strip()
+                            if modo == "exato":
+                                if t_cod and (op_cod == t_cod or op_id == t_cod):
+                                    return (cdef, op)
+                                if t_txt_norm and (op_val == t_txt_norm or op_val_sp == t_txt_norm):
+                                    return (cdef, op)
+                            elif modo == "substr":
+                                if t_txt_norm and (t_txt_norm in op_val or t_txt_norm in op_val_sp):
+                                    return (cdef, op)
+                            elif modo == "palavras":
+                                if len(palavras_t) > 1 and all(w in op_val_sp for w in palavras_t):
+                                    return (cdef, op)
+                    return None
+
+                achou = _buscar_comp("exato") or _buscar_comp("substr") or _buscar_comp("palavras")
+                if achou:
+                    cdef, op = achou
+                    usados_ids.add(cdef.get("id"))
+                    par_exc = re.sub(r"\s+", " ", _norm(cdef.get("parExcludente") or "")).strip()
+                    if par_exc:
+                        excluidos_desc.add(par_exc)
+                    comp_item: Dict[str, Any] = {
+                        "id": cdef.get("id"),
+                        "idOpcao": op.get("id"),
+                        "tipoComplemento": cdef.get("tipoComplemento"),
+                    }
+                    # Obrigatório pelo PJe para tipoComplemento == "DINAMICO" (evita HTTP 500 PJE-115)
+                    if cdef.get("tipoComplementoDinamico"):
+                        comp_item["tipoComplementoDinamico"] = cdef.get("tipoComplementoDinamico")
+                    payload_comps.append(comp_item)
+                else:
+                    c_livre = next(
+                        (
+                            c for c in defs_comp
+                            if isinstance(c, dict)
+                            and c.get("id") not in usados_ids
+                            and re.sub(r"\s+", " ", _norm(c.get("descricao") or c.get("nomeParametrizado") or "")).strip() not in excluidos_desc
+                            and str(c.get("tipoComplemento") or "").upper() == "LIVRE"
+                        ),
+                        None,
+                    )
+                    if c_livre:
+                        usados_ids.add(c_livre.get("id"))
+                        par_exc_l = re.sub(r"\s+", " ", _norm(c_livre.get("parExcludente") or "")).strip()
+                        if par_exc_l:
+                            excluidos_desc.add(par_exc_l)
+                        payload_comps.append({
+                            "id": c_livre.get("id"),
+                            "valor": t_limpo,
+                            "tipoComplemento": c_livre.get("tipoComplemento"),
                         })
                     else:
-                        # Fallback para complemento de texto livre (LIVRE)
-                        c_livre = next(
-                            (
-                                c for c in defs_comp
-                                if isinstance(c, dict) and c.get("id") not in usados_ids
-                                and str(c.get("tipoComplemento") or "").upper() == "LIVRE"
-                            ),
-                            None,
-                        )
-                        if c_livre:
-                            usados_ids.add(c_livre.get("id"))
-                            complementos_payload.append({
-                                "id": c_livre.get("id"),
-                                "valor": t_limpo,
-                                "tipoComplemento": c_livre.get("tipoComplemento"),
-                            })
-                        else:
-                            logger.warning("[ATO-API] Complemento %r não encontrado para movimento %s", termo, id_mov)
+                        logger.warning("[ATO-API] Complemento %r não encontrado para movimento %s", termo, id_mov_alvo)
 
-            mov_item = {"id": id_mov}
+            return payload_comps
+
+        grupos_mov = _parsear_especificacao_movimentos(str(movimento))
+        movimentos_payload: List[Dict[str, Any]] = []
+        for partes_mov in grupos_mov:
+            primeiro_tok = partes_mov[0]
+            termos_comp = partes_mov[1:]
+            id_mov = _resolver_id_movimento(primeiro_tok)
+            if id_mov is None:
+                logger.warning("[ATO-API] Movimento %r sem código ou descrição reconhecida — ignorado", primeiro_tok)
+                continue
+            complementos_payload = _resolver_complementos_api(id_mov, termos_comp)
+            mov_item: Dict[str, Any] = {"id": id_mov}
             if complementos_payload:
                 mov_item["complementos"] = complementos_payload
+            movimentos_payload.append(mov_item)
+
+        if movimentos_payload:
             mov_payload_lancado = {
                 "idProcessoDocumento": int(id_doc),
                 "assinar": True,
-                "movimentos": [mov_item],
+                "movimentos": movimentos_payload,
             }
-            res_mov = client.request_gateway(
-                "POST",
-                f"/pje-comum-api/api/lancadormovimentos/{pid}",
-                json_data=mov_payload_lancado,
-                headers={"Content-Type": "application/json"},
-            )
+
+            def _postar_movimentos_com_retry() -> Dict[str, Any]:
+                ultimo_res: Dict[str, Any] = {}
+                for tentativa in range(1, 3):
+                    ultimo_res = client.request_gateway(
+                        "POST",
+                        f"/pje-comum-api/api/lancadormovimentos/{pid}",
+                        json_data=mov_payload_lancado,
+                        headers={"Content-Type": "application/json"},
+                    )
+                    if ultimo_res.get("ok"):
+                        return ultimo_res
+                    if tentativa == 1 and _eh_erro_qtd_pericias(ultimo_res):
+                        logger.warning(
+                            "[ATO-API] Erro de quantidade de perícias ao lançar movimento (tentativa %s) — recarregando e tentando novamente",
+                            tentativa,
+                        )
+                        try:
+                            if driver is not None and "/minutar" in str(getattr(driver, "current_url", "") or ""):
+                                driver.refresh()
+                        except Exception:
+                            pass
+                        client.request_gateway("GET", f"/pje-comum-api/api/processos/id/{pid}/documentos/minuta/M/metadados")
+                        continue
+                    break
+                return ultimo_res
+
+            res_mov = _postar_movimentos_com_retry()
             if not res_mov.get("ok"):
-                raise RuntimeError(f"Erro ao lançar movimento {cod_mov}: {res_mov.get('error')}")
+                raise RuntimeError(f"Erro ao lançar movimento {movimento}: {res_mov.get('error')}")
             movimento_lancado = res_mov.get("data")
 
-    # 7b) Sentença (tarefa 505 / conclusão Sentença): após gravar movimento, recarregar (equivalente F5),
-    #     re-gravar o movimento e re-salvar a minuta para garantir persistência no PJe.
+    # 7b) Sentença / tela com quantidade de perícias / verificação de persistência:
+    #     garante que os movimentos e complementos gravados persistam mesmo diante de
+    #     "erro ao salvar quantidade de pericias" ou perda de estado em Sentença (tarefa 505).
     eh_sentenca = (id_tarefa == 505) or ("sentenc" in _norm(conclusao_tipo))
-    if eh_sentenca and mov_payload_lancado:
+    exibe_qtd_pericias = bool(params.get("exibirCamposQuantidadesPericias"))
+    precisa_ciclo_reload = False
+    if mov_payload_lancado:
+        if eh_sentenca or exibe_qtd_pericias:
+            precisa_ciclo_reload = True
+        else:
+            try:
+                res_verif = client.request_gateway(
+                    "GET",
+                    f"/pje-comum-api/api/processos/id/{pid}/movimentos/temporario/documento/{id_doc}",
+                )
+                salvos_temp = res_verif.get("data") if (res_verif.get("ok") and isinstance(res_verif.get("data"), list)) else []
+                esperados_ids = {int(m["id"]) for m in mov_payload_lancado.get("movimentos", [])}
+                salvos_ids = {int(m.get("id") or 0) for m in salvos_temp if isinstance(m, dict)}
+                if not esperados_ids.issubset(salvos_ids):
+                    precisa_ciclo_reload = True
+                else:
+                    for m_esp in mov_payload_lancado.get("movimentos", []):
+                        comps_esp = m_esp.get("complementos") or []
+                        if comps_esp:
+                            m_salvo = next((x for x in salvos_temp if isinstance(x, dict) and int(x.get("id") or 0) == int(m_esp["id"])), None)
+                            if not m_salvo or len(m_salvo.get("complementos") or []) < len(comps_esp):
+                                precisa_ciclo_reload = True
+                                break
+            except Exception:
+                pass
+
+    if precisa_ciclo_reload and mov_payload_lancado:
         try:
             origin_s = trt_host if str(trt_host).startswith("http") else f"https://{trt_host}"
             referer_minutar = f"{origin_s.rstrip('/')}/pjekz/processo/{pid}/tarefa/{id_tarefa}/minutar"
             url_atual_s = str(getattr(driver, "current_url", "") or "")
-            if "/tarefa/505/" in url_atual_s:
+            if driver is not None and ("/minutar" in url_atual_s or "/tarefa/505/" in url_atual_s):
                 try:
                     driver.refresh()
                 except Exception:
@@ -971,15 +1177,42 @@ def ato_judicial_api(
                 put_resave["version"] = ver_re
             if md5_re:
                 put_resave["md5"] = md5_re
-            client.request_gateway(
+            res_put_re = client.request_gateway(
                 "PUT",
                 f"/pje-comum-api/api/processos/id/{pid}/documentos/minuta/{id_doc}",
                 json_data=put_resave,
                 headers={"Content-Type": "application/json", "Referer": referer_minutar},
             )
-            logger.info("[ATO-API] Sentença: recarga + re-gravação de movimento + re-salvamento concluídos (idDoc=%s)", id_doc)
+            if not res_put_re.get("ok") and ("quantidade de pericia" in _norm(f"{res_put_re.get('error') or ''} {res_put_re.get('data') or ''}")):
+                logger.warning("[ATO-API] Erro de quantidade de perícias no re-salvamento — recarregando metadados e regravando movimento")
+                res_meta_re2 = client.request_gateway(
+                    "GET",
+                    f"/pje-comum-api/api/processos/id/{pid}/documentos/minuta/M/metadados",
+                    headers={"Referer": referer_minutar},
+                )
+                meta_re2 = res_meta_re2.get("data") if (res_meta_re2.get("ok") and isinstance(res_meta_re2.get("data"), dict)) else {}
+                res_mov3 = client.request_gateway(
+                    "POST",
+                    f"/pje-comum-api/api/lancadormovimentos/{pid}",
+                    json_data=mov_payload_lancado,
+                    headers={"Content-Type": "application/json"},
+                )
+                if res_mov3.get("ok"):
+                    movimento_lancado = res_mov3.get("data") or movimento_lancado
+                put_resave2 = {"topicos": topicos}
+                if meta_re2.get("version") is not None:
+                    put_resave2["version"] = meta_re2.get("version")
+                if meta_re2.get("md5"):
+                    put_resave2["md5"] = meta_re2.get("md5")
+                client.request_gateway(
+                    "PUT",
+                    f"/pje-comum-api/api/processos/id/{pid}/documentos/minuta/{id_doc}",
+                    json_data=put_resave2,
+                    headers={"Content-Type": "application/json", "Referer": referer_minutar},
+                )
+            logger.info("[ATO-API] Ciclo de recarga + re-gravação de movimento + re-salvamento concluído (idDoc=%s)", id_doc)
         except Exception as e_sent:
-            logger.warning("[ATO-API] Aviso no ciclo extra de Sentença (reload+mov+salvar): %s", e_sent)
+            logger.warning("[ATO-API] Aviso no ciclo extra de persistência de movimento (reload+mov+salvar): %s", e_sent)
 
     # 8) Visibilidade ao polo ativo (quando sigiloso + atribuir_visibilidade_autor=True)
     visibilidade_autor_ok = False

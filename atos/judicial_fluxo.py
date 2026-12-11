@@ -1198,46 +1198,91 @@ def ato_judicial(
 
         logger.info('[ATO][SALVAR_FINAL] Salvando ato...')
         try:
-            salvou_final = False
-            btn_salvar_final = wait_for_clickable(driver, "button[aria-label='Salvar'][color='primary']", timeout=(10 if not movimento else 4))
-            if btn_salvar_final:
-                safe_click_no_scroll(driver, btn_salvar_final)
-                salvou_final = True
-            elif hasattr(driver, 'page'):
-                js_salvar_se_ativo = """() => {
-                    var btns = Array.from(document.querySelectorAll('button[aria-label="Salvar"]'));
-                    var btnSalvar = btns.find(function(b) {
-                        return !b.disabled && !b.hasAttribute('disabled') && b.offsetWidth > 0 && b.offsetHeight > 0;
-                    });
-                    if (btnSalvar) { btnSalvar.click(); return true; }
-                    return false;
-                }"""
-                salvou_final = bool(driver.page.evaluate(js_salvar_se_ativo))
-            if salvou_final:
-                espera.ate_sumir(driver, 'mat-progress-bar, mat-progress-spinner, .mat-progress-spinner, .mat-progress-bar', teto=10)
-                js_snack_final = """() => {
-                    var snacks = Array.from(document.querySelectorAll('simple-snack-bar, snack-bar-container'));
-                    for (var s of snacks) {
-                        var txt = (s.innerText || '').toLowerCase();
-                        if (txt.includes('salva') || txt.includes('salvo') || txt.includes('sucesso')) {
-                            var btn = s.querySelector('button');
-                            if (btn) btn.click();
-                            return true;
-                        }
+            js_salvar_se_ativo = """() => {
+                var btns = Array.from(document.querySelectorAll('button[aria-label="Salvar"]'));
+                var btnSalvar = btns.find(function(b) {
+                    return !b.disabled && !b.hasAttribute('disabled') && b.offsetWidth > 0 && b.offsetHeight > 0;
+                });
+                if (btnSalvar) { btnSalvar.click(); return true; }
+                return false;
+            }"""
+            js_detectar_erro_pericias = """() => {
+                var snacks = Array.from(document.querySelectorAll('simple-snack-bar, snack-bar-container'));
+                for (var s of snacks) {
+                    var txt = (s.innerText || '').normalize('NFKD').replace(/[\\u0300-\\u036f]/g, '').toLowerCase();
+                    if (txt.includes('quantidade de pericia') || (txt.includes('pericia') && txt.includes('erro ao salvar'))) {
+                        return s.innerText || 'Erro ao salvar quantidade de pericias';
                     }
-                    return false;
-                }"""
-                espera.ate_js(
-                    driver,
-                    f"({js_snack_final})() || ({js_salvar_desabilitado})()",
-                    teto=2.0,
-                )
-                logger.info('[ATO][SALVAR_FINAL] Ato salvo e confirmado')
-                espera.assentar(driver, 0.25, motivo='estabilização final pós-salvar')
-            elif movimento:
-                logger.debug('[ATO][SALVAR_FINAL] Nenhum botão Salvar ativo (movimento já gravou)')
-            else:
-                logger.warning('[ATO][SALVAR_FINAL] Botão Salvar não encontrado e não há movimento — ato pode não ter sido persistido')
+                }
+                return '';
+            }"""
+            js_snack_final = """() => {
+                var snacks = Array.from(document.querySelectorAll('simple-snack-bar, snack-bar-container'));
+                for (var s of snacks) {
+                    var txt = (s.innerText || '').normalize('NFKD').replace(/[\\u0300-\\u036f]/g, '').toLowerCase();
+                    if (txt.includes('erro') || txt.includes('falha') || txt.includes('quantidade de pericia')) {
+                        return false;
+                    }
+                    if (txt.includes('salva') || txt.includes('salvo') || txt.includes('sucesso')) {
+                        var btn = s.querySelector('button');
+                        if (btn) btn.click();
+                        return true;
+                    }
+                }
+                return false;
+            }"""
+
+            for tentativa_salvar in range(1, 3):
+                salvou_final = False
+                btn_salvar_final = wait_for_clickable(driver, "button[aria-label='Salvar'][color='primary']", timeout=(10 if not movimento else 4))
+                if btn_salvar_final:
+                    safe_click_no_scroll(driver, btn_salvar_final)
+                    salvou_final = True
+                elif hasattr(driver, 'page'):
+                    salvou_final = bool(driver.page.evaluate(js_salvar_se_ativo))
+
+                if salvou_final:
+                    espera.ate_sumir(driver, 'mat-progress-bar, mat-progress-spinner, .mat-progress-spinner, .mat-progress-bar', teto=10)
+                    espera.assentar(driver, 0.35, motivo='verificar snackbar pós-salvar')
+                    erro_pericias = ''
+                    if hasattr(driver, 'page'):
+                        try:
+                            erro_pericias = str(driver.page.evaluate(js_detectar_erro_pericias) or '')
+                        except Exception:
+                            erro_pericias = ''
+                    if erro_pericias and tentativa_salvar == 1:
+                        logger.warning(
+                            f'[ATO][SALVAR_FINAL] Detectado "{erro_pericias}" — dando refresh, relançando movimento e salvando novamente'
+                        )
+                        try:
+                            driver.refresh()
+                        except Exception:
+                            pass
+                        espera.elemento(driver, 'pje-editor-lateral, button[aria-label="Salvar"]', teto=15)
+                        espera.assentar(driver, 0.8, motivo='pós-refresh erro quantidade de perícias')
+                        if movimento:
+                            from Fix.movimento_helpers import executar_movimento_judicial
+                            ok_mov_retry = executar_movimento_judicial(driver, movimento)
+                            if not ok_mov_retry:
+                                logger.error(f'[ATO][MOVIMENTO] Falha ao relançar movimento após refresh: {movimento}')
+                                return False, False
+                            espera.assentar(driver, 0.6)
+                        continue
+
+                    espera.ate_js(
+                        driver,
+                        f"({js_snack_final})() || ({js_salvar_desabilitado})()",
+                        teto=2.0,
+                    )
+                    logger.info('[ATO][SALVAR_FINAL] Ato salvo e confirmado')
+                    espera.assentar(driver, 0.25, motivo='estabilização final pós-salvar')
+                    break
+                elif movimento:
+                    logger.debug('[ATO][SALVAR_FINAL] Nenhum botão Salvar ativo (movimento já gravou)')
+                    break
+                else:
+                    logger.warning('[ATO][SALVAR_FINAL] Botão Salvar não encontrado e não há movimento — ato pode não ter sido persistido')
+                    break
         except Exception as e:
             logger.warning(f'[ATO][SALVAR_FINAL] {e}')
 

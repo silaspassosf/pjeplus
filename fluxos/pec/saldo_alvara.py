@@ -629,7 +629,7 @@ def _resolver_numero_e_id_processo(driver: Any, numero_processo: Optional[str] =
     if not pid and num:
         pid = client.id_processo_por_numero(num)
     if pid and not num:
-        dados = client.dados_processo(pid) or {}
+        dados = client.processo_por_id(pid) or {}
         num = str(dados.get('numero') or dados.get('numeroProcesso') or '').strip()
         if num:
             m = _RE_CNJ.search(num)

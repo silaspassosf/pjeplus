@@ -1609,36 +1609,82 @@ def _parte_tem_domicilio_eletronico(client: Any, vinculo: Dict[str, Any]) -> boo
     return dom_flag is True
 
 
+OBS_GIGS_INSTANCIA_SUPERIOR = 'processar chip advogado apos retorno'
+
+
 def _eh_tarefa_instancia_superior(tarefa_nome: Any) -> bool:
     """True para tarefa 197 ('Aguardando apreciação pela instância superior')."""
     t = _texto_normalizado(tarefa_nome)
     return 'instancia superior' in t
 
 
+def _garantir_gigs_instancia_superior(
+    driver: Any,
+    client: Any,
+    id_processo: Any,
+    numero: Any = '',
+    *,
+    estado_sessao: Optional[Dict[str, Any]] = None,
+) -> bool:
+    """Cria apenas GIGS sem prazo (`''`, `''`, `OBS_GIGS_INSTANCIA_SUPERIOR`) sem duplicar."""
+    alvo_log = numero or id_processo
+    obs_alvo_norm = _texto_normalizado(OBS_GIGS_INSTANCIA_SUPERIOR)
+
+    try:
+        existentes = client.atividades_gigs(str(id_processo)) if hasattr(client, 'atividades_gigs') else None
+        for atv in existentes or []:
+            if not isinstance(atv, dict):
+                continue
+            obs_ex = _texto_normalizado(atv.get('observacao') or atv.get('descricao') or '')
+            if obs_alvo_norm in obs_ex:
+                logger.info('[CHIPADV][197] GIGS "%s" já existe em %s — mantendo sem duplicar',
+                            OBS_GIGS_INSTANCIA_SUPERIOR, alvo_log)
+                return True
+    except Exception as e:
+        logger.debug('[CHIPADV][197] Falha ao checar GIGS existentes em %s: %s', alvo_log, e)
+
+    try:
+        from pje_api.gigs import criar_gigs_api
+        res_api = criar_gigs_api(
+            client,
+            '',
+            '',
+            OBS_GIGS_INSTANCIA_SUPERIOR,
+            id_processo=id_processo,
+            log=True,
+        )
+        if isinstance(res_api, dict) and res_api.get('ok'):
+            logger.info('[CHIPADV][197] GIGS (API) "%s" criada em %s',
+                        OBS_GIGS_INSTANCIA_SUPERIOR, alvo_log)
+            return True
+    except Exception as e:
+        logger.warning('[CHIPADV][197] criar_gigs_api falhou em %s (%s) — tentando fallback /detalhe',
+                       alvo_log, e)
+
+    drv_atual = estado_sessao['driver'] if estado_sessao else driver
+    if drv_atual is None:
+        return False
+
+    from Fix.extracao import criar_gigs
+    ok = _executar_no_detalhe(
+        drv_atual,
+        id_processo,
+        lambda drv: bool(criar_gigs(drv, '', '', OBS_GIGS_INSTANCIA_SUPERIOR)),
+        '197',
+        alvo_log,
+    )
+    if ok:
+        logger.info('[CHIPADV][197] GIGS (/detalhe) "%s" criada em %s',
+                    OBS_GIGS_INSTANCIA_SUPERIOR, alvo_log)
+    else:
+        logger.warning('[CHIPADV][197] Falha ao criar GIGS em %s', alvo_log)
+    return ok
+
+
 def _formatar_obs_gigs_197(vinculos: Optional[List[Dict[str, Any]]],
                            advogado_alvo: Optional[Dict[str, Any]] = None) -> str:
-    """Formata a observação do GIGS sem prazo para processos na tarefa 197."""
-    itens = list(vinculos or [])
-    if not itens and advogado_alvo:
-        itens = [advogado_alvo]
-    linhas = ['Advogado impedido de atuar excluído:']
-    vistos = set()
-    for v in itens:
-        if not isinstance(v, dict):
-            continue
-        empresa = (v.get('parte') or '').strip()
-        nome = (v.get('nome') or (advogado_alvo or {}).get('nome') or '').strip()
-        cpf_dig = _somente_digitos(v.get('cpf') or (advogado_alvo or {}).get('cpf') or '')
-        if len(cpf_dig) == 11:
-            cpf_fmt = f'{cpf_dig[:3]}.{cpf_dig[3:6]}.{cpf_dig[6:9]}-{cpf_dig[9:]}'
-        else:
-            cpf_fmt = cpf_dig or str(v.get('cpf') or '').strip()
-        linha = f'{empresa} : {nome} - {cpf_fmt}' if empresa else f'{nome} - {cpf_fmt}'
-        if linha not in vistos:
-            vistos.add(linha)
-            linhas.append(linha)
-    linhas.append('Intimar para regularizar no retorno, se não houver outro habilitado.')
-    return '\n'.join(linhas)
+    """Retorna a observação padrão do GIGS sem prazo para processos na tarefa 197."""
+    return OBS_GIGS_INSTANCIA_SUPERIOR
 
 
 def _executar_acao_pos_exclusao_detalhe(driver: Any, processo_info: Dict[str, Any],
@@ -1708,6 +1754,12 @@ def _reprocessar_lote_cpf_paralelo(client: Any, cpf: str,
         num = item.get('numero') or item.get('numeroProcesso') or pid
         if not pid:
             return pid, False
+        tarefa_atual = _consultar_tarefa_atual(client, pid)
+        if _eh_tarefa_instancia_superior(tarefa_atual):
+            logger.info('[CHIPADV][197] Processo %s em "%s" — não executar nada, apenas GIGS "%s"',
+                        num, tarefa_atual, OBS_GIGS_INSTANCIA_SUPERIOR)
+            _garantir_gigs_instancia_superior(None, client, pid, num)
+            return pid, True
         return pid, _reprocessar_chips_do_processo(client, pid, etiqueta_id, num)
 
     ids_removidos: List[Any] = []
@@ -1738,6 +1790,14 @@ def _tratar_advogado_suspenso_no_processo(driver: Any, client: Any,
            - ficou sem advogado → criar_gigs('1', '', 'xs dec adv') + ato_regadv
     Retorna True se o chip `etiqueta_id` foi removido do processo.
     """
+    tarefa_atual = _consultar_tarefa_atual(client, id_processo)
+    if _eh_tarefa_instancia_superior(tarefa_atual):
+        logger.info('[CHIPADV][197] Processo %s em "%s" — não executar nada, apenas GIGS "%s"',
+                    numero, tarefa_atual, OBS_GIGS_INSTANCIA_SUPERIOR)
+        return _garantir_gigs_instancia_superior(
+            driver, client, id_processo, numero, estado_sessao=estado_sessao
+        )
+
     cpf = _somente_digitos(advogado_alvo.get('cpf'))
     vinculos = ler_vinculos_advogados(client, id_processo, com_inativas=True)
     vinculos_cpf = [v for v in vinculos if v['cpf'] == cpf]
@@ -2167,6 +2227,15 @@ def run_chipadv(driver: Any, limite: Optional[int] = None,
         etiquetas = _listar_etiquetas_processo_api(cli, id_proc)
         if etiquetas is not None and not _etiquetas_contem_chip(etiquetas, chip_id):
             logger.info('[CHIPADV][CHIPS] Chip %s já ausente em %s', chip_id, numero)
+            ids_limpos.add(id_proc)
+            resultado['processados'] += 1
+            return
+
+        tarefa_atual = _consultar_tarefa_atual(cli, id_proc)
+        if _eh_tarefa_instancia_superior(tarefa_atual):
+            logger.info('[CHIPADV][197] Processo %s em "%s" — não executar nada, apenas GIGS "%s"',
+                        numero, tarefa_atual, OBS_GIGS_INSTANCIA_SUPERIOR)
+            _garantir_gigs_instancia_superior(drv, cli, id_proc, numero, estado_sessao=estado)
             ids_limpos.add(id_proc)
             resultado['processados'] += 1
             return

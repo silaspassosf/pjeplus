@@ -1218,10 +1218,8 @@ def salvar_minuta_final(driver, sigilo, gigs_extra=None, debug=False, log=None, 
             except Exception:
                 _tem_cache = False
 
-            _otp_auto_ok = _tentar_otp_automatico(driver, log=log)
-            if _otp_auto_ok:
-                log('[COMUNICACAO] Validacao movel concluida via TOTP automatico.')
-            elif _tem_cache:
+            # Assinatura NUNCA usa o TOTP de login: 1a assinatura = usuario valida no navegador.
+            if _tem_cache:
                 log('[COMUNICACAO] Cache de assinatura com cookies — tentando reconfirmar via "Utilizar certificado digital nesta sessao"...')
                 _dialog_fechou_auto = False
                 try:

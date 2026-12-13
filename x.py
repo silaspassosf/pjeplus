@@ -373,10 +373,43 @@ def executar_bloco_completo(driver, driver_type=None) -> Dict[str, Any]:
     }
 
     try:
-        res_assinatura = executar_pec_aquecimento_assinatura(driver)
+        if driver_type == DriverType.PC_HEADLESS:
+            # Aquecimento SEMPRE em driver visivel: usuario assina; depois volta ao headless.
+            logger.info("[BLOCO] Aquecimento de assinatura em driver VISIVEL (execucao headless)")
+            vis = criar_e_logar_driver(DriverType.PC_VISIBLE)
+            if vis:
+                try:
+                    res_assinatura = executar_pec_aquecimento_assinatura(vis)
+                    try:
+                        from Fix.utils import salvar_cookies_sessao
+                        salvar_cookies_sessao(vis, info_extra="pos_aquecimento_visivel")
+                    except Exception as e_ck:
+                        logger.warning("[BLOCO] Falha ao salvar cookies pos-aquecimento: %s", e_ck)
+                finally:
+                    try:
+                        finalizar_driver_fix(vis)
+                    except Exception:
+                        pass
+                if driver is not None:
+                    try:
+                        finalizar_driver_fix(driver)
+                    except Exception:
+                        pass
+                driver = criar_e_logar_driver(DriverType.PC_HEADLESS)
+                if not driver:
+                    resultados["pec_assinatura"] = res_assinatura
+                    logger.error("[BLOCO] Falha ao recriar driver headless apos aquecimento visivel")
+                    return resultados
+            else:
+                logger.error("[BLOCO] Driver visivel indisponivel — aquecimento no headless (fallback)")
+                res_assinatura = executar_pec_aquecimento_assinatura(driver)
+                if not res_assinatura.get("pulado") and _driver_vivo(driver):
+                    resetar_driver(driver)
+        else:
+            res_assinatura = executar_pec_aquecimento_assinatura(driver)
+            if not res_assinatura.get("pulado") and _driver_vivo(driver):
+                resetar_driver(driver)
         resultados["pec_assinatura"] = res_assinatura
-        if not res_assinatura.get("pulado") and _driver_vivo(driver):
-            resetar_driver(driver)
     except Exception as e:
         resultados["pec_assinatura"] = {"sucesso": False, "status": "ERRO_DRIVER", "erro": str(e)}
         logger.error("[BLOCO] pec_assinatura: excecao nao capturada: %s", e)

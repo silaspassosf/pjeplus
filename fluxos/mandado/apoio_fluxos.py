@@ -1598,13 +1598,58 @@ def _criar_gigs_xs1_uma_vez(driver: Any, numero_processo: str, log: bool = True)
             logger.error(f'[MANDADOS][OUTROS] Falha ao criar GIGS xs1 para #{numero_processo}: {e}')
 
 
+def _apagar_mandado_via_api(driver: Any, numero_processo: str, log: bool = True) -> bool:
+    """Remove o mandado devolvido do escaninho via API (probe: PATCH /escaninhos/documentos [id])."""
+    try:
+        from Fix.variaveis import cliente_para
+        client = cliente_para(driver)
+        alvo = str(numero_processo or '').strip().lstrip('#')
+        if not alvo:
+            return False
+        id_doc = None
+        pagina, total_paginas = 1, 1
+        while pagina <= total_paginas and pagina <= 20 and id_doc is None:
+            res = client.request_gateway(
+                'GET', '/pje-comum-api/api/escaninhos/documentosinternos',
+                params={'mandadosDevolvidos': 'true', 'pagina': pagina, 'tamanhoPagina': 100,
+                        'ordenacaoCrescente': 'false', 'ordenacaoColuna': 'descricaoDocumento'},
+                timeout=20,
+            )
+            data = res.get('data') if res.get('ok') else None
+            if not isinstance(data, dict):
+                break
+            total_paginas = int(data.get('qtdPaginas') or 1)
+            for it in data.get('resultado') or []:
+                if str(it.get('numeroProcesso') or '').strip() == alvo and it.get('id'):
+                    id_doc = int(it['id'])
+                    break
+            pagina += 1
+        if id_doc is None:
+            if log:
+                logger.warning(f'[MANDADOS][OUTROS][API] Mandado #{alvo} nao localizado no escaninho via API')
+            return False
+        r = client.request_gateway('PATCH', '/pje-comum-api/api/escaninhos/documentos',
+                                   json_data=[id_doc], timeout=20)
+        if r.get('ok'):
+            if log:
+                logger.info(f'[MANDADOS][OUTROS][API] Mandado #{alvo} (doc {id_doc}) removido do escaninho via API')
+            return True
+        if log:
+            logger.warning(f'[MANDADOS][OUTROS][API] PATCH escaninho falhou para #{alvo}: HTTP {r.get("status")}')
+    except Exception as e:
+        if log:
+            logger.warning(f'[MANDADOS][OUTROS][API] Falha ao remover #{numero_processo} via API: {e}')
+    return False
+
+
 def _apagar_mandado_do_escaninho(
     driver: Any,
     numero_processo: str,
     escaninho_handle: str,
     log: bool = True,
 ) -> bool:
-    """Fecha a aba /detalhe e remove o mandado da lista do escaninho."""
+    """Remove o mandado do escaninho (API primeiro; fallback DOM) e fecha a aba /detalhe."""
+    removido_api = _apagar_mandado_via_api(driver, numero_processo, log)
     if getattr(driver, 'current_window_handle', None) != escaninho_handle:
         try:
             driver.close()
@@ -1625,6 +1670,9 @@ def _apagar_mandado_do_escaninho(
                 ativar_filtro_mandados_devolvidos(driver)
             except Exception:
                 pass
+
+    if removido_api:
+        return True
 
     url_esc = (getattr(driver, 'current_url', '') or '').lower()
     if 'acesso-negado' in url_esc or 'login' in url_esc:

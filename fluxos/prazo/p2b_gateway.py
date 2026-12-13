@@ -847,7 +847,10 @@ def inicar_exec(driver, texto_normalizado: Optional[str] = None):
         try:
             ok_poupa = poupa_wrapper(driver)
             logger.info('[FLUXO_PZ] inicar_exec: juntada poupa concluida (ok=%s)', ok_poupa)
-            if ok_poupa and id_processo and client is not None and caminhos_poupa:
+            # Falha na assinatura (ok_poupa False) NAO impede anexar/salvar a juntada.
+            if id_processo and client is not None and caminhos_poupa:
+                if not ok_poupa:
+                    logger.warning('[FLUXO_PZ] inicar_exec: juntada poupa sem confirmacao de assinatura — salvando anexos mesmo assim')
                 from fluxos.prazo.argos_poupa import anexar_pdfs_poupa_na_minuta
 
                 res_up = anexar_pdfs_poupa_na_minuta(

@@ -258,14 +258,7 @@ def aguardar_pos_clique_assinar(
                     break
                 if st.get('otp') and not otp_tentado:
                     otp_tentado = True
-                    try:
-                        from atos.comunicacao_finalizacao import _tentar_otp_automatico
-                        if _tentar_otp_automatico(driver, timeout_fechar=20.0, log=logger.info):
-                            logger.info('[%s][ASSINAR] Validação móvel concluída via TOTP automático.', contexto)
-                            dialog_fechou = True
-                            break
-                    except Exception as _e_otp:
-                        logger.warning('[%s][ASSINAR] Falha no TOTP automático: %s', contexto, _e_otp)
+                    logger.info('[%s][ASSINAR] Validação móvel pendente — aguardando o usuário (sem TOTP automático).', contexto)
                 espera.pausa(driver, 0.5, motivo=f'[{contexto}] aguardando dialogo de assinatura fechar')
         finally:
             if _stop_pin_watcher is not None:

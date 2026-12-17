@@ -1,12 +1,14 @@
 # -*- coding: utf-8 -*-
-"""Laboratorio WebDriver BiDi sobre Firefox Developer Edition (headless/visivel).
+"""Laboratorio Playwright do PJePlus (headless/visivel) na porta local (padrao 9222).
 
-Espelha o ambiente real do PJePlus: Firefox Developer Edition com extensoes
-+PJe (maisPJe) e Tampermonkey instaladas no perfil persistente dedicado,
-auto-login via Windows Credential Manager (CPF/senha + TOTP opcional).
+Replica a logica de criacao de driver e login da camada VT Headless do pw.py
+(Playwright Firefox com fallback automatico para Chromium, TEMP/TMP local,
+preferencias/stealth e login por cookies -> OIDC/Keycloak + TOTP via Windows
+Credential Manager), sem depender de Firefox Developer Edition ou do Firefox
+padrao instalado no sistema.
 
 Uso:
-  py tools/cdp_lab.py abrir [--headless] [--porta 9222] [--url URL]
+  py tools/cdp_lab.py abrir [--headless] [--porta 9222] [--url URL] [--forcar-login]
   py tools/cdp_lab.py headless [--porta 9222]
   py tools/cdp_lab.py status
   py tools/cdp_lab.py goto <url> [--aba pje.trt2.jus.br]
@@ -22,12 +24,17 @@ import argparse
 import glob
 import json
 import os
-import shutil
+import queue
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
+import urllib.error
+import urllib.request
+from datetime import datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Optional
 
@@ -38,11 +45,37 @@ if str(RAIZ) not in sys.path:
 PORTA_PADRAO = 9222
 URL_LOGIN_PJE = "https://pje.trt2.jus.br/primeirograu/login.seam"
 URL_PAINEL_PJE = "https://pje.trt2.jus.br/pjekz/gigs/meu-painel"
-PERFIL_LAB = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "PjePlus" / "ff_dev_lab_profile"
+URLS_POS_LOGIN = ("gigs/meu-painel", "meu-painel", "quadro-avisos/visualizar", "pjekz")
+LOG_SERVIDOR = RAIZ / "temp" / "pw" / "cdp_lab_server.log"
 
-EXTENSOES_OBRIGATORIAS = {
-    "maisPJe": "{ab473c1e-2002-4db8-b85d-50dab45806b5}.xpi",
-    "Tampermonkey": "firefox@tampermonkey.net.xpi",
+UA_PJE = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:91.0) "
+    "Gecko/20100101 Firefox/91.0"
+)
+TIPOS_DOWNLOAD_DIRETO = (
+    "application/pdf,application/octet-stream,application/zip,"
+    "application/msword,"
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+)
+PREFS_BASE: dict[str, Any] = {
+    "dom.webdriver.enabled": False,
+    "useAutomationExtension": False,
+    "general.useragent.override": UA_PJE,
+    "dom.webnotifications.enabled": False,
+    "media.volume_scale": "0.0",
+    "dom.min_background_timeout_value": 0,
+    "dom.timeout.throttling_delay": 0,
+    "dom.timeout.budget_throttling_max_delay": 0,
+    "page.load.animation.disabled": True,
+    "dom.disable_window_move_resize": False,
+    "browser.cache.disk.enable": True,
+    "browser.cache.memory.enable": True,
+    "browser.cache.offline.enable": True,
+    "network.http.use-cache": True,
+    "browser.download.folderList": 2,
+    "browser.download.manager.showWhenStarting": False,
+    "browser.helperApps.neverAsk.saveToDisk": TIPOS_DOWNLOAD_DIRETO,
+    "pdfjs.disabled": True,
 }
 
 
@@ -58,58 +91,36 @@ def _porta_aberta(porta: int, timeout: float = 0.4) -> bool:
         return False
 
 
-def _encontrar_firefox_dev() -> Optional[str]:
-    candidatos = [
-        os.environ.get("PJEPLUS_LAB_FIREFOX") or "",
-        r"C:\Program Files\Firefox Developer Edition\firefox.exe",
-        r"C:\Program Files (x86)\Firefox Developer Edition\firefox.exe",
-        r"C:\Program Files\Mozilla Firefox\firefox.exe",
-        shutil.which("firefox") or "",
-    ]
-    for c in candidatos:
-        if c and os.path.isfile(c):
-            return c
+def _ativar_temp_local() -> Path:
+    """Redireciona TEMP/TMP para <projeto>/temp/pw (evita EPERM em %TEMP% corporativo)."""
+    pw_tmp = RAIZ / "temp" / "pw"
+    pw_tmp.mkdir(parents=True, exist_ok=True)
+    os.environ["TEMP"] = str(pw_tmp)
+    os.environ["TMP"] = str(pw_tmp)
+    dl_tmp = pw_tmp / "pje-downloads"
+    dl_tmp.mkdir(parents=True, exist_ok=True)
+    return dl_tmp
+
+
+def _health_http(porta: int, timeout: float = 1.5) -> Optional[dict[str, Any]]:
+    try:
+        req = urllib.request.Request(f"http://127.0.0.1:{porta}/health", method="GET")
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            if resp.status == 200:
+                data = json.loads(resp.read().decode("utf-8"))
+                if isinstance(data, dict) and data.get("ok"):
+                    return data
+    except Exception:
+        pass
     return None
-
-
-def _preparar_perfil_firefox() -> dict[str, bool]:
-    """Garante perfil persistente dedicado com user.js BiDi + extensoes maisPJe e Tampermonkey."""
-    PERFIL_LAB.mkdir(parents=True, exist_ok=True)
-    ext_dir = PERFIL_LAB / "extensions"
-    ext_dir.mkdir(parents=True, exist_ok=True)
-
-    user_js = PERFIL_LAB / "user.js"
-    user_js.write_text(
-        "\n".join([
-            'user_pref("remote.active-protocols", 1);',
-            'user_pref("extensions.autoDisableScopes", 0);',
-            'user_pref("extensions.enabledScopes", 15);',
-            'user_pref("xpinstall.signatures.required", false);',
-            'user_pref("dom.webdriver.enabled", false);',
-            'user_pref("dom.webnotifications.enabled", false);',
-            'user_pref("browser.shell.checkDefaultBrowser", false);',
-            'user_pref("browser.startup.homepage_override.mstone", "ignore");',
-            'user_pref("toolkit.telemetry.reportingpolicy.firstRun", false);',
-        ]) + "\n",
-        encoding="utf-8",
-    )
-
-    perfis_base = os.path.expandvars(r"%APPDATA%\Mozilla\Firefox\Profiles")
-    instaladas: dict[str, bool] = {}
-    for nome, xpi in EXTENSOES_OBRIGATORIAS.items():
-        destino = ext_dir / xpi
-        if not destino.is_file():
-            encontrados = glob.glob(os.path.join(perfis_base, "*", "extensions", xpi))
-            if encontrados:
-                shutil.copy2(encontrados[0], destino)
-        instaladas[nome] = destino.is_file()
-    return instaladas
 
 
 def _decodificar_bidi(obj: Any) -> Any:
     if not isinstance(obj, dict):
         return obj
     tipo = obj.get("type")
+    if tipo == "raw":
+        return obj.get("value")
     if tipo in ("string", "number", "boolean"):
         return obj.get("value")
     if tipo in ("null", "undefined"):
@@ -125,16 +136,24 @@ def _decodificar_bidi(obj: Any) -> Any:
 
 
 class _BiDiClient:
-    """Cliente WebDriver BiDi minimalista sobre WebSocket (sem Selenium)."""
+    """Cliente compativel com o servidor Playwright Lab (HTTP/JSON) e WebDriver BiDi (WS)."""
 
     def __init__(self, porta: int = PORTA_PADRAO, timeout: float = 15.0):
         self.porta = porta
         self.timeout = timeout
         self.ws: Any = None
+        self._modo_http = False
         self._seq = 0
         self.capabilities: dict[str, Any] = {}
 
     def __enter__(self) -> "_BiDiClient":
+        info = _health_http(self.porta, timeout=min(2.0, self.timeout))
+        if info is not None:
+            self._modo_http = True
+            res = self.cmd("session.new", {"capabilities": {}})
+            self.capabilities = res.get("capabilities") or {}
+            return self
+
         import websocket
 
         self.ws = websocket.create_connection(
@@ -147,6 +166,13 @@ class _BiDiClient:
         return self
 
     def __exit__(self, exc_type, exc, tb) -> None:
+        if self._modo_http:
+            try:
+                self.cmd("session.end", {})
+            except Exception:
+                pass
+            self._modo_http = False
+            return
         if self.ws is not None:
             try:
                 self.cmd("session.end", {})
@@ -161,7 +187,26 @@ class _BiDiClient:
     def cmd(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
         self._seq += 1
         req_id = self._seq
-        self.ws.send(json.dumps({"id": req_id, "method": method, "params": params}))
+        payload = {"id": req_id, "method": method, "params": params}
+
+        if self._modo_http:
+            body = json.dumps(payload).encode("utf-8")
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{self.porta}/bidi",
+                data=body,
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                    msg = json.loads(resp.read().decode("utf-8"))
+            except urllib.error.URLError as exc:
+                raise RuntimeError(f"Lab HTTP {method}: {exc}") from exc
+            if msg.get("type") == "error":
+                raise RuntimeError(f"BiDi {method}: {msg.get('error')} - {msg.get('message')}")
+            return msg.get("result") or {}
+
+        self.ws.send(json.dumps(payload))
         while True:
             raw = self.ws.recv()
             msg = json.loads(raw)
@@ -223,47 +268,428 @@ class _BiDiClient:
             pass
 
 
-def _iniciar_firefox_dev(porta: int, headless: bool) -> bool:
-    exe = _encontrar_firefox_dev()
-    if not exe:
-        print("ERRO: Firefox Developer Edition nao encontrado. Defina PJEPLUS_LAB_FIREFOX.")
-        return False
+# ===================== SERVIDOR PLAYWRIGHT (LOGICA VT HEADLESS) =====================
 
-    ext_status = _preparar_perfil_firefox()
-    faltando = [k for k, ok in ext_status.items() if not ok]
-    print(f"[LAB] Perfil: {PERFIL_LAB}")
-    print(f"[LAB] Extensoes: {', '.join(f'{k}={'OK' if ok else 'AUSENTE'}' for k, ok in ext_status.items())}")
-    if faltando:
-        print(f"[LAB] AVISO: XPI nao encontrado nos perfis locais para: {', '.join(faltando)}")
+
+def _criar_browser_playwright(headless: bool):
+    """Replica a logica de criacao de browser de play/pjeplay/launcher.py (VT Headless)."""
+    from playwright.sync_api import sync_playwright
+
+    downloads_dir = Path.home() / "Downloads"
+    downloads_dir.mkdir(parents=True, exist_ok=True)
+    downloads_temp = _ativar_temp_local()
+
+    prefs = dict(PREFS_BASE)
+    prefs["browser.download.dir"] = str(downloads_dir)
+
+    viewport_ctx = {"width": 1920, "height": 1080} if headless else None
+    preferir_chromium = (os.environ.get("PJEPLUS_BROWSER") or "").strip().lower() in ("chromium", "chrome")
+
+    def _lancar_chromium(pw_inst):
+        browser_cr = pw_inst.chromium.launch(
+            headless=headless,
+            downloads_path=str(downloads_temp),
+            args=["--disable-blink-features=AutomationControlled"],
+        )
+        ctx_kw: dict[str, Any] = {"accept_downloads": True}
+        if viewport_ctx is not None:
+            ctx_kw["viewport"] = viewport_ctx
+        else:
+            ctx_kw["no_viewport"] = True
+        ctx_cr = browser_cr.new_context(**ctx_kw)
+        ctx_cr.add_init_script("Object.defineProperty(navigator, 'webdriver', {get: () => undefined})")
+        pag_cr = ctx_cr.new_page()
+        return browser_cr, ctx_cr, pag_cr, "chromium"
+
+    def _lancar_firefox(pw_inst):
+        browser_ff = pw_inst.firefox.launch(
+            headless=headless,
+            firefox_user_prefs=prefs,
+            downloads_path=str(downloads_temp),
+        )
+        ctx_kw: dict[str, Any] = {
+            "user_agent": UA_PJE,
+            "accept_downloads": True,
+        }
+        if viewport_ctx is not None:
+            ctx_kw["viewport"] = viewport_ctx
+        else:
+            ctx_kw["no_viewport"] = True
+        ctx_ff = browser_ff.new_context(**ctx_kw)
+        ctx_ff.add_init_script("Object.defineProperty(navigator, 'webdriver', {get: () => undefined})")
+        pag_ff = ctx_ff.new_page()
+        return browser_ff, ctx_ff, pag_ff, "firefox"
+
+    pw = None
+    for tentativa in range(2):
+        try:
+            if pw is None:
+                pw = sync_playwright().start()
+            if preferir_chromium:
+                browser, context, page, engine = _lancar_chromium(pw)
+                return pw, browser, context, page, engine
+            try:
+                browser, context, page, engine = _lancar_firefox(pw)
+                return pw, browser, context, page, engine
+            except Exception as exc_ff:
+                msg = str(exc_ff)
+                if tentativa == 0 and ("EPERM" in msg or "mkdtemp" in msg):
+                    downloads_temp = _ativar_temp_local()
+                    try:
+                        pw.stop()
+                    except Exception:
+                        pass
+                    pw = None
+                    continue
+                print(
+                    f"[LAB-SRV] Firefox Playwright falhou ({msg.splitlines()[0] if msg else exc_ff}); "
+                    "usando fallback Chromium Playwright...",
+                    flush=True,
+                )
+                browser, context, page, engine = _lancar_chromium(pw)
+                return pw, browser, context, page, engine
+        except Exception as exc:
+            msg = str(exc)
+            if tentativa == 0 and ("EPERM" in msg or "mkdtemp" in msg):
+                downloads_temp = _ativar_temp_local()
+                if pw is not None:
+                    try:
+                        pw.stop()
+                    except Exception:
+                        pass
+                    pw = None
+                continue
+            if pw is not None:
+                try:
+                    pw.stop()
+                except Exception:
+                    pass
+            raise
+
+    raise RuntimeError("Nao foi possivel iniciar o navegador Playwright.")
+
+
+class _PlaywrightLabRuntime:
+    """Mantem o browser Playwright vivo na thread dona e atende comandos BiDi-compativeis."""
+
+    def __init__(self, pw: Any, browser: Any, context: Any, page: Any, engine: str, headless: bool):
+        self.pw = pw
+        self.browser = browser
+        self.context = context
+        self.engine = engine
+        self.headless = headless
+        self.version = getattr(browser, "version", "?") or "?"
+        self._page_ids: dict[int, str] = {}
+        self._seq_ctx = 0
+        self._registrar_page(page)
+        self.deve_encerrar = False
+
+    def _registrar_page(self, page: Any) -> str:
+        key = id(page)
+        if key not in self._page_ids:
+            self._seq_ctx += 1
+            self._page_ids[key] = f"ctx-{self._seq_ctx}"
+        return self._page_ids[key]
+
+    def _paginas_ativas(self) -> list[tuple[str, Any]]:
+        ativas: list[tuple[str, Any]] = []
+        for p in list(self.context.pages):
+            try:
+                if p.is_closed():
+                    continue
+            except Exception:
+                continue
+            ativas.append((self._registrar_page(p), p))
+        return ativas
+
+    def _obter_pagina(self, ctx_id: Optional[str]) -> Any:
+        ativas = self._paginas_ativas()
+        if ctx_id:
+            for cid, p in ativas:
+                if cid == ctx_id:
+                    return p
+        if ativas:
+            return ativas[-1][1]
+        nova = self.context.new_page()
+        self._registrar_page(nova)
+        return nova
+
+    def executar(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
+        if method == "session.new":
+            return {
+                "capabilities": {
+                    "browserName": f"playwright-{self.engine}",
+                    "browserVersion": self.version,
+                    "headless": self.headless,
+                }
+            }
+        if method == "session.end":
+            return {}
+
+        if method == "browsingContext.getTree":
+            ctxs = [{"context": cid, "url": p.url or ""} for cid, p in self._paginas_ativas()]
+            return {"contexts": ctxs}
+
+        if method == "browsingContext.create":
+            nova = self.context.new_page()
+            cid = self._registrar_page(nova)
+            return {"context": cid}
+
+        if method == "browsingContext.navigate":
+            page = self._obter_pagina(params.get("context"))
+            url = str(params.get("url") or "")
+            wait_map = {
+                "complete": "load",
+                "interactive": "domcontentloaded",
+                "none": "commit",
+            }
+            wait_until = wait_map.get(str(params.get("wait") or "interactive"), "domcontentloaded")
+            page.goto(url, wait_until=wait_until, timeout=30000)
+            return {"navigation": None, "url": page.url}
+
+        if method == "script.evaluate":
+            target = params.get("target") or {}
+            page = self._obter_pagina(target.get("context"))
+            expr = str(params.get("expression") or "")
+            try:
+                valor = page.evaluate(expr)
+                return {"type": "success", "result": {"type": "raw", "value": valor}}
+            except Exception as exc:
+                return {"type": "exception", "exceptionDetails": {"text": str(exc)}}
+
+        if method == "storage.getCookies":
+            cookies_out = []
+            for c in self.context.cookies():
+                item: dict[str, Any] = {
+                    "name": c.get("name", ""),
+                    "value": {"type": "string", "value": str(c.get("value", ""))},
+                    "domain": c.get("domain", ""),
+                    "path": c.get("path", "/"),
+                    "httpOnly": bool(c.get("httpOnly", False)),
+                    "secure": bool(c.get("secure", False)),
+                }
+                exp = c.get("expires")
+                if isinstance(exp, (int, float)) and exp > 0:
+                    item["expiry"] = int(exp)
+                cookies_out.append(item)
+            return {"cookies": cookies_out}
+
+        if method == "storage.setCookies":
+            brutos = params.get("cookies") or []
+            pw_cookies = []
+            for c in brutos:
+                if not isinstance(c, dict):
+                    continue
+                nome = c.get("name")
+                val = c.get("value")
+                if isinstance(val, dict):
+                    val = val.get("value", "")
+                if not nome or val is None:
+                    continue
+                dom = str(c.get("domain") or "pje.trt2.jus.br").strip()
+                item_pw: dict[str, Any] = {
+                    "name": str(nome),
+                    "value": str(val),
+                    "domain": dom,
+                    "path": str(c.get("path") or "/"),
+                    "secure": bool(c.get("secure", True)),
+                    "httpOnly": bool(c.get("httpOnly", False)),
+                }
+                exp = c.get("expiry", c.get("expires"))
+                if isinstance(exp, (int, float)) and exp > 0:
+                    item_pw["expires"] = float(exp)
+                pw_cookies.append(item_pw)
+            if pw_cookies:
+                self.context.add_cookies(pw_cookies)
+            return {"count": len(pw_cookies)}
+
+        if method == "storage.deleteCookies":
+            self.context.clear_cookies()
+            return {}
+
+        if method == "page.click":
+            page = self._obter_pagina(params.get("context"))
+            page.click(str(params["selector"]), timeout=int(params.get("timeout", 10000)))
+            return {"ok": True}
+
+        if method == "page.fill":
+            page = self._obter_pagina(params.get("context"))
+            page.fill(
+                str(params["selector"]),
+                str(params.get("value", "")),
+                timeout=int(params.get("timeout", 10000)),
+            )
+            return {"ok": True}
+
+        if method == "browser.close":
+            self.deve_encerrar = True
+            return {}
+
+        raise ValueError(f"Metodo nao suportado: {method}")
+
+    def encerrar(self) -> None:
+        for obj, meth in ((self.context, "close"), (self.browser, "close"), (self.pw, "stop")):
+            if obj is not None:
+                try:
+                    getattr(obj, meth)()
+                except Exception:
+                    pass
+
+
+def _rodar_servidor(porta: int, headless: bool) -> int:
+    pw, browser, context, page, engine = _criar_browser_playwright(headless=headless)
+    runtime = _PlaywrightLabRuntime(pw, browser, context, page, engine, headless)
+    fila: queue.Queue[tuple[str, dict[str, Any], threading.Event, dict[str, Any]]] = queue.Queue()
+
+    class _Handler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:
+            return
+
+        def _responder_json(self, code: int, payload: dict[str, Any]) -> None:
+            raw = json.dumps(payload, ensure_ascii=False, default=str).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def do_GET(self) -> None:
+            if self.path == "/health":
+                self._responder_json(
+                    200,
+                    {
+                        "ok": True,
+                        "mode": "pjeplay-lab",
+                        "engine": runtime.engine,
+                        "version": runtime.version,
+                        "headless": runtime.headless,
+                        "pid": os.getpid(),
+                    },
+                )
+                return
+            self._responder_json(404, {"ok": False, "error": "not_found"})
+
+        def do_POST(self) -> None:
+            if self.path != "/bidi":
+                self._responder_json(404, {"type": "error", "error": "not_found", "message": self.path})
+                return
+            tamanho = int(self.headers.get("Content-Length") or 0)
+            bruto = self.rfile.read(tamanho)
+            try:
+                req = json.loads(bruto.decode("utf-8"))
+            except Exception as exc:
+                self._responder_json(400, {"type": "error", "error": "invalid_json", "message": str(exc)})
+                return
+
+            req_id = req.get("id")
+            method = str(req.get("method") or "")
+            params = req.get("params") or {}
+            ev = threading.Event()
+            box: dict[str, Any] = {}
+            fila.put((method, params, ev, box))
+            ev.wait(timeout=60.0)
+            if not ev.is_set():
+                self._responder_json(
+                    504,
+                    {"id": req_id, "type": "error", "error": "timeout", "message": f"Timeout em {method}"},
+                )
+                return
+            if "error" in box:
+                self._responder_json(
+                    200,
+                    {"id": req_id, "type": "error", "error": "runtime_error", "message": box["error"]},
+                )
+                return
+            self._responder_json(200, {"id": req_id, "type": "success", "result": box.get("result") or {}})
+
+    server = ThreadingHTTPServer(("127.0.0.1", porta), _Handler)
+    server.daemon_threads = True
+    th_http = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.2}, daemon=True)
+    th_http.start()
+    print(
+        f"[LAB-SRV] Playwright {engine} ({'HEADLESS' if headless else 'VISIVEL'}) "
+        f"ativo em http://127.0.0.1:{porta}",
+        flush=True,
+    )
+
+    try:
+        while not runtime.deve_encerrar:
+            try:
+                method, params, ev, box = fila.get(timeout=0.3)
+            except queue.Empty:
+                try:
+                    if not browser.is_connected():
+                        break
+                except Exception:
+                    break
+                continue
+            try:
+                box["result"] = runtime.executar(method, params)
+            except Exception as exc:
+                box["error"] = f"{type(exc).__name__}: {exc}"
+            finally:
+                ev.set()
+    finally:
+        try:
+            server.shutdown()
+            server.server_close()
+        except Exception:
+            pass
+        runtime.encerrar()
+    return 0
+
+
+def _iniciar_servidor_lab(porta: int, headless: bool) -> bool:
+    """Inicia o daemon Playwright (mesma logica VT Headless) em processo desacoplado."""
+    _ativar_temp_local()
+    LOG_SERVIDOR.parent.mkdir(parents=True, exist_ok=True)
 
     args = [
-        exe,
-        f"--remote-debugging-port={porta}",
-        "-profile",
-        str(PERFIL_LAB),
-        "--no-remote",
+        sys.executable,
+        str(Path(__file__).resolve()),
+        "--porta",
+        str(porta),
+        "_servidor",
     ]
     if headless:
-        args.insert(1, "--headless")
+        args.append("--headless")
 
     flags = 0
     if os.name == "nt":
         flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
 
-    subprocess.Popen(
-        args,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        creationflags=flags,
-    )
+    log_fp = open(LOG_SERVIDOR, "wb")
+    try:
+        proc = subprocess.Popen(
+            args,
+            cwd=str(RAIZ),
+            stdout=log_fp,
+            stderr=subprocess.STDOUT,
+            creationflags=flags,
+            env=os.environ.copy(),
+        )
+    finally:
+        log_fp.close()
 
-    for _ in range(60):
-        if _porta_aberta(porta):
-            _esperar(0.4)
+    for _ in range(120):
+        if _health_http(porta, timeout=0.5) is not None:
+            _esperar(0.2)
             return True
+        if proc.poll() is not None:
+            break
         _esperar(0.25)
-    print(f"ERRO: Firefox Developer Edition nao respondeu na porta BiDi {porta} em 15s.")
+
+    print(f"ERRO: Servidor Playwright Lab nao respondeu na porta {porta}.")
+    try:
+        tail = LOG_SERVIDOR.read_text(encoding="utf-8", errors="replace").strip()[-800:]
+        if tail:
+            print(f"[LAB] Log do servidor ({LOG_SERVIDOR}):\n{tail}")
+    except Exception:
+        pass
     return False
+
+
+# ===================== LOGICA DE LOGIN E COOKIES (VT HEADLESS) =====================
 
 
 def _carregar_credenciais_pje() -> tuple[Optional[str], Optional[str]]:
@@ -282,6 +708,74 @@ def _carregar_credenciais_pje() -> tuple[Optional[str], Optional[str]]:
     return cpf, senha
 
 
+def _carregar_cookies_salvos_no_lab(bidi: _BiDiClient, max_idade_horas: float = 24.0) -> bool:
+    """Aplica o snapshot mais recente de cookies_sessoes/ no navegador do lab."""
+    pasta = RAIZ / "cookies_sessoes"
+    if not pasta.is_dir():
+        return False
+    arquivos = glob.glob(str(pasta / "cookies_sessao*.json"))
+    if not arquivos:
+        return False
+    mais_recente = max(arquivos, key=os.path.getmtime)
+    if (time.time() - os.path.getmtime(mais_recente)) > max_idade_horas * 3600.0:
+        return False
+    try:
+        dados = json.loads(Path(mais_recente).read_text(encoding="utf-8"))
+        cookies = dados.get("cookies") if isinstance(dados, dict) else dados
+        if not cookies:
+            return False
+        bidi.cmd("storage.setCookies", {"cookies": cookies})
+        return True
+    except Exception:
+        return False
+
+
+def _salvar_cookies_do_lab(bidi: _BiDiClient, info_extra: str = "cdp_lab") -> Optional[Path]:
+    """Persiste os cookies ativos do lab em cookies_sessoes/ (mesmo formato do Fix.sessao)."""
+    try:
+        res = bidi.cmd("storage.getCookies", {})
+        cookies_raw = res.get("cookies") or []
+    except Exception:
+        return None
+    cookies_out = []
+    for c in cookies_raw:
+        if not isinstance(c, dict):
+            continue
+        nome = c.get("name")
+        val = c.get("value")
+        if isinstance(val, dict):
+            val = val.get("value", "")
+        if not nome or val is None:
+            continue
+        dom = str(c.get("domain") or "").strip().lower()
+        if dom and not (dom.lstrip(".") == "trt2.jus.br" or dom.lstrip(".").endswith(".trt2.jus.br")):
+            continue
+        item: dict[str, Any] = {
+            "name": str(nome),
+            "value": str(val),
+            "domain": c.get("domain") or "pje.trt2.jus.br",
+            "path": c.get("path") or "/",
+            "secure": bool(c.get("secure", True)),
+            "httpOnly": bool(c.get("httpOnly", False)),
+        }
+        if c.get("expiry") is not None:
+            item["expiry"] = c.get("expiry")
+        cookies_out.append(item)
+    if not cookies_out:
+        return None
+    pasta = RAIZ / "cookies_sessoes"
+    pasta.mkdir(parents=True, exist_ok=True)
+    destino = pasta / "cookies_sessao_atual.json"
+    payload = {
+        "timestamp": datetime.now().isoformat(),
+        "url_base": URL_PAINEL_PJE,
+        "origem": info_extra,
+        "cookies": cookies_out,
+    }
+    destino.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    return destino
+
+
 def _aguardar_js(bidi: _BiDiClient, ctx: str, expr: str, timeout_s: float = 15.0) -> Any:
     limite = time.time() + timeout_s
     while time.time() < limite:
@@ -296,6 +790,16 @@ def _aguardar_js(bidi: _BiDiClient, ctx: str, expr: str, timeout_s: float = 15.0
 
 
 def _preencher_e_enviar_otp(bidi: _BiDiClient, ctx: str, codigo: str) -> None:
+    if bidi._modo_http:
+        try:
+            bidi.cmd("page.fill", {"context": ctx, "selector": '#otp, input[name="otp"]', "value": codigo})
+            bidi.cmd(
+                "page.click",
+                {"context": ctx, "selector": 'input[type="submit"], button[type="submit"], #kc-login'},
+            )
+            return
+        except Exception:
+            pass
     bidi.eval_js(
         ctx,
         f"""(() => {{
@@ -313,40 +817,76 @@ def _preencher_e_enviar_otp(bidi: _BiDiClient, ctx: str, codigo: str) -> None:
     )
 
 
-def _fazer_login(bidi: _BiDiClient, ctx: str, url_destino: Optional[str], headless: bool, timeout_otp_s: int) -> bool:
-    if bidi.sessao_oauth_ativa():
-        print("[LAB] Sessao OAuth ja ativa no perfil.")
-        alvo = url_destino or URL_PAINEL_PJE
-        cur_url = bidi.eval_js(ctx, "location.href") or ""
-        if "/pjekz" not in str(cur_url).lower() or (url_destino and url_destino not in str(cur_url)):
-            bidi.navegar(ctx, alvo, wait="interactive")
-        # cookie de refresh vencido: o PJe cai em /acesso-negado ou /login sem access_token
-        estado_sessao = _aguardar_js(
-            bidi, ctx,
-            """(() => {
-                const u = location.href.toLowerCase();
-                if (u.includes('acesso-negado') || u.includes('/login')) return 'expirada';
-                if (u.includes('/pjekz') && document.cookie.includes('access_token')) return 'ok';
-                return null;
-            })()""",
-            timeout_s=10,
-        )
-        if estado_sessao != "expirada":
+def _validar_sessao_ativa(bidi: _BiDiClient, ctx: str, url_destino: Optional[str]) -> bool:
+    """Verifica se os cookies carregados abrem o PJe autenticado sem cair em login/acesso-negado."""
+    if not bidi.sessao_oauth_ativa():
+        return False
+    alvo = url_destino or URL_PAINEL_PJE
+    cur_url = str(bidi.eval_js(ctx, "location.href") or "")
+    if "/pjekz" not in cur_url.lower() or (url_destino and url_destino not in cur_url):
+        bidi.navegar(ctx, alvo, wait="interactive")
+    estado = _aguardar_js(
+        bidi,
+        ctx,
+        """(() => {
+            const u = location.href.toLowerCase();
+            if (u.includes('acesso-negado') || u.includes('/login') || u.includes('/auth/') || u.includes('/realms/')) {
+                return 'expirada';
+            }
+            if (u.includes('/pjekz')) return 'ok';
+            return null;
+        })()""",
+        timeout_s=10,
+    )
+    if estado == "ok" and bidi.sessao_oauth_ativa():
+        return True
+    return False
+
+
+def _fazer_login(
+    bidi: _BiDiClient,
+    ctx: str,
+    url_destino: Optional[str],
+    headless: bool,
+    timeout_otp_s: int,
+    forcar_login: bool = False,
+) -> bool:
+    """Replica a cascata de login da camada VT Headless: cookies -> OIDC/CPF+senha -> TOTP/OTP."""
+    if not forcar_login:
+        if _validar_sessao_ativa(bidi, ctx, url_destino):
+            print("[LAB] Sessao OAuth ja ativa no navegador.")
             return True
-        print("[LAB] Sessao expirada (acesso negado) — refazendo login.")
+        if bidi._modo_http and _carregar_cookies_salvos_no_lab(bidi):
+            if _validar_sessao_ativa(bidi, ctx, url_destino):
+                print("[LAB] Sessao restaurada via cookies_sessoes/ sem novo login.")
+                return True
+            print("[LAB] Cookies salvos expirados — prosseguindo com login automatico.")
+
+    if bidi._modo_http:
+        try:
+            bidi.cmd("storage.deleteCookies", {})
+        except Exception:
+            pass
 
     print(f"[LAB] Abrindo login PJe: {URL_LOGIN_PJE}")
     bidi.navegar(ctx, URL_LOGIN_PJE, wait="complete")
 
     if _aguardar_js(bidi, ctx, "Boolean(document.querySelector('#btnSsoPdpj'))", timeout_s=8):
-        bidi.eval_js(ctx, "document.querySelector('#btnSsoPdpj')?.click()")
+        if bidi._modo_http:
+            try:
+                bidi.cmd("page.click", {"context": ctx, "selector": "#btnSsoPdpj"})
+            except Exception:
+                bidi.eval_js(ctx, "document.querySelector('#btnSsoPdpj')?.click()")
+        else:
+            bidi.eval_js(ctx, "document.querySelector('#btnSsoPdpj')?.click()")
         print("[LAB] Botao SSO PDPJ clicado.")
 
     estado = _aguardar_js(
         bidi,
         ctx,
         """(() => {
-            if (location.href.toLowerCase().includes('/pjekz')) return 'pjekz';
+            const u = location.href.toLowerCase();
+            if (u.includes('/pjekz')) return 'pjekz';
             if (document.querySelector('#username')) return 'username';
             if (document.querySelector('#otp, input[name="otp"]')) return 'otp';
             return null;
@@ -357,21 +897,31 @@ def _fazer_login(bidi: _BiDiClient, ctx: str, url_destino: Optional[str], headle
     if estado == "username":
         cpf, senha = _carregar_credenciais_pje()
         if cpf and senha:
-            bidi.eval_js(
-                ctx,
-                f"""(() => {{
-                    const u = document.querySelector('#username');
-                    const p = document.querySelector('#password');
-                    if (!u || !p) return false;
-                    u.value = {json.dumps(cpf)};
-                    u.dispatchEvent(new Event('input', {{ bubbles: true }}));
-                    p.value = {json.dumps(senha)};
-                    p.dispatchEvent(new Event('input', {{ bubbles: true }}));
-                    const btn = document.querySelector('#kc-login');
-                    if (btn) btn.click();
-                    return true;
-                }})()""",
-            )
+            preenchido = False
+            if bidi._modo_http:
+                try:
+                    bidi.cmd("page.fill", {"context": ctx, "selector": "#username", "value": str(cpf)})
+                    bidi.cmd("page.fill", {"context": ctx, "selector": "#password", "value": str(senha)})
+                    bidi.cmd("page.click", {"context": ctx, "selector": "#kc-login"})
+                    preenchido = True
+                except Exception:
+                    preenchido = False
+            if not preenchido:
+                bidi.eval_js(
+                    ctx,
+                    f"""(() => {{
+                        const u = document.querySelector('#username');
+                        const p = document.querySelector('#password');
+                        if (!u || !p) return false;
+                        u.value = {json.dumps(cpf)};
+                        u.dispatchEvent(new Event('input', {{ bubbles: true }}));
+                        p.value = {json.dumps(senha)};
+                        p.dispatchEvent(new Event('input', {{ bubbles: true }}));
+                        const btn = document.querySelector('#kc-login');
+                        if (btn) btn.click();
+                        return true;
+                    }})()""",
+                )
             print("[LAB] CPF e senha preenchidos via Windows Credential Manager.")
         else:
             print("[LAB] PJE_CPF/PJE_SENHA nao encontrados no Windows Credential Manager.")
@@ -380,7 +930,8 @@ def _fazer_login(bidi: _BiDiClient, ctx: str, url_destino: Optional[str], headle
             bidi,
             ctx,
             """(() => {
-                if (location.href.toLowerCase().includes('/pjekz')) return 'pjekz';
+                const u = location.href.toLowerCase();
+                if (u.includes('/pjekz')) return 'pjekz';
                 if (document.querySelector('#otp, input[name="otp"]')) return 'otp';
                 return null;
             })()""",
@@ -395,46 +946,81 @@ def _fazer_login(bidi: _BiDiClient, ctx: str, url_destino: Optional[str], headle
             print("[LAB] OTP gerado automaticamente via TOTP (Windows Credential Manager).")
             _preencher_e_enviar_otp(bidi, ctx, codigo_auto)
         elif headless:
-            codigo = input("\n[LAB] Digite o codigo OTP (6 digitos): ").strip()
-            if codigo:
-                _preencher_e_enviar_otp(bidi, ctx, codigo)
+            if sys.stdin and sys.stdin.isatty():
+                codigo = input("\n[LAB] Digite o codigo OTP (6 digitos): ").strip()
+                if codigo:
+                    _preencher_e_enviar_otp(bidi, ctx, codigo)
+            else:
+                print("[LAB] Tela de OTP exigida em modo headless sem TOTP/TTY.")
+                return False
         else:
             bidi.eval_js(ctx, "document.querySelector('#otp, input[name=\"otp\"]')?.focus()")
-            print("[LAB] >>> TELA DE OTP PRONTA! Digite o codigo OTP na janela do Firefox.")
+            print("[LAB] >>> TELA DE OTP PRONTA! Digite o codigo OTP na janela do navegador.")
 
-    print(f"[LAB] Aguardando conclusao do login (ate {timeout_otp_s}s)...")
-    ok = _aguardar_js(
-        bidi,
-        ctx,
-        "location.href.toLowerCase().includes('/pjekz')",
-        timeout_s=timeout_otp_s,
-    )
-    if not ok:
-        cur = bidi.eval_js(ctx, "location.href")
-        print(f"[LAB] Timeout aguardando /pjekz/ (url atual: {cur}).")
+    timeout_final = min(timeout_otp_s, 90) if headless else timeout_otp_s
+    print(f"[LAB] Aguardando conclusao do login (ate {timeout_final}s)...")
+    inicio = time.time()
+    autenticado = False
+    while time.time() - inicio < timeout_final:
+        try:
+            cur = str(bidi.eval_js(ctx, "location.href") or "").lower()
+            if any(u in cur for u in URLS_POS_LOGIN) or (
+                not any(k in cur for k in ("login", "auth", "realms", "about:blank"))
+                and bidi.sessao_oauth_ativa()
+            ):
+                if not any(u in cur for u in URLS_POS_LOGIN):
+                    bidi.navegar(ctx, URL_PAINEL_PJE, wait="interactive")
+                if bidi.sessao_oauth_ativa():
+                    autenticado = True
+                    break
+        except Exception:
+            pass
+        _esperar(0.4)
+
+    if not autenticado:
+        try:
+            cur = bidi.eval_js(ctx, "location.href")
+        except Exception:
+            cur = "?"
+        print(f"[LAB] Timeout aguardando sessao OAuth em /pjekz/ (url atual: {cur}).")
         return False
 
     cur = bidi.eval_js(ctx, "location.href")
     print(f"[LAB] Login concluido: {cur}")
     if url_destino and url_destino not in str(cur):
         bidi.navegar(ctx, url_destino, wait="interactive")
+    salvo = _salvar_cookies_do_lab(bidi, info_extra="cdp_lab_headless" if headless else "cdp_lab_visivel")
+    if salvo:
+        print(f"[LAB] Cookies salvos em: {salvo}")
     return True
+
+
+# ===================== COMANDOS CLI =====================
 
 
 def cmd_abrir(args: argparse.Namespace) -> int:
     if not _porta_aberta(args.porta):
         modo = "HEADLESS" if args.headless else "VISIVEL"
-        print(f"[LAB] Iniciando Firefox Developer Edition ({modo}) na porta {args.porta}...")
-        if not _iniciar_firefox_dev(args.porta, headless=args.headless):
+        print(f"[LAB] Iniciando Playwright Lab ({modo}) na porta {args.porta}...")
+        if not _iniciar_servidor_lab(args.porta, headless=args.headless):
             return 1
     else:
-        print(f"[LAB] Firefox Developer Edition ja ativo na porta {args.porta}.")
+        print(f"[LAB] Servidor Lab ja ativo na porta {args.porta}.")
 
-    with _BiDiClient(args.porta) as bidi:
+    with _BiDiClient(args.porta, timeout=30.0) as bidi:
         alvo = bidi.selecionar_contexto("pje.trt2.jus.br")
-        ok = _fazer_login(bidi, alvo["context"], args.url, args.headless, args.timeout_otp)
-        print(f"[LAB] Pronto na porta {args.porta} (Firefox mantido aberto).")
-        return 0 if ok else 2
+        ok = _fazer_login(
+            bidi,
+            alvo["context"],
+            args.url,
+            args.headless,
+            args.timeout_otp,
+            forcar_login=getattr(args, "forcar_login", False),
+        )
+        if ok:
+            print(f"[LAB] Pronto na porta {args.porta} (navegador mantido aberto).")
+            return 0
+        return 2
 
 
 def cmd_headless(args: argparse.Namespace) -> int:
@@ -453,6 +1039,7 @@ def cmd_headless(args: argparse.Namespace) -> int:
     args.headless = True
     args.url = getattr(args, "url", None)
     args.timeout_otp = getattr(args, "timeout_otp", 180)
+    args.forcar_login = getattr(args, "forcar_login", False)
     return cmd_abrir(args)
 
 
@@ -462,13 +1049,10 @@ def cmd_status(args: argparse.Namespace) -> int:
         return 1
     with _BiDiClient(args.porta) as bidi:
         ver = bidi.capabilities.get("browserVersion", "?")
-        bname = bidi.capabilities.get("browserName", "firefox")
-        ext_dir = PERFIL_LAB / "extensions"
-        exts = ", ".join(
-            f"{k}={'OK' if (ext_dir / xpi).is_file() else 'AUSENTE'}"
-            for k, xpi in EXTENSOES_OBRIGATORIAS.items()
-        )
-        print(f"[LAB] Ativo ({bname} {ver}) em ws://127.0.0.1:{args.porta} | Extensoes: {exts}")
+        bname = bidi.capabilities.get("browserName", "playwright")
+        modo = "headless" if bidi.capabilities.get("headless") else "visivel"
+        oauth = "OK" if bidi.sessao_oauth_ativa() else "EXPIRADA/INATIVA"
+        print(f"[LAB] Ativo ({bname} {ver}, {modo}) em 127.0.0.1:{args.porta} | OAuth: {oauth}")
         for idx, c in enumerate(bidi.contextos()):
             try:
                 titulo = str(bidi.eval_js(c["context"], "document.title") or "").strip()[:60]
@@ -482,7 +1066,7 @@ def cmd_goto(args: argparse.Namespace) -> int:
     if not _porta_aberta(args.porta):
         print(f"[LAB] Inativo na porta {args.porta}.")
         return 1
-    with _BiDiClient(args.porta) as bidi:
+    with _BiDiClient(args.porta, timeout=35.0) as bidi:
         alvo = bidi.selecionar_contexto(args.aba)
         bidi.navegar(alvo["context"], args.url, wait="interactive")
         print(f"[LAB] Navegado para: {bidi.eval_js(alvo['context'], 'location.href')}")
@@ -557,26 +1141,38 @@ def cmd_fechar(args: argparse.Namespace) -> int:
         return 0
     with _BiDiClient(args.porta, timeout=8) as bidi:
         bidi.fechar_navegador()
-    print(f"[LAB] Firefox Developer Edition encerrado (porta {args.porta}).")
+    for _ in range(20):
+        if not _porta_aberta(args.porta):
+            break
+        _esperar(0.2)
+    print(f"[LAB] Servidor Lab encerrado (porta {args.porta}).")
     return 0
 
 
+def cmd_servidor(args: argparse.Namespace) -> int:
+    return _rodar_servidor(args.porta, headless=args.headless)
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Laboratorio Firefox Developer Edition (WebDriver BiDi + +PJe + Tampermonkey)")
-    parser.add_argument("--porta", type=int, default=PORTA_PADRAO, help="Porta WebDriver BiDi (padrao: 9222)")
+    parser = argparse.ArgumentParser(
+        description="Laboratorio Playwright do PJePlus (logica VT Headless + porta local)"
+    )
+    parser.add_argument("--porta", type=int, default=PORTA_PADRAO, help="Porta local do Lab (padrao: 9222)")
     sub = parser.add_subparsers(dest="comando", required=True)
 
-    p_abrir = sub.add_parser("abrir", help="Abre Firefox Dev Edition (+PJe e Tampermonkey) e faz login")
-    p_abrir.add_argument("--headless", action="store_true", help="Roda sem janela visivel (--headless)")
+    p_abrir = sub.add_parser("abrir", help="Abre navegador Playwright Lab e faz login PJe")
+    p_abrir.add_argument("--headless", action="store_true", help="Roda sem janela visivel")
     p_abrir.add_argument("--url", default=None, help="URL opcional apos login")
-    p_abrir.add_argument("--timeout-otp", type=int, default=300)
+    p_abrir.add_argument("--timeout-otp", type=int, default=240)
+    p_abrir.add_argument("--forcar-login", action="store_true", help="Ignora cookies salvos e refaz login OIDC")
     p_abrir.set_defaults(func=cmd_abrir)
 
-    p_hl = sub.add_parser("headless", help="Reinicia o perfil ja logado em modo --headless")
+    p_hl = sub.add_parser("headless", help="Reinicia o Lab em modo headless")
     p_hl.add_argument("--url", default=None)
+    p_hl.add_argument("--forcar-login", action="store_true")
     p_hl.set_defaults(func=cmd_headless)
 
-    p_st = sub.add_parser("status", help="Lista abas e extensoes no Firefox Dev Edition")
+    p_st = sub.add_parser("status", help="Lista abas e status da sessao no Lab")
     p_st.set_defaults(func=cmd_status)
 
     p_go = sub.add_parser("goto", help="Navega a aba ativa para uma URL")
@@ -594,7 +1190,7 @@ def main() -> int:
     p_ev = sub.add_parser("eval", help="Executa JS na aba do PJe")
     p_ev.add_argument("codigo")
     p_ev.add_argument("--await", dest="await_promise", action="store_true")
-    p_ev.add_argument("--timeout", type=float, default=15.0, help="Timeout do WebSocket BiDi em segundos (padrao: 15)")
+    p_ev.add_argument("--timeout", type=float, default=15.0, help="Timeout em segundos (padrao: 15)")
     p_ev.add_argument("--aba", default="pje.trt2.jus.br")
     p_ev.set_defaults(func=cmd_eval)
 
@@ -605,6 +1201,10 @@ def main() -> int:
 
     p_fechar = sub.add_parser("fechar", help="Encerra a instancia de laboratorio")
     p_fechar.set_defaults(func=cmd_fechar)
+
+    p_srv = sub.add_parser("_servidor", help=argparse.SUPPRESS)
+    p_srv.add_argument("--headless", action="store_true")
+    p_srv.set_defaults(func=cmd_servidor)
 
     args = parser.parse_args()
     return args.func(args)

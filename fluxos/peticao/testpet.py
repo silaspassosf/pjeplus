@@ -19,7 +19,7 @@ from fluxos.peticao.core.utils import criar_driver_e_logar
 from fluxos.peticao.runtime_pet import ESCANINHO_URL
 from fluxos.peticao.runtime_pet import classificar, resolver_acao
 
-BUCKETS_ORDEM = ['apagar', 'diretos', 'pericias', 'recurso', 'analise']
+BUCKETS_ORDEM = ['execucao_direta', 'analise', 'apagar']
 
 
 def _resolve_callable_name(func) -> str:
@@ -140,7 +140,7 @@ def _acao_analise_seca(driver, item: PeticaoItem) -> str:
         return 'ato_gen (texto_nao_disponivel_via_api)'
 
     dados = _Dados()
-    acao = _detectar_acao_analise(texto, dados)
+    acao = _detectar_acao_analise(texto, dados, item=item)
 
     if acao is None:
         return 'ato_gen (fallback)'

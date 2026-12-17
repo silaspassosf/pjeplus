@@ -1,38 +1,25 @@
-"""Helpers para checagens especificas de regras em Peticoes Iniciais"""
+"""fluxos/peticao/helpers/helpers.py — Helpers API-first de regras específicas de Petições."""
+
+from __future__ import annotations
+
+import re
+from typing import Any, Dict, List, Optional, Tuple
 
 from Fix.log import logger
 
-import re
-import json
-from datetime import datetime, timedelta
-from typing import Dict, Any, Optional, Tuple
-from pathlib import Path
-
-import Fix.espera as espera
-from Fix.core import esperar_elemento
-
-from ..api.client import PjeApiClient, session_from_driver
-from ..core.extracao import extrair_direto, extrair_documento, criar_gigs, extrair_dados_processo
-from Fix.variaveis import obter_chave_ultimo_despacho_decisao_sentenca
-
-
-def _buscar_documento_relevante_timeline(driver: Any) -> Tuple[Optional[Any], Optional[Any], str]:
-    """Busca documento relevante (sentenca/decisao/despacho) na timeline via DOM."""
-    itens = espera.elementos(driver, 'li.tl-item-container a.tl-documento:not([target="_blank"])', teto=2)
-
-    for link in itens:
-        try:
-            texto_link = (getattr(link, 'text', '') or '').lower().strip()
-            m = re.match(r'^(despacho|decis[aã]o|senten[cç]a)', texto_link)
-            if m:
-                tipo = m.group(1)
-                return link, link, tipo.title()
-        except Exception:
-            continue
-
-    return None, None, ""
-import re
-from typing import Optional, Tuple, Any
+from ..api.contexto_api import (
+    doc_id_timeline,
+    doc_rotulo_timeline,
+    executar_wrapper_ato,
+    extrair_texto_documento_api,
+    listar_atos_judiciais_timeline,
+    normalizar_basico,
+    obter_audiencias_designadas_api,
+    obter_partes_estruturadas,
+    obter_timeline_documentos,
+    resolver_cliente_e_processo,
+)
+from ..core.extracao import criar_gigs
 
 
 def _normalizar_delete_processes(delete_processes: dict) -> dict:
@@ -55,122 +42,198 @@ def _normalizar_delete_processes(delete_processes: dict) -> dict:
             normalizado[numero_processo] = ids_documento
     return normalizado
 
+
 def apagar(numero_processo: str, id_documento: str):
-    """DESATIVADA: o delete.js nao e' mais escrito."""
+    """DESATIVADA: o delete.js nao e mais escrito."""
     logger.info(
         "[PET_APAG][DESATIVADO] %s (id_doc=%s) - nada gravado em delete.js",
-        numero_processo, id_documento,
+        numero_processo,
+        id_documento,
     )
 
-def checar_habilitacao(item, driver: Any) -> bool:
-    """Checagem completa para a regra de direitos-habilitacao"""
+
+def _extrair_nome_assinante(texto_doc: str) -> Optional[str]:
+    """Extrai o nome do assinante do rodapé eletrônico da petição."""
     try:
-        numero_processo = getattr(item, 'numero_processo', '')
+        for linha in reversed((texto_doc or "").splitlines()):
+            limpa = linha.strip()
+            if "Documento assinado eletronicamente por" in limpa:
+                m = re.search(r"Documento assinado eletronicamente por\s+(.+)", limpa)
+                if m:
+                    nome = re.sub(r"[.,;:!?]+$", "", m.group(1).strip())
+                    if nome:
+                        return nome
+        m_inline = re.search(
+            r"Documento assinado eletronicamente por\s+([^,\n\r.;:!?]+)",
+            texto_doc or "",
+        )
+        if m_inline:
+            return m_inline.group(1).strip() or None
+    except Exception as e:
+        logger.warning("[HABILITACAO] Erro ao extrair nome do assinante: %s", e)
+    return None
+
+
+def _resolver_texto_peticao_atual(client: Any, id_proc: str, item: Any, timeline: List[Dict[str, Any]], termo_fallback: str = "") -> Optional[str]:
+    """Obtém texto da petição atual via API usando `item.id_item` ou localizando na timeline."""
+    id_doc = str(getattr(item, "id_item", "") or "").strip()
+    if id_doc:
+        txt = extrair_texto_documento_api(client, id_proc, id_doc)
+        if txt:
+            return txt
+
+    if termo_fallback and timeline:
+        termo_norm = normalizar_basico(termo_fallback)
+        for doc in timeline:
+            if termo_norm in doc_rotulo_timeline(doc):
+                did = doc_id_timeline(doc)
+                if did:
+                    txt = extrair_texto_documento_api(client, id_proc, did)
+                    if txt:
+                        return txt
+    return None
+
+
+def _avaliar_elegibilidade_ato_ceju(
+    fase: str,
+    todos_reus_com_advogado: bool,
+    timeline: List[Dict[str, Any]],
+    audiencias_designadas: List[Dict[str, Any]],
+    *,
+    min_dias_corridos: int = 30,
+) -> Tuple[bool, str]:
+    """Avalia critérios de `ato_ceju` (Interesse CEJUSC) na Habilitação:
+    - Fase Conhecimento
+    - Todas as reclamadas (polo passivo) com advogado/procuradoria
+    - Sem ata de audiência na timeline
+    - Sem despacho anterior de Interesse CEJUSC na timeline
+    - Audiência designada marcada para daqui a pelo menos `min_dias_corridos` dias corridos (excl. julgamento/encerramento)
+    """
+    fase_norm = normalizar_basico(fase)
+    if "conhecimento" not in fase_norm:
+        return False, f"fase_nao_conhecimento({fase_norm or '-'})"
+
+    if not todos_reus_com_advogado:
+        return False, "nem_todos_reus_com_advogado"
+
+    for doc in timeline or []:
+        if not isinstance(doc, dict):
+            continue
+        rotulo = doc_rotulo_timeline(doc)
+        if "ata" in rotulo and "audiencia" in rotulo:
+            return False, "ja_tem_ata_audiencia"
+        if "interesse cejusc" in rotulo:
+            return False, "ja_tem_despacho_interesse_cejusc"
+
+    max_dias: Optional[int] = None
+    for aud in audiencias_designadas or []:
+        if not isinstance(aud, dict):
+            continue
+        tipo_norm = normalizar_basico(aud.get("tipo") or "")
+        if any(x in tipo_norm for x in ("julgamento", "encerramento")):
+            continue
+        dias = aud.get("dias_corridos")
+        if isinstance(dias, int):
+            if max_dias is None or dias > max_dias:
+                max_dias = dias
+
+    if max_dias is None:
+        return False, "sem_audiencia_designada"
+    if max_dias < min_dias_corridos:
+        return False, f"audiencia_menor_que_{min_dias_corridos}d({max_dias}d)"
+
+    return True, f"ok(aud_{max_dias}d)"
+
+
+def checar_habilitacao(item, driver: Any) -> bool:
+    """Checagem completa API-first para a regra de habilitação."""
+    try:
+        numero_processo = getattr(item, "numero_processo", "") or ""
         if not numero_processo:
             return False
 
-        from ..core.extracao import extrair_dados_processo
-        try:
-            extrair_dados_processo(driver, caminho_json='dadosatuais.json', debug=False)
-        except Exception as e:
-            logger.warning('[HABILITACAO] Erro ao extrair dados do processo: %s', e)
-            return False
+        client, id_proc = resolver_cliente_e_processo(driver, item)
+        timeline = obter_timeline_documentos(client, id_proc)
+        partes_info = obter_partes_estruturadas(client, id_proc)
 
-        def _extrair_nome_assinante(texto_pdf):
-            """Helper: extrai nome do assinante da primeira pagina"""
+        fase_proc = str(getattr(item, "fase", "") or "").strip()
+        if not fase_proc and client and id_proc and hasattr(client, "processo_por_id"):
             try:
-                linhas = texto_pdf.split('\n')
-                for linha in reversed(linhas):
-                    linha = linha.strip()
-                    if 'Documento assinado eletronicamente por' in linha:
-                        match = re.search(r'Documento assinado eletronicamente por (.+)', linha)
-                        if match:
-                            nome = match.group(1).strip()
-                            nome = re.sub(r'[.,;:!?]+$', '', nome)
-                            return nome
-                return None
-            except Exception as e:
-                logger.warning('[HABILITACAO] Erro ao extrair nome do assinante: %s', e)
-                return None
-
-        def _extrair_id_doc_peticao():
-            """ID numerico da peticao selecionada na timeline."""
-            try:
-                sel = espera.elemento(
-                    driver,
-                    'li.tl-item-container[style*="background-color"]',
-                    teto=1
-                )
-                li_id = sel.get_attribute('id') or '' if sel else ''
-                m = re.match(r'doc_(\d+)', li_id)
-                return m.group(1) if m else ''
+                proc_dados = client.processo_por_id(id_proc) or {}
+                fase_proc = str(
+                    proc_dados.get("labelFaseProcessual") or proc_dados.get("faseProcessual") or ""
+                ).strip()
             except Exception:
-                return ''
-
-        def _obter_lista_advogados():
-            """Helper: obtem lista de advogados de dadosatuais.json"""
+                pass
+        if not fase_proc:
             try:
-                dados_path = Path('dadosatuais.json')
-                if not dados_path.exists():
-                    return []
-                with open(dados_path, 'r', encoding='utf-8') as f:
-                    dados = json.load(f)
-                advogados = []
-                for autor in dados.get('autor', []):
-                    if 'advogado' in autor and 'nome' in autor['advogado']:
-                        advogados.append(autor['advogado']['nome'])
-                for reu in dados.get('reu', []):
-                    if 'advogado' in reu and 'nome' in reu['advogado']:
-                        advogados.append(reu['advogado']['nome'])
-                return advogados
+                from pathlib import Path
+                import json
+
+                p_json = Path("dadosatuais.json")
+                if p_json.exists():
+                    d = json.loads(p_json.read_text(encoding="utf-8"))
+                    fase_proc = str(d.get("labelFaseProcessual") or "").strip()
+            except Exception:
+                pass
+
+        audiencias = obter_audiencias_designadas_api(client, id_proc)
+        elegivel_ceju, motivo_ceju = _avaliar_elegibilidade_ato_ceju(
+            fase_proc,
+            bool(partes_info.get("todos_reus_com_advogado")),
+            timeline,
+            audiencias,
+            min_dias_corridos=30,
+        )
+        logger.info(
+            "[HABILITACAO] %s - ato_ceju=%s (%s)",
+            numero_processo,
+            elegivel_ceju,
+            motivo_ceju,
+        )
+
+        if id_proc:
+            try:
+                from ..conferir_habilitacao import limpar_dom_se_passivo_com_advogado
+                res_dom = limpar_dom_se_passivo_com_advogado(
+                    driver,
+                    id_proc,
+                    numero_processo,
+                    ja_no_processo=True,
+                )
+                logger.info(
+                    "[HABILITACAO] %s - checagem DOM/lembrete: %s",
+                    numero_processo,
+                    res_dom.get("acao"),
+                )
             except Exception as e:
-                logger.warning('[HABILITACAO] Erro ao obter lista de advogados: %s', e)
-                return []
+                logger.warning("[HABILITACAO] Aviso ao limpar DOM/lembrete para %s: %s", numero_processo, e)
 
-        tem_ata_audiencia = False
-        try:
-            sess, trt = session_from_driver(driver)
-            client = PjeApiClient(sess, trt)
-            id_processo = client.id_processo_por_numero(numero_processo)
-            if not id_processo:
-                id_processo = getattr(item, 'id_processo', numero_processo)
-            if id_processo:
-                timeline = client.timeline(id_processo, buscarDocumentos=True, buscarMovimentos=False)
-                if timeline:
-                    for doc in timeline:
-                        titulo = doc.get('titulo', '').lower()
-                        if 'ata' in titulo and 'audiencia' in titulo:
-                            tem_ata_audiencia = True
-                            logger.debug('[HABILITACAO] Processo %s - tem ata de audiencia (ato_ceju=True)', numero_processo)
-                            break
-        except Exception as e:
-            logger.warning('[HABILITACAO] Aviso: Erro ao verificar ata de audiencia via API: %s', e)
-
-        executar_ato_ceju = tem_ata_audiencia
-
-        id_doc_peticao = _extrair_id_doc_peticao()
         fez_gigs = False
-        from ..runtime_pet import extrair_texto_peticao_via_api  # import tardio: evita ciclo
-        texto_pdf = extrair_texto_peticao_via_api(driver, item)
-        if texto_pdf:
-            texto_lower = texto_pdf.lower()
-            contem_exclusao = "excluir" in texto_lower or "exclusao" in texto_lower
-            nome_assinante = _extrair_nome_assinante(texto_pdf)
-            logger.debug('[HABILITACAO] Processo %s - assinante: %s | contem_exclusao: %s', numero_processo, nome_assinante or '(nao identificado)', contem_exclusao)
+        texto_pet = _resolver_texto_peticao_atual(client, id_proc, item, timeline, termo_fallback="habilitacao")
+        if texto_pet:
+            texto_norm = normalizar_basico(texto_pet)
+            contem_exclusao = "excluir" in texto_norm or "exclusao" in texto_norm
+            nome_assinante = _extrair_nome_assinante(texto_pet)
+            logger.debug(
+                "[HABILITACAO] %s - assinante=%s | contem_exclusao=%s",
+                numero_processo,
+                nome_assinante or "(nao identificado)",
+                contem_exclusao,
+            )
+
             adv_diverso = False
             if nome_assinante:
-                advogados = _obter_lista_advogados()
+                advogados = partes_info.get("advogados") or []
                 if advogados:
-                    assinante_eh_advogado = any(
-                        nome_assinante.lower() in adv.lower() or adv.lower() in nome_assinante.lower()
+                    ass_norm = normalizar_basico(nome_assinante)
+                    assinante_eh_adv = any(
+                        ass_norm in normalizar_basico(adv) or normalizar_basico(adv) in ass_norm
                         for adv in advogados
+                        if adv
                     )
-                    if not assinante_eh_advogado:
+                    if not assinante_eh_adv:
                         adv_diverso = True
-                else:
-                    logger.debug('[HABILITACAO] Processo %s - lista de advogados vazia/indisponivel', numero_processo)
-            else:
-                logger.debug('[HABILITACAO] Processo %s - assinante nao identificado no PDF', numero_processo)
 
             if adv_diverso and contem_exclusao:
                 tipo_gigs = "hab adv diverso + exclusao"
@@ -181,313 +244,207 @@ def checar_habilitacao(item, driver: Any) -> bool:
             else:
                 tipo_gigs = None
 
-            if adv_diverso and contem_exclusao:
-                logger.debug('[HABILITACAO] Processo %s - Adv diverso + exclusao', numero_processo)
-            elif adv_diverso:
-                logger.debug('[HABILITACAO] Processo %s - Adv diverso', numero_processo)
-            elif contem_exclusao:
-                logger.debug('[HABILITACAO] Processo %s - Pede exclusao', numero_processo)
-            elif nome_assinante:
-                logger.debug('[HABILITACAO] Processo %s - Advogado ok', numero_processo)
-
             if tipo_gigs:
                 try:
                     criar_gigs(driver, "-1", "", tipo_gigs)
                     fez_gigs = True
-                    logger.debug('[HABILITACAO] Processo %s - GIGS: %s', numero_processo, tipo_gigs)
+                    logger.info("[HABILITACAO] %s - GIGS: %s", numero_processo, tipo_gigs)
                 except Exception as e:
-                    logger.warning('[HABILITACAO] Erro ao criar GIGS para %s: %s', numero_processo, e)
+                    logger.warning("[HABILITACAO] Erro ao criar GIGS para %s: %s", numero_processo, e)
         else:
-            logger.debug('[HABILITACAO] Processo %s - texto PDF nao extraido, verificacao de advogado ignorada', numero_processo)
+            logger.debug("[HABILITACAO] %s - texto nao extraido via API, checagem de advogado ignorada", numero_processo)
 
-        if executar_ato_ceju:
-            logger.debug('[HABILITACAO] Processo %s - ato_ceju=True, executa ato_ceju, nada mais', numero_processo)
-            return True
+        if elegivel_ceju:
+            logger.info("[HABILITACAO] %s - ato_ceju=True (%s), executando ato_ceju", numero_processo, motivo_ceju)
+            from atos.wrappers_ato import ato_ceju
+            return executar_wrapper_ato(ato_ceju, driver)
 
         if not fez_gigs:
-            apagar(numero_processo, id_doc_peticao)
-            logger.debug('[HABILITACAO] Processo %s - ato_ceju=False, registrado para apagar', numero_processo)
+            logger.info("[HABILITACAO] %s - ato_ceju=False (%s), separado como apagar (sem marcar GIGS)", numero_processo, motivo_ceju)
         else:
-            logger.debug('[HABILITACAO] Processo %s - ato_ceju=False + GIGS feito, nao apagar', numero_processo)
-        return False
+            logger.info("[HABILITACAO] %s - ato_ceju=False (%s) + GIGS feito", numero_processo, motivo_ceju)
+        return True
 
     except Exception as e:
         logger.error("ERRO em checar_habilitacao: %s: %s", type(e).__name__, e)
         return False
 
 
+def _decidir_agravo_peticao(tipo_ultimo_ato: str, texto_sentenca: Optional[str] = None) -> str:
+    """Decide o ato para Agravo de Petição com base no último ato judicial relevante:
+    - sentenca com 'desconsideracao' + ('defiro' ou 'indefiro') -> 'ato_agpetidpj'
+    - sentenca geral                                            -> 'ato_agpet'
+    - decisao / despacho                                        -> 'ato_agpinter'
+    """
+    if normalizar_basico(tipo_ultimo_ato) == "sentenca":
+        txt = normalizar_basico(texto_sentenca or "")
+        if "desconsideracao" in txt and ("defiro" in txt or "indefiro" in txt):
+            return "ato_agpetidpj"
+        return "ato_agpet"
+    return "ato_agpinter"
+
+
 def agravo_peticao(item, driver: Any) -> bool:
-    """Processa Agravo de Peticao: busca documento relevante na timeline via DOM"""
-    logger.info('[AGPET] Iniciando processamento de agravo de peticao: %s', item.numero_processo)
+    """Processa Agravo de Petição 100% API-first: lê o último ato judicial (Sentença/Decisão/Despacho) na timeline."""
+    numero_processo = getattr(item, "numero_processo", "") or ""
+    logger.info("[AGPET] Iniciando processamento API-first de agravo de peticao: %s", numero_processo)
 
-    doc_encontrado, doc_link, tipo_documento = _buscar_documento_relevante_timeline(driver)
+    client, id_proc = resolver_cliente_e_processo(driver, item)
+    timeline = obter_timeline_documentos(client, id_proc)
+    atos = listar_atos_judiciais_timeline(timeline, tipos=("sentenca", "decisao", "despacho"), limite=1)
 
-    if not doc_encontrado or not doc_link:
-        logger.warning('[AGPET] Nenhum documento relevante encontrado na timeline')
+    if not atos:
+        logger.warning("[AGPET] Nenhum ato judicial (sentenca/decisao/despacho) encontrado na timeline API de %s", numero_processo)
         return False
 
-    logger.info('[AGPET] Documento relevante encontrado: %s', tipo_documento)
+    tipo_ato, doc_ato = atos[0]
+    id_doc_ato = doc_id_timeline(doc_ato)
+    logger.info("[AGPET] Ultimo ato judicial via API: %s (doc=%s)", tipo_ato, id_doc_ato or "-")
 
-    if tipo_documento.lower() == 'sentenca':
-        doc_link.click()
-        try:
-            from ..core.utils.observer import aguardar_renderizacao_nativa
-            aguardar_renderizacao_nativa(driver, '.timeline, .document-viewer, div.tl-item-container', timeout=2)
-        except Exception:
-            espera.assentar(driver, 2, motivo='aguardar carregamento documento timeline')
-
-        texto = None
-        try:
-            resultado_direto = extrair_direto(driver, timeout=10, debug=False, formatar=True)
-
-            if resultado_direto and resultado_direto.get('sucesso'):
-                if resultado_direto.get('conteudo'):
-                    texto = resultado_direto['conteudo'].lower()
-                elif resultado_direto.get('conteudo_bruto'):
-                    texto = resultado_direto['conteudo_bruto'].lower()
-        except Exception as e:
-            logger.warning('[AGPET] Erro na extracao DIRETA: %s', e)
-
-        if not texto:
-            try:
-                texto_tuple = extrair_documento(driver, regras_analise=None, timeout=10, log=False)
-                if texto_tuple and texto_tuple[0]:
-                    texto = texto_tuple[0].lower()
-            except Exception as e:
-                logger.warning('[AGPET] Erro na extracao DOCUMENTO: %s', e)
-
-        if not texto:
-            logger.error("ERRO em agravo_peticao: Nao foi possivel extrair texto da sentenca")
+    texto_sentenca: Optional[str] = None
+    if tipo_ato == "sentenca":
+        texto_sentenca = extrair_texto_documento_api(client, id_proc, id_doc_ato) if id_doc_ato else None
+        if not texto_sentenca:
+            logger.error("ERRO em agravo_peticao: Nao foi possivel extrair texto da sentenca (doc=%s)", id_doc_ato or "-")
             return False
 
-        texto_normalizado = texto.lower()
+    decisao = _decidir_agravo_peticao(tipo_ato, texto_sentenca)
+    try:
+        from atos.wrappers_ato import ato_agpet, ato_agpetidpj, ato_agpinter
 
-        if 'desconsideracao' in texto_normalizado:
-            if 'defiro' in texto_normalizado or 'indefiro' in texto_normalizado:
-                logger.info('[AGPET] Sentenca contem decisao sobre desconsideracao - executando ato_agpetidpj')
-                try:
-                    from ..atos.wrappers import ato_agpetidpj
-                    ato_agpetidpj(driver)
-                    logger.info('[AGPET] ato_agpetidpj executado com sucesso')
-                    return True
-                except Exception as e:
-                    logger.error("ERRO em agravo_peticao: Erro ao executar ato_agpetidpj: %s: %s", type(e).__name__, e)
-                    return False
-            else:
-                logger.info('[AGPET] Sentenca menciona desconsideracao mas sem decisao clara')
+        if decisao == "ato_agpetidpj":
+            logger.info("[AGPET] Sentenca decide desconsideracao -> ato_agpetidpj")
+            return executar_wrapper_ato(ato_agpetidpj, driver)
+        if decisao == "ato_agpet":
+            logger.info("[AGPET] Sentenca geral -> ato_agpet")
+            return executar_wrapper_ato(ato_agpet, driver)
 
-        logger.info('[AGPET] Sentenca sem decisao especifica sobre desconsideracao - executando ato_agpet')
-        try:
-            from ..atos.wrappers import ato_agpet
-            ato_agpet(driver)
-            logger.info('[AGPET] ato_agpet executado com sucesso')
-            return True
-        except Exception as e:
-            logger.error("ERRO em agravo_peticao: Erro ao executar ato_agpet: %s: %s", type(e).__name__, e)
-            return False
+        polo_item = normalizar_basico(getattr(item, "polo", "") or getattr(item, "tipo_polo", ""))
+        nome_parte = str(getattr(item, "parte", "") or "").strip()
+        if polo_item == "passivo" and nome_parte:
+            nome_parte_limpo = re.sub(r"[,+/]+", " ", nome_parte).strip()
+            mov_agpinter = f"(7154),(804),({nome_parte_limpo})"
+        elif polo_item == "passivo":
+            mov_agpinter = "(7154),(804),polo passivo"
+        else:
+            mov_agpinter = "(7154),(804),polo ativo"
+        logger.info("[AGPET] Ato e %s -> ato_agpinter movimento=%s (polo=%s)", tipo_ato, mov_agpinter, polo_item or "-")
+        return executar_wrapper_ato(ato_agpinter, driver, movimento=mov_agpinter)
+    except Exception as e:
+        logger.error("ERRO em agravo_peticao (%s): %s: %s", decisao, type(e).__name__, e)
+        return False
 
-    else:
-        logger.info('[AGPET] Documento e %s - executando ato_agpinter', tipo_documento)
-        try:
-            from ..atos.wrappers import ato_agpinter
-            ato_agpinter(driver)
-            logger.info('[AGPET] ato_agpinter executado com sucesso')
-            return True
-        except Exception as e:
-            logger.error("ERRO em agravo_peticao: Erro ao executar ato_agpinter: %s: %s", type(e).__name__, e)
-            return False
+
+def _decidir_quesitos(texto_peticao: str, textos_despachos: List[str]) -> str:
+    """Decide ação para petição de quesitos em Conhecimento:
+    - sem indicação de assistente técnico                                    -> 'apagar'
+    - com indicação + algum dos 2 últimos despachos cita nomeação futura     -> 'apagar'
+    - com indicação + sem menção a nomeação futura nos despachos             -> 'assistente'
+    """
+    txt_norm = normalizar_basico(texto_peticao)
+    tem_assistente = any(
+        k in txt_norm
+        for k in ("indicar assistente", "indicar assistentes", "assistente tecnico", "assistentes tecnicos")
+    )
+    if not tem_assistente:
+        return "apagar"
+    for td in textos_despachos[:2]:
+        if "venham a ser nomeados futuramente" in normalizar_basico(td):
+            return "apagar"
+    return "assistente"
 
 
 def def_quesitos(item, driver: Any) -> bool:
-    """Processa peticoes com quesitos: analisa se deve admitir assistente tecnico ou apagar."""
+    """Processa petições com quesitos 100% API-first: lê petição e até 2 despachos via API."""
     try:
-        numero_processo = getattr(item, 'numero_processo', '')
+        numero_processo = getattr(item, "numero_processo", "") or ""
         if not numero_processo:
             return False
 
-        link_peticao = None
-        itens = espera.elementos(driver, 'li.tl-item-container a.tl-documento:not([target="_blank"])', teto=2)
-        for link in itens:
-            try:
-                texto_link = (getattr(link, 'text', '') or '').lower()
-                if 'quesitos' in texto_link:
-                    link_peticao = link
-                    break
-            except Exception:
-                continue
+        client, id_proc = resolver_cliente_e_processo(driver, item)
+        timeline = obter_timeline_documentos(client, id_proc)
 
-        if not link_peticao:
-            logger.warning('[QUESITOS] Nenhuma peticao com quesitos encontrada na timeline para %s', numero_processo)
-            return False
-
-        link_peticao.click()
-        try:
-            from ..core.utils.observer import aguardar_renderizacao_nativa
-            aguardar_renderizacao_nativa(driver, '.timeline, .document-viewer, div.tl-item-container', timeout=2)
-        except Exception:
-            pass
-
-        texto_peticao = None
-        try:
-            resultado = extrair_direto(driver, timeout=10, debug=False, formatar=True)
-            if resultado and resultado.get('sucesso'):
-                texto_peticao = resultado.get('conteudo') or resultado.get('conteudo_bruto')
-        except Exception as e:
-            logger.warning('[QUESITOS] Erro ao extrair texto da peticao: %s', e)
-
+        texto_peticao = _resolver_texto_peticao_atual(client, id_proc, item, timeline, termo_fallback="quesitos")
         if not texto_peticao:
-            logger.warning('[QUESITOS] Nao foi possivel extrair texto da peticao para %s', numero_processo)
+            logger.warning("[QUESITOS] Nao foi possivel extrair texto da peticao via API para %s", numero_processo)
             return False
 
-        texto_lower = texto_peticao.lower()
+        textos_despachos: List[str] = []
+        txt_norm = normalizar_basico(texto_peticao)
+        if any(k in txt_norm for k in ("indicar assistente", "indicar assistentes", "assistente tecnico", "assistentes tecnicos")):
+            despachos = listar_atos_judiciais_timeline(timeline, tipos=("despacho",), limite=2)
+            for _, d in despachos:
+                did = doc_id_timeline(d)
+                if did:
+                    td = extrair_texto_documento_api(client, id_proc, did)
+                    if td:
+                        textos_despachos.append(td)
 
-        if ('indicar assistente' in texto_lower or 'indicar assistentes' in texto_lower or
-            'assistente tecnico' in texto_lower or 'assistentes tecnicos' in texto_lower):
-            return _desp_assist(driver, numero_processo)
-        else:
-            logger.info('[QUESITOS] Peticao nao contem indicacao de assistente - apagando %s', numero_processo)
-            apagar(numero_processo, getattr(item, 'id_item', ''))
-            return False
+        decisao = _decidir_quesitos(texto_peticao, textos_despachos)
+        logger.info("[QUESITOS] %s | despachos_lidos=%d -> %s", numero_processo, len(textos_despachos), decisao)
+
+        if decisao == "apagar":
+            logger.info("[QUESITOS] %s - separado como apagar (sem marcar GIGS)", numero_processo)
+            return True
+
+        from atos.wrappers_ato import ato_assistente
+        criar_gigs(driver, "1", "", "xs audx")
+        return executar_wrapper_ato(ato_assistente, driver)
 
     except Exception as e:
         logger.error("ERRO em def_quesitos: %s: %s", type(e).__name__, e)
         return False
 
 
-def _desp_assist(driver: Any, numero_processo: str) -> bool:
-    """Analisa despachos subsequentes a peticao de quesitos para decidir admissao de assistente."""
-    try:
-        itens = espera.elementos(driver, 'li.tl-item-container a.tl-documento:not([target="_blank"])', teto=2)
-        despachos = []
-
-        for link in itens:
-            try:
-                tipo_doc = (getattr(link, 'text', '') or '').lower().strip()
-                if tipo_doc.startswith('despacho'):
-                    despachos.append(link)
-            except Exception:
-                continue
-
-        if len(despachos) < 1:
-            logger.warning('[DESP_ASSIST] Nenhum despacho encontrado para %s', numero_processo)
-            return False
-
-        texto_primeiro = _extrair_texto_despacho(driver, despachos[0])
-        if texto_primeiro and 'venham a ser nomeados futuramente' in texto_primeiro.lower():
-            logger.info('[DESP_ASSIST] Primeiro despacho contem "venham a ser nomeados futuramente" - apagando %s', numero_processo)
-            return False
-
-        if len(despachos) > 1:
-            texto_segundo = _extrair_texto_despacho(driver, despachos[1])
-            if texto_segundo and 'venham a ser nomeados futuramente' in texto_segundo.lower():
-                logger.info('[DESP_ASSIST] Segundo despacho contem "venham a ser nomeados futuramente" - apagando %s', numero_processo)
-                return False
-
-        logger.info('[DESP_ASSIST] Nenhum despacho contem "venham a ser nomeados futuramente" - executando ato_assistente para %s', numero_processo)
-        try:
-            from ..atos.wrappers import ato_assistente
-            if ato_assistente:
-                ato_assistente(driver)
-                logger.info('[DESP_ASSIST] ato_assistente executado com sucesso para %s', numero_processo)
-                return True
-            else:
-                logger.warning('[DESP_ASSIST] ato_assistente nao disponivel')
-                return False
-        except Exception as e:
-            logger.error("ERRO em _desp_assist: Erro ao executar ato_assistente: %s: %s", type(e).__name__, e)
-            return False
-
-    except Exception as e:
-        logger.error("ERRO em _desp_assist: %s: %s", type(e).__name__, e)
-        return False
-
-
-def _extrair_texto_despacho(driver: Any, link_despacho) -> Optional[str]:
-    """Extrai texto de um despacho clicando no link."""
-    try:
-        link_despacho.click()
-        try:
-            from ..core.utils.observer import aguardar_renderizacao_nativa
-            aguardar_renderizacao_nativa(driver, '.timeline, .document-viewer, div.tl-item-container', timeout=2)
-        except Exception:
-            pass
-
-        resultado = extrair_direto(driver, timeout=10, debug=False, formatar=True)
-        if resultado and resultado.get('sucesso'):
-            return resultado.get('conteudo') or resultado.get('conteudo_bruto')
-        return None
-    except Exception as e:
-        logger.warning('[EXTRACAO_DESPACHO] Erro ao extrair texto do despacho: %s', e)
-        return None
+def _decidir_acao_calculos(texto_despacho: Optional[str], reu_tem_advogado: bool) -> str:
+    """Decide o ato para petição de cálculos (paridade com RoboPJE pet_dir_calc_*):
+    - despacho com 'para apresentar calculos de liquidacao' + réu c/ adv -> 'ato_contestar_calc'
+    - despacho com 'para apresentar calculos de liquidacao' + réu revel  -> 'ato_revel'
+    - demais casos                                                       -> 'ato_respcalc'
+    """
+    txt = normalizar_basico(texto_despacho or "")
+    if "para apresentar calculos de liquidacao" in txt:
+        return "ato_contestar_calc" if reu_tem_advogado else "ato_revel"
+    return "ato_respcalc"
 
 
 def contesta_calc(item, driver: Any) -> bool:
-    """Processa peticao de calculos de liquidacao:"""
-    numero_processo = item.numero_processo
-    logger.info('[CONTESTA_CALC] Iniciando para %s', numero_processo)
+    """Processa petição de cálculos de liquidação 100% API-first."""
+    numero_processo = getattr(item, "numero_processo", "") or ""
+    logger.info("[CONTESTA_CALC] Iniciando (API-first) para %s", numero_processo)
 
-    itens_tl = espera.elementos(driver, 'li.tl-item-container a.tl-documento:not([target="_blank"])', teto=2)
-    link_despacho = None
-    for link in itens_tl:
-        try:
-            tipo_doc = (getattr(link, 'text', '') or '').lower().strip()
-            if tipo_doc.startswith('despacho'):
-                link_despacho = link
-                break
-        except Exception:
-            continue
+    client, id_proc = resolver_cliente_e_processo(driver, item)
+    timeline = obter_timeline_documentos(client, id_proc)
+    despachos = listar_atos_judiciais_timeline(timeline, tipos=("despacho",), limite=1)
 
-    if not link_despacho:
-        logger.info('[CONTESTA_CALC] Nenhum despacho encontrado -- sem acao')
-        return False
+    texto_despacho: Optional[str] = None
+    if despachos:
+        id_desp = doc_id_timeline(despachos[0][1])
+        if id_desp:
+            texto_despacho = extrair_texto_documento_api(client, id_proc, id_desp)
+            if texto_despacho:
+                logger.info("[CONTESTA_CALC] Despacho doc=%s extraido via API (%d chars)", id_desp, len(texto_despacho))
 
-    try:
-        extrair_dados_processo(driver, caminho_json='dadosatuais.json', debug=False)
-    except Exception as e:
-        logger.warning('[CONTESTA_CALC] Falha ao extrair dados do processo: %s', e)
-
-    texto = _extrair_texto_despacho(driver, link_despacho)
-    if not texto:
-        logger.warning('[CONTESTA_CALC] Nao foi possivel extrair texto do despacho')
-        return False
-
-    FRASE = 'para apresentar calculos de liquidacao'
-    texto_norm = texto.lower()
-    import unicodedata
-    texto_norm = unicodedata.normalize('NFD', texto_norm)
-    texto_norm = ''.join(c for c in texto_norm if unicodedata.category(c) != 'Mn')
-
-    if FRASE not in texto_norm:
-        logger.info('[CONTESTA_CALC] Despacho nao contem frase de calculos -- sem acao')
-        return False
-
-    logger.info('[CONTESTA_CALC] Frase encontrada -- verificando advogado da reclamada')
-
-    tem_advogado_reclamada = False
-    try:
-        dados_path = Path('dadosatuais.json')
-        if dados_path.exists():
-            with open(dados_path, encoding='utf-8') as f:
-                dados = json.load(f)
-            partes = dados.get('partes', [])
-            for parte in partes:
-                polo = str(parte.get('polo') or '').lower()
-                if 'passiv' in polo or 'reclama' in polo:
-                    advogados = parte.get('advogados', [])
-                    if advogados:
-                        tem_advogado_reclamada = True
-                        break
-    except Exception as e:
-        logger.warning('[CONTESTA_CALC] Erro ao ler dadosatuais.json: %s', e)
+    partes_info = obter_partes_estruturadas(client, id_proc)
+    tem_advogado_reclamada = bool(partes_info.get("reu_tem_advogado"))
+    decisao = _decidir_acao_calculos(texto_despacho, tem_advogado_reclamada)
+    logger.info(
+        "[CONTESTA_CALC] %s | despacho_lido=%s reu_tem_adv=%s (origem=%s) -> %s",
+        numero_processo,
+        bool(texto_despacho),
+        tem_advogado_reclamada,
+        partes_info.get("origem"),
+        decisao,
+    )
 
     try:
-        from ..atos.wrappers import ato_contestar, ato_revel
-        if tem_advogado_reclamada:
-            logger.info('[CONTESTA_CALC] Reclamada tem advogado -- executando ato_contestar')
-            return bool(ato_contestar(driver))
-        else:
-            logger.info('[CONTESTA_CALC] Reclamada sem advogado (revel) -- executando ato_revel')
-            return bool(ato_revel(driver))
+        from atos.wrappers_ato import ato_contestar_calc, ato_revel, ato_respcalc
+        mapa_atos = {
+            "ato_contestar_calc": ato_contestar_calc,
+            "ato_revel": ato_revel,
+            "ato_respcalc": ato_respcalc,
+        }
+        return executar_wrapper_ato(mapa_atos.get(decisao), driver)
     except Exception as e:
-        logger.error("ERRO em contesta_calc: Erro ao executar ato: %s: %s", type(e).__name__, e)
+        logger.error("ERRO em contesta_calc (%s): %s: %s", decisao, type(e).__name__, e)
         return False

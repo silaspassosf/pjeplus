@@ -46,6 +46,7 @@ API = '/pje-comum-api/api'
 # ---------------------------------------------------------------------------
 # Catálogo de IDs de tarefas do Fluxo Geral Principal (GET /tarefas/{id}, TRT2)
 # ---------------------------------------------------------------------------
+TAREFA_ARQUIVO = 499
 TAREFA_ANALISE = 500
 TAREFA_CONCLUSAO = 502
 
@@ -88,6 +89,7 @@ MAPA_BOTOES_ANALISE: Dict[str, int] = {
 
 TRANSICAO_CONCLUSAO = 'Conclusão ao magistrado'
 TRANSICAO_ANALISE = 'Análise'
+TRANSICAO_DESARQUIVAR_SEM_REATIVACAO = 'Desarquivar sem reativação'
 
 # Família do tipo de conclusão (`elementoDominioMovimento`) → tarefa de minuta.
 DESTINO_POR_FAMILIA: Dict[str, int] = {
@@ -409,7 +411,11 @@ def navegar_cls_api(
                 id_t = nova['idTarefa']
                 continue
         trs = api.transicoes(id_t)
-        destino = _achar_transicao(trs, TRANSICAO_CONCLUSAO) or _achar_transicao(trs, TRANSICAO_ANALISE)
+        destino = (
+            _achar_transicao(trs, TRANSICAO_CONCLUSAO)
+            or _achar_transicao(trs, TRANSICAO_ANALISE)
+            or _achar_transicao(trs, TRANSICAO_DESARQUIVAR_SEM_REATIVACAO)
+        )
         if not destino:
             logger.info('[CLS-API] Tarefa %s sem rota para conclusão/análise — fallback DOM', id_t)
             return None
@@ -517,6 +523,8 @@ def transitar_tarefa_api(
             if id_t == TAREFA_ANALISE:
                 return None
             passo = _achar_transicao(trs, TRANSICAO_ANALISE)
+            if not passo and 'arquiv' not in destino_norm:
+                passo = _achar_transicao(trs, TRANSICAO_DESARQUIVAR_SEM_REATIVACAO)
             if not passo:
                 return None
 
@@ -542,6 +550,8 @@ __all__ = [
     'ALIASES_WRAPPER_CONCLUSAO',
     'MAPA_BOTOES_ANALISE',
     'DESTINO_POR_FAMILIA',
+    'TAREFA_ARQUIVO',
+    'TRANSICAO_DESARQUIVAR_SEM_REATIVACAO',
     'TAREFAS_MINUTAR',
     'TAREFAS_ASSINAR',
     'cls_api_habilitada',

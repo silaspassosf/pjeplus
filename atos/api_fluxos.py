@@ -10,6 +10,7 @@ Os fluxos gravam minutas sem assinatura digital; ato_ pode enviá-las à tarefa
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import re
@@ -27,8 +28,15 @@ def api_fluxos_habilitada(via_api: Optional[bool] = None) -> bool:
     env = os.environ.get("PJE_API_FLUXOS", "1").strip().lower()
     return env not in ("0", "false", "nao", "no", "off")
 
-# Cache por host da árvore de modelos (GET /modelosdocumentos/pastas/raiz)
+# Cache por host da árvore de modelos (memória + persistência em temp/cache_modelos_pje.json)
 _CACHE_MODELOS: Dict[str, List[Dict[str, Any]]] = {}
+_CACHE_MODELOS_ORIGEM_DISCO: Dict[str, bool] = {}
+_CACHE_MODELOS_TTL_S = 24 * 60 * 60
+_CACHE_MODELOS_ARQ = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+    "temp",
+    "cache_modelos_pje.json",
+)
 
 
 def _norm(texto: Any) -> str:
@@ -83,20 +91,7 @@ def _achatar_modelos(nodo: Any, saida: List[Dict[str, Any]]) -> None:
         _achatar_modelos(filho, saida)
 
 
-def buscar_modelo_por_nome(client: Any, trt_host: str, nome_modelo: str) -> Dict[str, Any]:
-    """Localiza o modelo na árvore /modelosdocumentos/pastas/raiz (com cache por sessão)."""
-    if trt_host not in _CACHE_MODELOS:
-        res = client.request_gateway("GET", "/pje-comum-api/api/modelosdocumentos/pastas/raiz", timeout=20)
-        if not res.get("ok") or not res.get("data"):
-            raise RuntimeError(f"Falha ao obter árvore de modelos: {res.get('error')}")
-        lista: List[Dict[str, Any]] = []
-        _achatar_modelos(res["data"], lista)
-        _CACHE_MODELOS[trt_host] = lista
-        logger.info("[API_FLUXOS] Árvore de modelos carregada: %d modelos", len(lista))
-
-    alvo = _norm(nome_modelo)
-    modelos = _CACHE_MODELOS[trt_host]
-
+def _encontrar_modelo_em_lista(modelos: List[Dict[str, Any]], alvo: str) -> Optional[Dict[str, Any]]:
     # 1) Match exato
     for m in modelos:
         if m["titulo_norm"] == alvo:
@@ -109,8 +104,124 @@ def buscar_modelo_por_nome(client: Any, trt_host: str, nome_modelo: str) -> Dict
     for m in modelos:
         if alvo in m["titulo_norm"]:
             return m
+    return None
+
+
+def _ler_cache_modelos_disco(trt_host: str) -> Optional[List[Dict[str, Any]]]:
+    try:
+        if not os.path.exists(_CACHE_MODELOS_ARQ):
+            return None
+        with open(_CACHE_MODELOS_ARQ, "r", encoding="utf-8") as f:
+            bruto = json.load(f)
+        if not isinstance(bruto, dict):
+            return None
+        entrada = bruto.get(trt_host)
+        if not isinstance(entrada, dict):
+            return None
+        atualizado_em = float(entrada.get("atualizado_em") or 0)
+        if (datetime.now(timezone.utc).timestamp() - atualizado_em) > _CACHE_MODELOS_TTL_S:
+            return None
+        modelos = entrada.get("modelos")
+        if not isinstance(modelos, list) or not modelos:
+            return None
+        return modelos
+    except Exception:
+        return None
+
+
+def _gravar_cache_modelos_disco(trt_host: str, modelos: List[Dict[str, Any]]) -> None:
+    try:
+        os.makedirs(os.path.dirname(_CACHE_MODELOS_ARQ), exist_ok=True)
+        bruto: Dict[str, Any] = {}
+        if os.path.exists(_CACHE_MODELOS_ARQ):
+            try:
+                with open(_CACHE_MODELOS_ARQ, "r", encoding="utf-8") as f:
+                    lido = json.load(f)
+                if isinstance(lido, dict):
+                    bruto = lido
+            except Exception:
+                bruto = {}
+        bruto[trt_host] = {
+            "atualizado_em": datetime.now(timezone.utc).timestamp(),
+            "modelos": modelos,
+        }
+        tmp_arq = f"{_CACHE_MODELOS_ARQ}.tmp"
+        with open(tmp_arq, "w", encoding="utf-8") as f:
+            json.dump(bruto, f, ensure_ascii=False)
+        os.replace(tmp_arq, _CACHE_MODELOS_ARQ)
+    except Exception as e:
+        logger.debug("[API_FLUXOS] Falha ao gravar cache local de modelos: %s", e)
+
+
+def _recarregar_arvore_modelos(client: Any, trt_host: str) -> List[Dict[str, Any]]:
+    res = client.request_gateway("GET", "/pje-comum-api/api/modelosdocumentos/pastas/raiz", timeout=25)
+    if not res.get("ok") or not res.get("data"):
+        raise RuntimeError(f"Falha ao obter árvore de modelos: {res.get('error')}")
+    lista: List[Dict[str, Any]] = []
+    _achatar_modelos(res["data"], lista)
+    _CACHE_MODELOS[trt_host] = lista
+    _CACHE_MODELOS_ORIGEM_DISCO[trt_host] = False
+    _gravar_cache_modelos_disco(trt_host, lista)
+    logger.info("[API_FLUXOS] Árvore de modelos carregada via API: %d modelos (cache local atualizado)", len(lista))
+    return lista
+
+
+def buscar_modelo_por_nome(
+    client: Any,
+    trt_host: str,
+    nome_modelo: str,
+    forcar_recarga: bool = False,
+) -> Dict[str, Any]:
+    """Localiza o modelo por nome usando cache local (temp/cache_modelos_pje.json) e recarga sob demanda."""
+    if forcar_recarga or trt_host not in _CACHE_MODELOS:
+        if not forcar_recarga:
+            do_disco = _ler_cache_modelos_disco(trt_host)
+            if do_disco:
+                _CACHE_MODELOS[trt_host] = do_disco
+                _CACHE_MODELOS_ORIGEM_DISCO[trt_host] = True
+                logger.info("[API_FLUXOS] Índice de modelos carregado do cache local: %d modelos", len(do_disco))
+        if trt_host not in _CACHE_MODELOS or forcar_recarga:
+            _recarregar_arvore_modelos(client, trt_host)
+
+    alvo = _norm(nome_modelo)
+    modelos = _CACHE_MODELOS[trt_host]
+    hit = _encontrar_modelo_em_lista(modelos, alvo)
+    if hit:
+        return hit
+
+    # Se veio do cache em disco e não encontrou (ex.: modelo recém-criado), recarrega da API 1 vez.
+    if _CACHE_MODELOS_ORIGEM_DISCO.get(trt_host):
+        modelos = _recarregar_arvore_modelos(client, trt_host)
+        hit = _encontrar_modelo_em_lista(modelos, alvo)
+        if hit:
+            return hit
 
     raise LookupError(f"Modelo '{nome_modelo}' não encontrado na árvore ({len(modelos)} modelos)")
+
+
+def resolver_modelo_e_corpo(
+    client: Any,
+    trt_host: str,
+    nome_modelo: str,
+    id_processo: str,
+    substituir_variaveis: bool = True,
+) -> Tuple[Dict[str, Any], str]:
+    """Resolve modelo (direto via cache local de IDs) e busca seu corpo HTML, recarregando se o ID ficar obsoleto."""
+    modelo = buscar_modelo_por_nome(client, trt_host, nome_modelo)
+    try:
+        html = obter_corpo_modelo(client, modelo["id"], id_processo, substituir_variaveis=substituir_variaveis)
+        return modelo, html
+    except Exception:
+        if _CACHE_MODELOS_ORIGEM_DISCO.get(trt_host):
+            logger.warning(
+                "[API_FLUXOS] Corpo do modelo id=%s (%s) falhou usando cache local — recarregando índice da API...",
+                modelo.get("id"),
+                nome_modelo,
+            )
+            modelo = buscar_modelo_por_nome(client, trt_host, nome_modelo, forcar_recarga=True)
+            html = obter_corpo_modelo(client, modelo["id"], id_processo, substituir_variaveis=substituir_variaveis)
+            return modelo, html
+        raise
 
 
 def obter_corpo_modelo(
@@ -400,8 +511,10 @@ def anexar_documento_api(
 
     # 2) Template (todos os tópicos) + corpo do modelo + substituição de termos
     topicos = _obter_topicos_template(client, pid, "A", int(estrutura["id"]))
-    modelo = buscar_modelo_por_nome(client, trt_host, modelo_nome)
-    html_modelo = obter_corpo_modelo(client, modelo["id"], pid, substituir_variaveis=True)
+    if modelo_nome and str(modelo_nome).strip():
+        modelo, html_modelo = resolver_modelo_e_corpo(client, trt_host, modelo_nome, pid, substituir_variaveis=True)
+    else:
+        modelo, html_modelo = {"titulo": "(sem modelo)"}, "<p></p>"
     html_final, n_subs = substituir_termos_html(html_modelo, substituir_termos)
 
     # 3) Cria/atualiza metadados da minuta A (reaproveita se já houver minuta em elaboração)
@@ -505,25 +618,154 @@ def _familia_tarefa_minutar(conclusao_tipo: str, conclusao_api: Optional[str] = 
     return None
 
 
+def _texto_plano_html(fragmento: str) -> str:
+    txt = re.sub(r"<[^>]+>", " ", fragmento or "")
+    txt = re.sub(r"&nbsp;|\u00a0", " ", txt, flags=re.IGNORECASE)
+    return re.sub(r"\s+", " ", txt).strip()
+
+
+_RE_BLOCO_HTML = re.compile(r"<(p|div|h[1-6])\b[^>]*>([\s\S]*?)</\1>", re.IGNORECASE)
+_RE_VISTOS = re.compile(r"^\s*vistos\b", re.IGNORECASE)
+_RE_BR = re.compile(r"<br\s*/?>", re.IGNORECASE)
+_RE_NUM_ATO = re.compile(r"^\s*(\d+)\.\s+")
+
+
+def separar_cabecalho_e_corpo_minuta(html: str) -> tuple:
+    """Separa (cabecalho_ate_vistos, corpo_pos_conclusao) espelhando cortarAposVistos do RoboPJE."""
+    if not html:
+        return "", ""
+    for m in _RE_BLOCO_HTML.finditer(html):
+        tag = m.group(1)
+        conteudo_interno = m.group(2) or ""
+        texto_plano = _texto_plano_html(conteudo_interno)
+        if not texto_plano:
+            continue
+        if _RE_VISTOS.search(texto_plano):
+            fim_match = m.end()
+            resto_html = html[fim_match:].strip()
+            if _RE_BR.search(conteudo_interno):
+                partes = _RE_BR.split(conteudo_interno)
+                idx_br = next((i for i, p in enumerate(partes) if _RE_VISTOS.search(_texto_plano_html(p))), -1)
+                if 0 <= idx_br < len(partes) - 1:
+                    antes_dentro = "<br>".join(partes[: idx_br + 1]).strip()
+                    resto_dentro = "<br>".join(partes[idx_br + 1 :]).strip()
+                    if resto_dentro:
+                        cab = f"{html[:m.start()]}<{tag}>{antes_dentro}</{tag}>".strip()
+                        corpo = f"<{tag}>{resto_dentro}</{tag}>{resto_html}".strip()
+                        return cab, corpo
+            cab = html[:fim_match].strip()
+            return cab, resto_html
+    return "", html.strip()
+
+
+def cortar_apos_vistos(html: str) -> str:
+    """Remove o cabecalho/conclusao ate 'Vistos...' (logica equivalente a cortarAposVistos do RoboPJE)."""
+    if not html:
+        return ""
+    cab, corpo = separar_cabecalho_e_corpo_minuta(html)
+    if cab and corpo:
+        return corpo
+    # Fallback se o modelo nao tiver 'Vistos', mas tiver bloco inicial de CONCLUSAO
+    blocos = list(_RE_BLOCO_HTML.finditer(html))
+    corte_idx = 0
+    for m in blocos[:3]:
+        t = _norm(_texto_plano_html(m.group(2) or ""))
+        if not t:
+            continue
+        if t == "conclusao" or "faco os presentes autos conclusos" in t or "autos conclusos" in t:
+            corte_idx = m.end()
+        else:
+            break
+    if corte_idx > 0:
+        resto = html[corte_idx:].strip()
+        if resto:
+            return resto
+    return html.strip()
+
+
+def _prefixar_primeiro_bloco_html(html: str, prefixo: str) -> str:
+    """Insere numeracao (ex.: '1. ') no inicio do texto visivel do primeiro bloco nao vazio."""
+    if not html or not prefixo:
+        return html or ""
+    for m in _RE_BLOCO_HTML.finditer(html):
+        interno = m.group(2) or ""
+        texto = _texto_plano_html(interno)
+        if not texto:
+            continue
+        if _RE_NUM_ATO.match(texto):
+            return html
+        # Insere apos eventuais tags inline de abertura (<strong>, <span>, <em>, etc.)
+        m_inline = re.match(r"^(\s*(?:<(?:strong|b|span|em|i|u|font)\b[^>]*>\s*)*)", interno, re.IGNORECASE)
+        pos_in = m_inline.end() if m_inline else 0
+        novo_interno = interno[:pos_in] + prefixo + interno[pos_in:]
+        tag_abertura = html[m.start() : m.start(2)]
+        tag_fechamento = html[m.end(2) : m.end()]
+        return html[: m.start()] + tag_abertura + novo_interno + tag_fechamento + html[m.end() :]
+    return f"<p>{prefixo}{html}</p>"
+
+
+def _proximo_numero_ato(corpo_existente: str) -> tuple:
+    """Detecta se o corpo pos-conclusao ja esta numerado e devolve (proximo_numero, ja_numerado)."""
+    max_num = 0
+    for m in _RE_BLOCO_HTML.finditer(corpo_existente or ""):
+        texto = _texto_plano_html(m.group(2) or "")
+        m_num = _RE_NUM_ATO.match(texto)
+        if m_num:
+            n = int(m_num.group(1))
+            if n > max_num:
+                max_num = n
+    if max_num >= 1:
+        return max_num + 1, True
+    return 2, False
+
+
+def mesclar_html_atos_minuta(html_existente: str, html_novo: str) -> str:
+    """Anexa um 2o+ ato no corpo pos-conclusao sem o trecho de conclusao, numerando sequencialmente."""
+    if not _texto_plano_html(html_existente):
+        return html_novo or ""
+    if not _texto_plano_html(html_novo):
+        return html_existente or ""
+
+    cab, corpo_existente = separar_cabecalho_e_corpo_minuta(html_existente)
+    if not _texto_plano_html(corpo_existente):
+        return html_novo or ""
+
+    corpo_novo = cortar_apos_vistos(html_novo)
+    if not _texto_plano_html(corpo_novo):
+        return html_existente or ""
+
+    prox_num, ja_numerado = _proximo_numero_ato(corpo_existente)
+    if not ja_numerado:
+        corpo_existente = _prefixar_primeiro_bloco_html(corpo_existente, "1. ")
+    corpo_novo = _prefixar_primeiro_bloco_html(corpo_novo, f"{prox_num}. ")
+
+    partes = [p for p in (cab, corpo_existente, corpo_novo) if p]
+    return "\n".join(partes)
+
+
 def _cls_api_puro(
     driver: Any,
     client: Any,
     id_processo: str,
     conclusao_tipo: str,
     conclusao_api: Optional[str] = None,
+    preservar_minuta: bool = False,
 ) -> int:
     """Leva o processo até a tarefa de minutar (Despacho/Decisão/Sentença) usando só HTTP.
 
-    Suporta transição direta de Prazos Vencidos (511), Análise (500), Sobrestamento (333)
-    e qualquer outra tarefa com rota até Conclusão ao magistrado (502).
+    Suporta transição direta de Prazos Vencidos (511), Análise (500), Sobrestamento (333),
+    Arquivo (499 → Desarquivar sem reativação → 500) e qualquer outra tarefa com rota até
+    Conclusão ao magistrado (502).
     """
     from atos.judicial_api import (
         _ApiTarefas,
         TAREFA_ANALISE,
         TAREFA_CONCLUSAO,
+        TAREFAS_ASSINAR,
         TAREFAS_MINUTAR,
         TRANSICAO_ANALISE,
         TRANSICAO_CONCLUSAO,
+        TRANSICAO_DESARQUIVAR_SEM_REATIVACAO,
         resolver_tipo_conclusao,
         _achar_transicao,
     )
@@ -542,9 +784,13 @@ def _cls_api_puro(
     id_tarefa = int(tarefa["idTarefa"])
     nome_tarefa = tarefa.get("nomeTarefa", "")
 
+    if id_tarefa in TAREFAS_ASSINAR:
+        logger.info("[ATO-API] Processo já está em tarefa de assinatura: %s (%s)", id_tarefa, nome_tarefa)
+        return id_tarefa
+
     if id_tarefa in TAREFAS_MINUTAR:
         fam_esperada = _familia_tarefa_minutar(conclusao_tipo, conclusao_api)
-        if fam_esperada and id_tarefa in (503, 504, 505) and id_tarefa != fam_esperada:
+        if not preservar_minuta and fam_esperada and id_tarefa in (503, 504, 505) and id_tarefa != fam_esperada:
             logger.info(
                 "[ATO-API] Em %s (%s) mas tipo '%s' exige %s — cancelando conclusão para trocar família",
                 id_tarefa, nome_tarefa, conclusao_tipo, fam_esperada,
@@ -587,6 +833,7 @@ def _cls_api_puro(
             destino = (
                 _achar_transicao(trans, TRANSICAO_CONCLUSAO)
                 or _achar_transicao(trans, TRANSICAO_ANALISE)
+                or _achar_transicao(trans, TRANSICAO_DESARQUIVAR_SEM_REATIVACAO)
             )
             if not destino:
                 raise RuntimeError(f"Sem transição para Conclusão/Análise a partir de {id_tarefa} ({nome_tarefa})")
@@ -644,7 +891,7 @@ def ato_judicial_api(
     id_processo: Optional[str] = None,
     conclusao_tipo: str = "Decisão Geral",
     conclusao_api: Optional[str] = None,
-    modelo_nome: str,
+    modelo_nome: Optional[str] = None,
     descricao: Optional[str] = None,
     prazo: Optional[Any] = None,
     marcar_pec: bool = False,
@@ -658,6 +905,7 @@ def ato_judicial_api(
     sigilo: Any = False,
     atribuir_visibilidade_autor: bool = False,
     assinar: Any = False,
+    anexar_na_minuta: Optional[bool] = None,
 ) -> Dict[str, Any]:
     """Salva ato via API; ``assinar=True`` envia à tarefa de assinatura, sem assiná-lo digitalmente."""
     alvo_ctx = client if client is not None else driver
@@ -666,6 +914,11 @@ def ato_judicial_api(
         raise ValueError("id_processo não identificado")
     client, trt_host = _criar_client(alvo_ctx)
     driver_ou_client = driver if driver is not None else client
+    anexar_efetivo = (
+        bool(anexar_na_minuta)
+        if anexar_na_minuta is not None
+        else bool(_driver_tem_estado(driver) and getattr(driver, "_pje_anexar_ato_minuta", False))
+    )
     sigilo_bool = (
         sigilo.strip().lower() in ("sim", "true", "1", "s")
         if isinstance(sigilo, str)
@@ -678,7 +931,23 @@ def ato_judicial_api(
             prazo_int = int(m_p.group(1))
 
     # 1) CLS até a tarefa de minutar
-    id_tarefa = _cls_api_puro(driver_ou_client, client, pid, conclusao_tipo, conclusao_api=conclusao_api)
+    id_tarefa = _cls_api_puro(
+        driver_ou_client,
+        client,
+        pid,
+        conclusao_tipo,
+        conclusao_api=conclusao_api,
+        preservar_minuta=anexar_efetivo,
+    )
+    from atos.judicial_api import TAREFAS_ASSINAR
+    if id_tarefa in TAREFAS_ASSINAR:
+        return {
+            "ok": True,
+            "ja_em_assinatura": True,
+            "id_processo": pid,
+            "id_tarefa": id_tarefa,
+            "nome_tarefa": TAREFAS_ASSINAR.get(id_tarefa, ""),
+        }
 
     # 2) Parâmetros da minuta M
     res_param = client.request_gateway("GET", f"/pje-comum-api/api/processos/id/{pid}/documentos/minuta/M/parametros")
@@ -701,8 +970,10 @@ def ato_judicial_api(
         int(estrutura["id"]),
         id_doc_existente=(existing.get("id") if existing else None),
     )
-    modelo = buscar_modelo_por_nome(client, trt_host, modelo_nome)
-    html_modelo = obter_corpo_modelo(client, modelo["id"], pid, substituir_variaveis=True)
+    if modelo_nome and str(modelo_nome).strip():
+        modelo, html_modelo = resolver_modelo_e_corpo(client, trt_host, modelo_nome, pid, substituir_variaveis=True)
+    else:
+        modelo, html_modelo = {"titulo": "(sem modelo)"}, "<p></p>"
     html_final, n_subs = substituir_termos_html(html_modelo, substituir_termos)
 
     meta_payload: Dict[str, Any] = {
@@ -734,6 +1005,13 @@ def ato_judicial_api(
     # 5) Salva corpo HTML (mantém todos os tópicos do template + version/md5 para evitar PJE-006/PJE-134)
     topicos, _ver, _md5 = _topicos_reais_da_minuta(client, pid, "M", id_doc, res_meta["data"], estrutura, topicos)
     alvo_topico = next((t for t in topicos if not t.get("somenteLeitura")), topicos[0])
+    conteudo_anterior = str(alvo_topico.get("conteudo") or "")
+    if anexar_efetivo and _texto_plano_html(conteudo_anterior):
+        html_final = mesclar_html_atos_minuta(conteudo_anterior, html_final)
+        logger.info(
+            "[ATO-API] Ato anexado à minuta existente sem conclusão (idDoc=%s, total=%d chars)",
+            id_doc, len(html_final),
+        )
     alvo_topico["conteudo"] = html_final
     alvo_topico["dataModificacao"] = _iso_utc_agora()
     put_payload_m: Dict[str, Any] = {"topicos": topicos}
@@ -775,10 +1053,11 @@ def ato_judicial_api(
         for idx, item in enumerate(lista_int):
             id_tipo_d = item.get("idTipoDestinatario")
             nome_d = _norm(item.get("destinario") or item.get("destinatario") or "")
+            ja_marcado = bool(item.get("marcado")) if anexar_efetivo else False
             if intimar is False:
-                item["marcado"] = False
+                item["marcado"] = ja_marcado
             elif perito:
-                item["marcado"] = (id_tipo_d == 7) or (item.get("parte") is False)
+                item["marcado"] = ja_marcado or (id_tipo_d == 7) or (item.get("parte") is False)
             elif alvos_norm:
                 marcar_este = False
                 for a in alvos_norm:
@@ -790,12 +1069,14 @@ def ato_judicial_api(
                             marcar_este = True
                     elif a and (a in nome_d or nome_d in a):
                         marcar_este = True
-                item["marcado"] = marcar_este
+                item["marcado"] = ja_marcado or marcar_este
             elif marcar_primeiro_destinatario:
-                item["marcado"] = idx == 0
+                item["marcado"] = ja_marcado or (idx == 0)
 
             if prazo_int is not None and item.get("marcado"):
-                item["prazo"] = prazo_int
+                prazo_atual = item.get("prazo")
+                if not anexar_efetivo or not isinstance(prazo_atual, int) or prazo_int > prazo_atual:
+                    item["prazo"] = prazo_int
 
         res_int_post = client.request_gateway(
             "POST",
@@ -942,7 +1223,7 @@ def ato_judicial_api(
             return cod_num
 
         def _resolver_id_movimento(tok: str) -> Optional[int]:
-            tok_limpo = str(tok or "").strip()
+            tok_limpo = re.sub(r"^\(([^()]+)\)$", r"\1", str(tok or "").strip()).strip()
             if not tok_limpo:
                 return None
             # Código puro ("219") ou prefixo "219 - Julgado..."
@@ -1469,6 +1750,41 @@ def _resolver_endereco_trt(
     return payload_novo
 
 
+_CACHE_EXPEDIENTES_MATERIA: Dict[int, List[Dict[str, Any]]] = {}
+
+
+def _obter_expedientes_materia(client: Any, meio_id: Any) -> List[Dict[str, Any]]:
+    """Consulta /expedientesmateria/{meio_id} com cache em sessao e retry (timeout=30s)."""
+    chave = int(meio_id)
+    cached = _CACHE_EXPEDIENTES_MATERIA.get(chave)
+    if cached:
+        return cached
+
+    ultimo_erro = None
+    for tentativa in range(1, 4):
+        res_mat = client.request_gateway(
+            "GET",
+            f"/pje-comum-api/api/expedientesmateria/{chave}",
+            params={"idTarefa": 0},
+            timeout=30,
+        )
+        if res_mat.get("ok") and isinstance(res_mat.get("data"), list) and res_mat["data"]:
+            _CACHE_EXPEDIENTES_MATERIA[chave] = res_mat["data"]
+            return res_mat["data"]
+        ultimo_erro = res_mat.get("error")
+        status = res_mat.get("status")
+        if tentativa < 3 and (status is None or int(status) >= 500):
+            logger.warning(
+                "[API_FLUXOS] expedientesmateria/%s falhou (tentativa %d/3): %s — repetindo...",
+                chave,
+                tentativa,
+                ultimo_erro,
+            )
+            continue
+        break
+    raise RuntimeError(f"Erro em expedientesmateria/{chave}: {ultimo_erro}")
+
+
 def comunicacao_judicial_api(
     driver: Any = None,
     *,
@@ -1658,8 +1974,9 @@ def comunicacao_judicial_api(
     if not topicos_base:
         topicos_base = _obter_topicos_template(client, pid, "P", int(estrutura_p["id"]))
 
-    modelo_padrao = buscar_modelo_por_nome(client, trt_host, modelo_nome)
-    html_padrao_raw = obter_corpo_modelo(client, modelo_padrao["id"], pid, substituir_variaveis=True)
+    modelo_padrao, html_padrao_raw = resolver_modelo_e_corpo(
+        client, trt_host, modelo_nome, pid, substituir_variaveis=True
+    )
     html_padrao, n_subs = substituir_termos_html(html_padrao_raw, substituir_termos)
 
     def _aplicar_conteudo(html: str) -> str:
@@ -1683,8 +2000,9 @@ def comunicacao_judicial_api(
     def _obter_html_correios() -> Tuple[str, str]:
         nonlocal html_correios, modelo_correios_titulo
         if html_correios is None and modelo_troca_correios:
-            mod_c = buscar_modelo_por_nome(client, trt_host, modelo_troca_correios)
-            raw_c = obter_corpo_modelo(client, mod_c["id"], pid, substituir_variaveis=True)
+            mod_c, raw_c = resolver_modelo_e_corpo(
+                client, trt_host, modelo_troca_correios, pid, substituir_variaveis=True
+            )
             html_correios, _ = substituir_termos_html(raw_c, substituir_termos)
             html_correios = _aplicar_conteudo(html_correios)
             modelo_correios_titulo = mod_c["titulo"]
@@ -1766,14 +2084,8 @@ def comunicacao_judicial_api(
             logger.info("[API_FLUXOS] Destinatário Correios sem endereço válido (SP=%s) ignorado: %s", exigir_endereco_sp, dest.get("nome"))
             continue
 
-        res_mat = client.request_gateway(
-            "GET",
-            f"/pje-comum-api/api/expedientesmateria/{meio_obj['id']}",
-            params={"idTarefa": 0},
-        )
-        if not res_mat.get("ok") or not isinstance(res_mat.get("data"), list) or not res_mat["data"]:
-            raise RuntimeError(f"Erro em expedientesmateria/{meio_obj['id']}: {res_mat.get('error')}")
-        materia_raw = next((mt for mt in res_mat["data"] if mt.get("expedienteMateriaPadrao")), res_mat["data"][0])
+        materias_lista = _obter_expedientes_materia(client, meio_obj["id"])
+        materia_raw = next((mt for mt in materias_lista if mt.get("expedienteMateriaPadrao")), materias_lista[0])
         if eh_domicilio and meio_obj.get("idConfiguracaoExpedicaoSistemaExterno") is not None:
             materia_obj = dict(materia_raw)
             eme = dict(materia_obj.get("expedienteMeioExpedicao") or {})

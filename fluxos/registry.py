@@ -28,6 +28,10 @@ FLUXOS: Tuple[FluxoDef, ...] = (
     FluxoDef("I", "citacao", "Citação", "api_lazy_dom", "executar_citacao"),
     FluxoDef("J", "chipadv", "Chip Advogado impedido (CHIPADV)", "api_lazy_dom", "executar_chipadv"),
     FluxoDef("K", "atualizacao-rapida", "Atualização Rápida (PJe-Calc)", "dom", "executar_atualizacao_rapida_fluxo"),
+    FluxoDef("L", "assinar-pec-pendente", "Assinar PEC Pendente (corretor)", "api_lazy_dom", "executar_assinar_pec_pendente"),
+    FluxoDef("M", "conferir-esclarecimentos", "Conferir Esclarecimentos (comentário GIGS)", "api_only", "executar_conferir_esclarecimentos"),
+    FluxoDef("N", "conferir-habilitacao", "Conferir Habilitação (chips DOM + lembrete)", "api_lazy_dom", "executar_conferir_habilitacao"),
+    FluxoDef("O", "limpar-gigs-peticao", "Limpar GIGS Petição (pet - apagar / Análise sem filtro)", "api_only", "executar_limpar_gigs_peticao"),
 )
 
 _POR_CHAVE = {f.chave.upper(): f for f in FLUXOS}

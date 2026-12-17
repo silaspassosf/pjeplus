@@ -43,7 +43,7 @@ from utilitarios_processamento import resultado_falha, resultado_ok
 
 
 ESCANINHO_URL = "https://pje.trt2.jus.br/pjekz/escaninho/peticoes-juntadas"
-BUCKETS_ORDEM = ['diretos', 'pericias', 'recurso', 'analise']
+BUCKETS_ORDEM = ['execucao_direta', 'analise', 'apagar']
 
 
 def _run_pet_ok():
@@ -124,70 +124,133 @@ def _extrair_texto_doc_pet(driver: Any, link) -> Optional[str]:
 
 
 def extrair_texto_peticao_via_api(driver: Any, peticao) -> Optional[str]:
-    """Extrai o texto da peticao via API PJe, sem interacao com a timeline."""
-    id_doc = getattr(peticao, 'id_item', '') or ''
-    id_proc = getattr(peticao, 'id_processo', '') or ''
-    if not id_doc or not id_proc:
-        logger.debug('[PET_API] id_item ou id_processo ausente — sem extracao via API')
+    """Extrai o texto da peticao (HTML, PDF nativo, PDF escaneado com OCR e anexos) via API PJe."""
+    id_doc = str(getattr(peticao, 'id_item', '') or '').strip()
+    if not id_doc:
+        logger.debug('[PET_API] id_item ausente — sem extracao via API')
         return None
 
     try:
-        from Fix.variaveis import session_from_driver, PjeApiClient
-        import pdfplumber
-    except ImportError as e:
-        logger.debug(f'[PET_API] Dependencia ausente para extracao via API: {e}')
-        return None
-
-    try:
-        sess, trt_host = session_from_driver(driver)
-        client = PjeApiClient(sess, trt_host)
-        url = client._url(
-            f'/pje-comum-api/api/processos/id/{id_proc}/documentos/id/{id_doc}/conteudo'
+        from fluxos.peticao.api.contexto_api import (
+            extrair_texto_peticao_com_anexos_api,
+            remover_artefatos_pje,
+            resolver_cliente_e_processo,
         )
-        resp = sess.get(url, timeout=30)
-        if resp.status_code == 401:
-            logger.warning('[PET_API] 401 na API — sessao expirada, usando fallback Selenium')
+        client, id_proc = resolver_cliente_e_processo(driver, peticao)
+        if not client or not id_proc:
+            logger.debug('[PET_API] cliente ou id_processo indisponivel — sem extracao via API')
             return None
-        if not resp.ok:
-            logger.debug(f'[PET_API] HTTP {resp.status_code} ao buscar conteudo do doc {id_doc}')
+        texto = extrair_texto_peticao_com_anexos_api(
+            client,
+            id_proc,
+            id_doc,
+            timeout=45,
+            usar_ocr=True,
+            max_paginas_ocr=6,
+            max_anexos=2,
+        )
+        texto_util = remover_artefatos_pje(texto or '')
+        if len(texto_util) < 15:
+            logger.debug('[PET_API] Conteudo vazio/apenas assinatura via API (doc=%s)', id_doc)
             return None
-        if 'pdf' not in resp.headers.get('Content-Type', '').lower():
-            logger.debug('[PET_API] Resposta nao e PDF — usando fallback Selenium')
-            return None
-
-        textos = []
-        with pdfplumber.open(io.BytesIO(resp.content)) as pdf:
-            for pag in pdf.pages:
-                t = pag.extract_text()
-                if t:
-                    textos.append(t)
-
-        texto = '\n'.join(textos).strip()
-        if not texto:
-            logger.debug('[PET_API] PDF sem texto nativo (provavelmente imagem) — usando fallback Selenium')
-            return None
-
-        logger.info(f'[PET_API] Texto extraido via API: {len(texto)} chars (doc={id_doc})')
+        logger.info(
+            '[PET_API] Texto extraido via API: %d chars (%d uteis, doc=%s)',
+            len(texto),
+            len(texto_util),
+            id_doc,
+        )
         return texto.lower()
-
     except Exception as e:
         logger.debug(f'[PET_API] Falha na extracao via API: {e}')
         return None
 
 
-def analise_pet(driver: Any, peticao) -> bool:
-    """Analise de peticao:"""
-    logger.info('[PET_ANALISE] Iniciando analise_pet — %s', peticao.numero_processo)
+def _assinatura_subacao(fn: Any, item: Any = None, fallback_id: str = '') -> str:
+    """Retorna assinatura estavel de uma subacao para deduplicacao por processo no run."""
+    args_gigs = getattr(fn, '_gigs_args', None)
+    if args_gigs:
+        dias, resp, obs = args_gigs
+        return f"gigs:{str(dias).strip().lower()}:{str(resp).strip().lower()}:{str(obs).strip().lower()}"
+    interno = getattr(fn, '__wrapped__', None) or getattr(fn, 'f', None) or fn
+    nome = getattr(interno, '__name__', None) or getattr(fn, '__name__', '') or ''
+    if nome == 'finalizar_pericia':
+        id_per = (
+            str(getattr(item, 'id_usuario', '') or '').strip()
+            or str(getattr(item, 'nome_usuario', '') or '').strip().lower()
+            or str(getattr(item, 'id_item', '') or '').strip()
+        )
+        return f"finalizar_pericia:{id_per}"
+    if nome and nome != '<lambda>':
+        return f"fn:{nome}"
+    if fallback_id:
+        return f"regra:{fallback_id}"
+    return f"id:{id(fn)}"
 
+
+def _eh_subacao_gigs(fn: Any) -> bool:
+    return bool(getattr(fn, '_gigs_args', None))
+
+
+def _obter_estado_processo(estado_por_proc: Optional[Dict[str, dict]], numero_processo: str) -> dict:
+    if estado_por_proc is None:
+        return {'acoes_executadas': set(), 'teve_ato_judicial': False, 'teve_acao_superior': False}
+    return estado_por_proc.setdefault(
+        numero_processo,
+        {'acoes_executadas': set(), 'teve_ato_judicial': False, 'teve_acao_superior': False},
+    )
+
+
+def _filtrar_acoes_pendentes(acao: Any, item: Any, st_proc: dict, fallback_id: str = '') -> tuple:
+    """Filtra subacoes ja executadas no mesmo processo. Retorna (tupla_pendente, assinaturas_novas)."""
+    if not acao:
+        return (), []
+    lista = acao if isinstance(acao, tuple) else (acao,)
+    pendentes = []
+    novas_sigs = []
+    executadas = st_proc['acoes_executadas']
+    for fn in lista:
+        sig = _assinatura_subacao(fn, item=item, fallback_id=fallback_id)
+        if sig in executadas:
+            continue
+        pendentes.append(fn)
+        novas_sigs.append(sig)
+    return tuple(pendentes), novas_sigs
+
+
+def _executar_com_contexto_minuta(driver: Any, st_proc: dict, fn_exec):
+    """Executa callback sinalizando anexacao de 2o+ ato na minuta quando o processo ja recebeu ato."""
+    anterior_anexar = getattr(driver, '_pje_anexar_ato_minuta', False)
     try:
-        extrair_dados_processo(driver, caminho_json='dadosatuais.json', debug=False)
-    except Exception as e:
-        logger.warning('[PET_ANALISE] Falha ao extrair dados: %s', e)
+        driver._pje_anexar_ato_minuta = bool(st_proc.get('teve_ato_judicial', False))
+        driver._pje_api_gravou_minuta = None
+    except Exception:
+        pass
+    try:
+        ok = fn_exec()
+        gravou_minuta = bool(getattr(driver, '_pje_api_gravou_minuta', None))
+        return ok, gravou_minuta
+    finally:
+        try:
+            driver._pje_anexar_ato_minuta = anterior_anexar
+        except Exception:
+            pass
+
+
+def analise_pet(driver: Any, peticao, st_proc: Optional[dict] = None, dados_ja_extraidos: bool = False) -> bool:
+    """Analise de peticao com deduplicacao de acoes e anexacao de 2o+ ato na minuta."""
+    logger.info('[PET_ANALISE] Iniciando analise_pet — %s', peticao.numero_processo)
+    st = st_proc if st_proc is not None else {'acoes_executadas': set(), 'teve_ato_judicial': False, 'teve_acao_superior': False}
+
+    if not dados_ja_extraidos:
+        try:
+            extrair_dados_processo(driver, caminho_json='dadosatuais.json', debug=False)
+        except Exception as e:
+            logger.warning('[PET_ANALISE] Falha ao extrair dados: %s', e)
 
     texto = extrair_texto_peticao_via_api(driver, peticao)
 
     if not texto:
-        logger.info('[PET_ANALISE] Fallback Selenium')
+        logger.info('[PET_ANALISE] Fallback DOM')
         link = _abrir_documento_peticao(driver, peticao)
         if not link:
             logger.error('[PET_ANALISE] Nenhum documento encontrado')
@@ -199,24 +262,34 @@ def analise_pet(driver: Any, peticao) -> bool:
         return False
 
     dados = _dados()
-    acao_analise = _detectar_acao_analise(texto, dados)
+    acao_analise = _detectar_acao_analise(texto, dados, item=peticao)
     if acao_analise == 'flag_apagar':
-        logger.warning('[PET_ANALISE] flag_apagar — sinalizar para apagar')
-        return False
+        if st.get('teve_acao_superior'):
+            logger.info('[PET_CONFLITO] %s: flag_apagar ignorado (processo ja recebeu acao prioritaria)', peticao.numero_processo)
+            return True
+        logger.info('[PET_ANALISE] %s: flag_apagar — separado como apagar (sem marcar GIGS)', peticao.numero_processo)
+        return True
+
     if acao_analise:
+        pendentes, novas_sigs = _filtrar_acoes_pendentes(acao_analise, peticao, st)
+        if not pendentes:
+            logger.info('[PET_DEDUP] %s: acao de analise ja executada no run — pulando duplicata', peticao.numero_processo)
+            return True
         try:
-            if _executar_acao(driver, peticao, acao_analise):
+            ok, gravou_minuta = _executar_com_contexto_minuta(
+                driver, st, lambda: _executar_acao(driver, peticao, pendentes)
+            )
+            if ok:
+                st['acoes_executadas'].update(novas_sigs)
+                st['teve_acao_superior'] = True
+                if gravou_minuta or any(not _eh_subacao_gigs(fn) for fn in pendentes):
+                    st['teve_ato_judicial'] = True
                 return True
         except Exception as e:
             logger.error('[PET_ANALISE] Erro ao executar acao: %s', e)
 
-    logger.info('[PET_ANALISE] Fallback: criando GIGS (sem filtro reconhecido)')
-    try:
-        criar_gigs(driver, '', '', 'Analise - sem filtro reconhecido')
-        return True
-    except Exception as e:
-        logger.error('[PET_ANALISE] Erro ao criar GIGS fallback: %s', e)
-    return False
+    logger.info('[PET_ANALISE] %s: sem filtro reconhecido — separado sem marcar GIGS', peticao.numero_processo)
+    return True
 
 
 def run_pet(driver=None):
@@ -270,7 +343,7 @@ def _classificar(itens: List) -> Dict[str, list]:
     return buckets
 
 
-_BUCKETS_QUE_ABREM = {'apagar', 'diretos', 'pericias', 'recurso', 'analise'}
+_BUCKETS_QUE_ABREM = {'execucao_direta', 'analise'}
 
 
 def montar_relatorio_dry_run(itens: List, gravar_arquivo: bool = True) -> Dict[str, Any]:
@@ -328,7 +401,7 @@ def montar_relatorio_dry_run(itens: List, gravar_arquivo: bool = True) -> Dict[s
             ln['tipo_peticao'], ln['descricao'], ln['tarefa'], ln['fase'], ln['efeito'],
         )
     logger.info('-' * 100)
-    for nome in ['apagar'] + BUCKETS_ORDEM:
+    for nome in ['ignorar'] + BUCKETS_ORDEM:
         qtd = por_bucket.get(nome, 0)
         if qtd:
             logger.info('[PET_DRY_RUN]   %-10s %d', nome, qtd)
@@ -397,37 +470,64 @@ def _abrir_processo(driver: Any, item) -> bool:
 
 
 def _executar_bucket_normal(driver: Any, nome: str, itens: list,
-                            progresso: dict) -> Dict[str, int]:
-    """Buckets que requerem abertura individual do processo."""
+                            progresso: dict,
+                            estado_por_proc: Optional[Dict[str, dict]] = None) -> Dict[str, int]:
+    """Buckets que requerem abertura individual do processo, com resolucao de conflitos por processo."""
     stats = {'sucesso': 0, 'erro': 0}
-    quesitos_consolidado = False
 
     for item in itens:
-        if processo_ja_executado_pet(getattr(item, 'numero_processo', ''), progresso):
-            logger.info(f"[SKIP] {getattr(item, 'numero_processo', '?')}")
+        num_proc = getattr(item, 'numero_processo', '') or ''
+        chave = _chave_peticao(item)
+        if processo_ja_executado_pet(chave, progresso):
+            logger.info(f"[SKIP] {chave}")
             stats['sucesso'] += 1
             continue
 
-        acao = resolver_acao(item, driver)
-
-        if not acao:
-            logger.warning(f"[PET_EXEC] Sem acao para {getattr(item, 'numero_processo', '?')} em '{nome}'")
+        st_proc = _obter_estado_processo(estado_por_proc, num_proc)
+        if nome == 'apagar' and st_proc.get('teve_acao_superior'):
+            logger.info(f"[PET_CONFLITO] {chave}: pulando 'apagar' (processo ja recebeu acao prioritaria)")
+            marcar_processo_executado_pet(chave, progresso)
+            stats['sucesso'] += 1
             continue
 
-        logger.info(f"[PET_EXEC] {nome} | {getattr(item, 'numero_processo', '?')} | {getattr(item, 'tipo_peticao', '?')}")
+        exp = explicar(item, driver)
+        acao = exp.get('acao') if exp else resolver_acao(item, driver)
+        if not acao:
+            logger.warning(f"[PET_EXEC] Sem acao para {num_proc or '?'} em '{nome}'")
+            continue
+
+        fallback_id = f"{nome}:{exp.get('indice_regra')}" if exp and exp.get('indice_regra') else nome
+        pendentes, novas_sigs = _filtrar_acoes_pendentes(acao, item, st_proc, fallback_id=fallback_id)
+        if not pendentes:
+            logger.info(f"[PET_DEDUP] {chave}: mesma acao ja executada no processo neste run")
+            marcar_processo_executado_pet(chave, progresso)
+            stats['sucesso'] += 1
+            continue
+
+        logger.info(f"[PET_EXEC] {nome} | {num_proc or '?'} | {getattr(item, 'tipo_peticao', '?')}")
         try:
             _abrir_processo(driver, item)
             extrair_dados_processo(driver, caminho_json='dadosatuais.json', debug=False)
-            ok = _executar_acao(driver, item, acao)
+            ok, gravou_minuta = _executar_com_contexto_minuta(
+                driver, st_proc, lambda: _executar_acao(driver, item, pendentes)
+            )
             if ok:
-                marcar_processo_executado_pet(getattr(item, 'numero_processo', ''), progresso)
+                st_proc['acoes_executadas'].update(novas_sigs)
+                if nome != 'apagar':
+                    st_proc['teve_acao_superior'] = True
+                if gravou_minuta or any(
+                    not _eh_subacao_gigs(fn) and getattr(fn, '__name__', '') != 'finalizar_pericia'
+                    for fn in pendentes
+                ):
+                    st_proc['teve_ato_judicial'] = True
+                marcar_processo_executado_pet(chave, progresso)
                 stats['sucesso'] += 1
             else:
                 stats['erro'] += 1
         except RuntimeError:
             raise
         except Exception as e:
-            logger.error(f"[PET_EXEC] {getattr(item, 'numero_processo', '?')}: {e}")
+            logger.error(f"[PET_EXEC] {num_proc or '?'}: {e}")
             stats['erro'] += 1
         finally:
             _fechar_abas_extras(driver)
@@ -436,36 +536,242 @@ def _executar_bucket_normal(driver: Any, nome: str, itens: list,
 
 
 def _executar_bucket_analise(driver: Any, itens: list,
-                             progresso: dict) -> Dict[str, int]:
-    """Analise: sempre chama analise_pet, independente de hipotese."""
+                             progresso: dict,
+                             estado_por_proc: Optional[Dict[str, dict]] = None) -> Dict[str, int]:
+    """Analise: sempre chama analise_pet, compartilhando estado de acoes por processo."""
     stats = {'sucesso': 0, 'erro': 0}
     for item in itens:
-        if processo_ja_executado_pet(getattr(item, 'numero_processo', ''), progresso):
-            logger.info(f"[SKIP] {getattr(item, 'numero_processo', '?')}")
+        num_proc = getattr(item, 'numero_processo', '') or ''
+        chave = _chave_peticao(item)
+        if processo_ja_executado_pet(chave, progresso):
+            logger.info(f"[SKIP] {chave}")
             stats['sucesso'] += 1
             continue
-        logger.info(f"[PET_EXEC] analise | {getattr(item, 'numero_processo', '?')} | {getattr(item, 'tipo_peticao', '?')}")
+        st_proc = _obter_estado_processo(estado_por_proc, num_proc)
+        logger.info(f"[PET_EXEC] analise | {num_proc or '?'} | {getattr(item, 'tipo_peticao', '?')}")
         try:
             _abrir_processo(driver, item)
             extrair_dados_processo(driver, caminho_json='dadosatuais.json', debug=False)
-            ok = analise_pet(driver, item)
+            ok = analise_pet(driver, item, st_proc=st_proc)
             if ok:
-                marcar_processo_executado_pet(getattr(item, 'numero_processo', ''), progresso)
+                marcar_processo_executado_pet(chave, progresso)
                 stats['sucesso'] += 1
             else:
                 stats['erro'] += 1
         except RuntimeError:
             raise
         except Exception as e:
-            logger.error(f"[PET_EXEC] analise {getattr(item, 'numero_processo', '?')}: {e}")
+            logger.error(f"[PET_EXEC] analise {num_proc or '?'}: {e}")
             stats['erro'] += 1
         finally:
             _fechar_abas_extras(driver)
     return stats
 
 
+def _prioridade_bucket(bucket: str) -> int:
+    """Ordem dentro do mesmo processo: execucao_direta -> analise -> apagar."""
+    if bucket == 'execucao_direta':
+        return 0
+    if bucket == 'analise':
+        return 1
+    return 2
+
+
+def _executar_processo_unificado(
+    driver: Any,
+    num_proc: str,
+    entradas: List[tuple],
+    progresso: dict,
+    estado_por_proc: Dict[str, dict],
+) -> Dict[str, int]:
+    """Executa todas as peticoes de um processo em uma unica abertura, com controle de conflitos e minuta."""
+    stats = {'sucesso': 0, 'erro': 0}
+    st_proc = _obter_estado_processo(estado_por_proc, num_proc)
+
+    # Ordena: execucao_direta -> analise -> apagar (preservando ordem original dentro de cada grupo)
+    ordenadas = [
+        e for _, e in sorted(
+            enumerate(entradas),
+            key=lambda par: (_prioridade_bucket(par[1][0]), par[0]),
+        )
+    ]
+
+    pendentes_proc = []
+    for bucket, item in ordenadas:
+        chave = _chave_peticao(item)
+        if processo_ja_executado_pet(chave, progresso):
+            logger.info(f"[SKIP] {chave}")
+            stats['sucesso'] += 1
+            continue
+        pendentes_proc.append((bucket, item, chave))
+
+    if not pendentes_proc:
+        return stats
+
+    if len(pendentes_proc) > 1:
+        logger.info(
+            "[PET_PROC] %s: %d peticoes pendentes na mesma abertura (%s)",
+            num_proc or '?',
+            len(pendentes_proc),
+            ', '.join(b for b, _, _ in pendentes_proc),
+        )
+
+    # Conflito Acordo + Ratificação/Homologação no mesmo processo (ex.: 1002146-69.2025.5.02.0703):
+    # se outra petição pendente do mesmo processo já ratifica/homologa o acordo (Sentença xpacopad),
+    # suprime `ato_ratificar_acordo` para não minutar Despacho de ratificação antes da Sentença.
+    def _eh_acao_ratificar_acordo(acao_obj: Any) -> bool:
+        if not acao_obj:
+            return False
+        lista_ac = acao_obj if isinstance(acao_obj, tuple) else (acao_obj,)
+        for fn in lista_ac:
+            interno = getattr(fn, '__wrapped__', None) or getattr(fn, 'f', None) or fn
+            nome_fn = getattr(interno, '__name__', '') or getattr(fn, '__name__', '')
+            desc_fn = str(getattr(interno, 'descricao', '') or '')
+            if 'ratificar_acordo' in nome_fn or 'ratificar acordo' in desc_fn.lower():
+                return True
+        return False
+
+    def _eh_acao_homologar_acordo(acao_obj: Any) -> bool:
+        if not acao_obj:
+            return False
+        lista_ac = acao_obj if isinstance(acao_obj, tuple) else (acao_obj,)
+        for fn in lista_ac:
+            interno = getattr(fn, '__wrapped__', None) or getattr(fn, 'f', None) or fn
+            nome_fn = getattr(interno, '__name__', '') or getattr(fn, '__name__', '')
+            if any(k in nome_fn for k in ('xpacopad', 'homacordo', 'xphte', 'xpacopar', 'de_hte', 'homologacao_acordo_ou_hte')):
+                return True
+        return False
+
+    chaves_ratificar_suprimir: set = set()
+    if len(pendentes_proc) > 1:
+        candidatos_ratificar = []
+        outras_entradas = []
+        for b_i, it_i, ch_i in pendentes_proc:
+            exp_i = explicar(it_i, driver) if b_i == 'execucao_direta' else None
+            if exp_i and _eh_acao_ratificar_acordo(exp_i.get('acao')):
+                candidatos_ratificar.append((b_i, it_i, ch_i))
+            else:
+                outras_entradas.append((b_i, it_i, ch_i, exp_i))
+
+        if candidatos_ratificar and outras_entradas:
+            tem_homologacao = False
+            for b_o, it_o, _ch_o, exp_o in outras_entradas:
+                if exp_o and _eh_acao_homologar_acordo(exp_o.get('acao')):
+                    tem_homologacao = True
+                    break
+                if b_o == 'analise':
+                    txt_o = extrair_texto_peticao_via_api(driver, it_o)
+                    if txt_o:
+                        ac_o = _detectar_acao_analise(txt_o, _dados(), item=it_o)
+                        if _eh_acao_homologar_acordo(ac_o):
+                            tem_homologacao = True
+                            break
+            if tem_homologacao:
+                for _, _, ch_r in candidatos_ratificar:
+                    chaves_ratificar_suprimir.add(ch_r)
+                    logger.info(
+                        "[PET_CONFLITO] %s: pulando ato_ratificar_acordo (outra peticao do processo ja ratifica/homologa o acordo — apenas Sentenca)",
+                        ch_r,
+                    )
+
+    processo_aberto = False
+    dados_extraidos = False
+
+    def _garantir_aberto(item_ref) -> None:
+        nonlocal processo_aberto, dados_extraidos
+        if not processo_aberto:
+            _abrir_processo(driver, item_ref)
+            processo_aberto = True
+        if not dados_extraidos:
+            extrair_dados_processo(driver, caminho_json='dadosatuais.json', debug=False)
+            dados_extraidos = True
+
+    try:
+        for bucket, item, chave in pendentes_proc:
+            if chave in chaves_ratificar_suprimir:
+                marcar_processo_executado_pet(chave, progresso)
+                stats['sucesso'] += 1
+                continue
+            if bucket == 'apagar':
+                if st_proc.get('teve_acao_superior'):
+                    logger.info(f"[PET_CONFLITO] {chave}: pulando 'apagar' (processo ja recebeu acao prioritaria)")
+                else:
+                    logger.info(f"[PET_APAGAR] {chave}: separado em apagar (sem marcar GIGS)")
+                marcar_processo_executado_pet(chave, progresso)
+                stats['sucesso'] += 1
+                continue
+
+            if bucket == 'analise':
+                logger.info(f"[PET_EXEC] analise | {num_proc or '?'} | {getattr(item, 'tipo_peticao', '?')}")
+                try:
+                    _garantir_aberto(item)
+                    # Reavalia com dadosatuais.json ja atualizado (ex.: _cond_impugnacao_liq)
+                    exp_pos = explicar(item, driver)
+                    if exp_pos and exp_pos.get('bucket') == 'execucao_direta' and exp_pos.get('acao'):
+                        bucket = 'execucao_direta'
+                    else:
+                        ok = analise_pet(driver, item, st_proc=st_proc, dados_ja_extraidos=True)
+                        if ok:
+                            marcar_processo_executado_pet(chave, progresso)
+                            stats['sucesso'] += 1
+                        else:
+                            stats['erro'] += 1
+                        continue
+                except RuntimeError:
+                    raise
+                except Exception as e:
+                    logger.error(f"[PET_EXEC] analise {num_proc or '?'}: {e}")
+                    stats['erro'] += 1
+                    continue
+
+            # execucao_direta ou apagar
+            exp = explicar(item, driver)
+            acao = exp.get('acao') if exp else resolver_acao(item, driver)
+            if not acao:
+                logger.warning(f"[PET_EXEC] Sem acao para {num_proc or '?'} em '{bucket}'")
+                continue
+
+            fallback_id = f"{bucket}:{exp.get('indice_regra')}" if exp and exp.get('indice_regra') else bucket
+            pendentes, novas_sigs = _filtrar_acoes_pendentes(acao, item, st_proc, fallback_id=fallback_id)
+            if not pendentes:
+                logger.info(f"[PET_DEDUP] {chave}: mesma acao ja executada no processo neste run")
+                marcar_processo_executado_pet(chave, progresso)
+                stats['sucesso'] += 1
+                continue
+
+            logger.info(f"[PET_EXEC] {bucket} | {num_proc or '?'} | {getattr(item, 'tipo_peticao', '?')}")
+            try:
+                _garantir_aberto(item)
+                ok, gravou_minuta = _executar_com_contexto_minuta(
+                    driver, st_proc, lambda: _executar_acao(driver, item, pendentes)
+                )
+                if ok:
+                    st_proc['acoes_executadas'].update(novas_sigs)
+                    if bucket != 'apagar':
+                        st_proc['teve_acao_superior'] = True
+                    if gravou_minuta or any(
+                        not _eh_subacao_gigs(fn) and getattr(fn, '__name__', '') != 'finalizar_pericia'
+                        for fn in pendentes
+                    ):
+                        st_proc['teve_ato_judicial'] = True
+                    marcar_processo_executado_pet(chave, progresso)
+                    stats['sucesso'] += 1
+                else:
+                    stats['erro'] += 1
+            except RuntimeError:
+                raise
+            except Exception as e:
+                logger.error(f"[PET_EXEC] {num_proc or '?'}: {e}")
+                stats['erro'] += 1
+    finally:
+        if processo_aberto:
+            _fechar_abas_extras(driver)
+
+    return stats
+
+
 class PETOrquestrador:
-    """Orquestrador do pipeline de peticoes."""
+    """Orquestrador do pipeline de peticoes (execucao unificada por processo)."""
 
     def __init__(self, driver: Any):
         self.driver = driver
@@ -473,7 +779,7 @@ class PETOrquestrador:
 
     def executar(self, dry_run: bool = False) -> Dict[str, int]:
         logger.info('=' * 60)
-        logger.info('[PET_ORQ] Iniciando pipeline peticoes')
+        logger.info('[PET_ORQ] Iniciando pipeline peticoes (unificado por processo)')
 
         itens = PeticaoAPIClient().fetch(self.driver)
         if not itens:
@@ -483,8 +789,8 @@ class PETOrquestrador:
         logger.info(f'[PET_ORQ] {len(itens)} peticoes carregadas')
         buckets = _classificar(itens)
 
-        logger.info('[PET_ORQ] Distribuicao por bucket:')
-        for nome in ['apagar'] + BUCKETS_ORDEM:
+        logger.info('[PET_ORQ] Distribuicao por rubrica:')
+        for nome in ['ignorar'] + BUCKETS_ORDEM:
             qtd = len(buckets.get(nome, []))
             if qtd:
                 logger.info(f'  {nome}: {qtd}')
@@ -493,24 +799,40 @@ class PETOrquestrador:
             return montar_relatorio_dry_run(itens)
 
         if buckets.get('apagar'):
-            logger.info('[PET_ORQ] Apagar: %d itens -> abrir processo + GIGS '
-                        '"pet - apagar"', len(buckets['apagar']))
+            logger.info('[PET_ORQ] Apagar: %d itens -> separados em apagar (sem marcar GIGS)', len(buckets['apagar']))
 
-        # Executar sempre na ordem padrao dos buckets ('apagar' primeiro)
-        ordem = [n for n in ['apagar'] + BUCKETS_ORDEM if buckets.get(n)]
+        # Agrupa peticoes por processo preservando a prioridade da melhor rubrica do processo
+        grupos_proc: Dict[str, List[tuple]] = {}
+        for nome in BUCKETS_ORDEM:
+            for item in buckets.get(nome, []):
+                num_proc = getattr(item, 'numero_processo', '') or _chave_peticao(item)
+                grupos_proc.setdefault(num_proc, []).append((nome, item))
+
+        # Processa primeiro processos com execucao_direta, depois analise, depois apenas apagar
+        ordem_procs = sorted(
+            grupos_proc.items(),
+            key=lambda par: min(_prioridade_bucket(b) for b, _ in par[1]),
+        )
+
+        logger.info(
+            '[PET_ORQ] %d processo(s) unico(s) agendados para execucao unificada',
+            len(ordem_procs),
+        )
+
         stats = {'total': len(itens), 'sucesso': 0, 'erro': 0}
+        estado_por_proc: Dict[str, dict] = {}
 
-        for nome in ordem:
-            itens_bucket = buckets.get(nome, [])
-            if not itens_bucket:
-                continue
-            logger.info(f'\n[PET_ORQ] >>> Bucket "{nome}" ({len(itens_bucket)} itens)')
+        # Marca ignorar no estado do processo para impedir apagar indevido no mesmo processo
+        for item_ign in buckets.get('ignorar', []):
+            num_ign = getattr(item_ign, 'numero_processo', '') or ''
+            if num_ign:
+                _obter_estado_processo(estado_por_proc, num_ign)['teve_acao_superior'] = True
+
+        for num_proc, entradas in ordem_procs:
             try:
-                if nome == 'analise':
-                    s = _executar_bucket_analise(self.driver, itens_bucket, self.progresso)
-                else:
-                    s = _executar_bucket_normal(self.driver, nome, itens_bucket,
-                                                self.progresso)
+                s = _executar_processo_unificado(
+                    self.driver, num_proc, entradas, self.progresso, estado_por_proc=estado_por_proc
+                )
                 stats['sucesso'] += s['sucesso']
                 stats['erro'] += s['erro']
             except RuntimeError as e:
@@ -551,6 +873,8 @@ class PeticaoItem:
     parte: str = ""
     id_processo: str = ""
     id_item: str = ""
+    id_usuario: str = ""
+    nome_usuario: str = ""
     data_audiencia: Optional[str] = None
     polo: Optional[str] = None
 
@@ -584,15 +908,42 @@ function asArray(d) {
     var data  = await r.json();
     var todos = asArray(data);
     if (!todos.length) { callback({ erro: 'SEM_DADOS', resultado: [] }); return; }
-    var totalPags = (data.totalPaginas || data.quantidadePaginas) || 1;
-    for (var pg = 2; pg <= Math.min(totalPags, 10); pg++) {
-      try {
-        var r2 = await fetch(ep + '?pagina=' + pg + '&tamanhoPagina=' + tamPag + '&ordenacaoCrescente=true',
-                             { credentials: 'include', headers: hdrs });
-        if (r2.ok) todos = todos.concat(asArray(await r2.json()));
-      } catch (e) { break; }
+    var meta = (data && data.resultado && !Array.isArray(data.resultado)) ? data.resultado : data;
+    var totalReg = Number((meta && (meta.totalRegistros || meta.qtdRegistros || meta.totalElementos)) || 0);
+    var totalPags = Number(
+      (meta && (meta.qtdPaginas || meta.totalPaginas || meta.quantidadePaginas || meta.totalPages)) ||
+      (totalReg > 0 ? Math.ceil(totalReg / tamPag) : 0) ||
+      1
+    );
+    var maxPags = 20;
+    var paginasLidas = 1;
+    if (totalPags > 1) {
+      for (var pg = 2; pg <= Math.min(totalPags, maxPags); pg++) {
+        try {
+          var r2 = await fetch(ep + '?pagina=' + pg + '&tamanhoPagina=' + tamPag + '&ordenacaoCrescente=true',
+                               { credentials: 'include', headers: hdrs });
+          if (!r2.ok) break;
+          var lote = asArray(await r2.json());
+          if (!lote.length) break;
+          todos = todos.concat(lote);
+          paginasLidas++;
+        } catch (e) { break; }
+      }
+    } else if (todos.length >= tamPag) {
+      for (var pg = 2; pg <= maxPags; pg++) {
+        try {
+          var r2 = await fetch(ep + '?pagina=' + pg + '&tamanhoPagina=' + tamPag + '&ordenacaoCrescente=true',
+                               { credentials: 'include', headers: hdrs });
+          if (!r2.ok) break;
+          var lote = asArray(await r2.json());
+          if (!lote.length) break;
+          todos = todos.concat(lote);
+          paginasLidas++;
+          if (lote.length < tamPag) break;
+        } catch (e) { break; }
+      }
     }
-    callback({ endpoint: 'peticoesjuntadas', resultado: todos });
+    callback({ endpoint: 'peticoesjuntadas', resultado: todos, totalPaginas: totalPags, paginasLidas: paginasLidas });
   } catch (e) {
     callback({ erro: 'ASYNC_ERR: ' + e.message, resultado: [] });
   }
@@ -618,7 +969,10 @@ class PeticaoAPIClient:
             return []
 
         dados = res.get('resultado', [])
-        logger.info(f"[PET_API] {len(dados)} peticoes via '{res.get('endpoint', '?')}'")
+        logger.info(
+            f"[PET_API] {len(dados)} peticoes via '{res.get('endpoint', '?')}' "
+            f"(paginas={res.get('paginasLidas', 1)}/{res.get('totalPaginas', 1)})"
+        )
         return [_normalizar(raw) for raw in dados if raw]
 
 
@@ -656,6 +1010,22 @@ def _normalizar(raw: dict) -> PeticaoItem:
         polo=polo_key,
         id_processo=(proc.get('id') or proc.get('idProcesso') or raw.get('idProcesso') or ''),
         id_item=(raw.get('idDocumento') or raw.get('idPeticao') or raw.get('id') or ''),
+        id_usuario=str(
+            raw.get('idUsuarioDocumento')
+            or raw.get('idUsuario')
+            or raw.get('idSignatario')
+            or raw.get('idPessoa')
+            or raw.get('idUsuarioJuntada')
+            or ''
+        ).strip(),
+        nome_usuario=str(
+            raw.get('nomeUsuarioDocumento')
+            or raw.get('nomeUsuario')
+            or raw.get('nomeSignatario')
+            or raw.get('nomePeticionante')
+            or raw.get('nomePessoa')
+            or ''
+        ).strip(),
     )
 
 
@@ -675,18 +1045,46 @@ def salvar_progresso_pet(progresso: dict) -> None:
         pass
 
 
+def _chave_peticao(item: Any) -> str:
+    """Retorna chave unica por peticao (numero_processo:id_item) para evitar skip de peticoes novas."""
+    if isinstance(item, str):
+        return item.strip()
+    numero = str(getattr(item, 'numero_processo', '') or '').strip()
+    id_item = str(getattr(item, 'id_item', '') or '').strip()
+    if numero and id_item:
+        return f"{numero}:{id_item}"
+    return numero
+
+
 def marcar_processo_executado_pet(processo_id: str, progresso: dict) -> None:
-    """Marca processo como executado no progresso PET."""
+    """Marca peticao (numero:id_item) ou processo como executado no progresso PET."""
     try:
-        marcar_processo_executado_unificado('pet', processo_id, progresso, sucesso=True)
+        chave = str(processo_id or '').strip()
+        if not chave:
+            return
+        if ':' in chave:
+            from datetime import datetime
+            tarefas = progresso.setdefault('tarefas_executadas', [])
+            if chave not in tarefas:
+                tarefas.append(chave)
+            progresso.setdefault('datas_execucao', {})[chave] = datetime.now().strftime('%Y-%m-%d')
+            salvar_progresso_pet(progresso)
+            logger.info(f"[PROGRESSO_PET][{chave}] ✅ Peticao marcada como executada")
+            return
+        marcar_processo_executado_unificado('pet', chave, progresso, sucesso=True)
     except Exception:
         pass
 
 
 def processo_ja_executado_pet(processo_id: str, progresso: dict) -> bool:
-    """Verifica se processo ja foi executado no PET."""
+    """Verifica se peticao (numero:id_item) ou processo ja foi executado no PET."""
     try:
-        return processo_ja_executado_unificado(processo_id, progresso)
+        chave = str(processo_id or '').strip()
+        if not chave:
+            return False
+        if ':' in chave:
+            return chave in (progresso.get('tarefas_executadas') or [])
+        return processo_ja_executado_unificado(chave, progresso)
     except Exception:
         return False
 

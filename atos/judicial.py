@@ -4,6 +4,7 @@ from .judicial_fluxo import fluxo_cls as _fluxo_cls
 from .judicial_fluxo import ato_judicial as _ato_judicial, make_ato_wrapper as _make_ato_wrapper
 from .judicial_helpers import (
     ato_pesquisas as _ato_pesquisas,
+    ato_idpjgeral as _ato_idpjgeral,
     idpj as _idpj,
 )
 from .judicial_utils import (
@@ -107,6 +108,10 @@ def make_ato_wrapper(conclusao_tipo: str, modelo_nome: str, prazo: Optional[int]
 
 def ato_pesquisas(driver, debug=False, gigs=None, **kwargs):
     return _ato_pesquisas(driver, debug=debug, gigs=gigs, **kwargs)
+
+
+def ato_idpjgeral(driver, debug=False, gigs=None, **kwargs):
+    return _ato_idpjgeral(driver, debug=debug, gigs=gigs, **kwargs)
 
 
 def idpj(

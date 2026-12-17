@@ -331,8 +331,43 @@ def _ir_para_step_caracteristicas(driver: Any, timeout: float = 15.0) -> bool:
     return _estado_toggle_100(driver) != 'ausente'
 
 
+_SENTINEL_API_100 = "API_100_DIGITAL"
+
+
+def _alterar_juizo_digital_via_driver(
+    driver: Any,
+    id_processo: Optional[Union[str, int]],
+    valor: bool,
+) -> bool:
+    """Altera juizoDigital via API REST a partir da sessao do driver (espelho de RoboPJE alterarJuizoDigitalAud)."""
+    try:
+        pid_str = str(id_processo or "").strip()
+        if not pid_str.isdigit():
+            m = re.search(r"/processo/(\d+)", getattr(driver, "current_url", "") or "")
+            if m:
+                pid_str = m.group(1)
+        if not pid_str.isdigit():
+            return False
+
+        from Fix.variaveis import PjeApiClient, session_from_driver
+
+        sess, host = session_from_driver(driver)
+        if not sess or not host:
+            return False
+        client = PjeApiClient(sess, host)
+        return _alterar_juizo_digital_api(client, int(pid_str), valor)
+    except Exception as e:
+        print(f"[TRIAGEM/ACOES] ⚠ Alteracao 100% digital via API falhou: {type(e).__name__}: {e}")
+        return False
+
+
 def desmarcar_100(driver: Any, id_processo: str) -> Optional[str]:
-    """Desmarca o Juízo 100% digital na aba /retificar."""
+    """Desmarca o Juízo 100% digital (API-first espelhando RoboPJE, com fallback DOM em /retificar)."""
+    if _alterar_juizo_digital_via_driver(driver, id_processo, False):
+        print(f"[TRIAGEM/ACOES] ✅ 100% digital desmarcado via API (pid={id_processo})")
+        return _SENTINEL_API_100
+
+    print("[TRIAGEM/ACOES] Fallback DOM: desmarcar_100 via /retificar...")
     aba_detalhe = driver.current_window_handle
     url_retificar = f"https://pje.trt2.jus.br/pjekz/processo/{id_processo}/retificar"
 
@@ -395,9 +430,14 @@ def desmarcar_100(driver: Any, id_processo: str) -> Optional[str]:
         return nova_aba
 
 
-def remarcar_100_pos_aud(driver: Any) -> bool:
-    """Remarca o Juízo 100% digital depois de marcar a audiência."""
+def remarcar_100_pos_aud(driver: Any, id_processo: Optional[Union[str, int]] = None) -> bool:
+    """Remarca o Juízo 100% digital depois de marcar a audiência (API-first com fallback DOM)."""
     print("[TRIAGEM/ACOES] Executando remarcar_100_pos_aud...")
+    if _alterar_juizo_digital_via_driver(driver, id_processo, True):
+        print("[TRIAGEM/ACOES] ✅ 100% digital remarcado via API")
+        return True
+
+    print("[TRIAGEM/ACOES] Fallback DOM: remarcar_100_pos_aud via /retificar...")
     try:
         if not _ir_para_step_caracteristicas(driver):
             print("[TRIAGEM/ACOES] ⚠ remarcar_100: toggle nao encontrado")
@@ -1479,13 +1519,197 @@ def _fechar_dialog_confirmacao(driver: Any) -> bool:
     return sumiu
 
 
+def _normalizar_texto_aud(valor: Any) -> str:
+    import unicodedata
+    txt = str(valor or "").strip().lower()
+    txt = unicodedata.normalize("NFD", txt)
+    txt = "".join(ch for ch in txt if unicodedata.category(ch) != "Mn")
+    return re.sub(r"\s+", " ", txt)
+
+
+def _extrair_lista_api_aud(data: Any) -> list:
+    if isinstance(data, list):
+        return data
+    if isinstance(data, dict):
+        for chave in ("resultado", "content", "itens", "lista", "dados"):
+            if isinstance(data.get(chave), list):
+                return data[chave]
+    return []
+
+
+def _alterar_juizo_digital_api(client: Any, pid: int, valor: bool) -> bool:
+    """Altera juizoDigital via API REST (espelho de RoboPJE alterarJuizoDigitalAud)."""
+    res = client.request_gateway("GET", f"/pje-comum-api/api/processos/id/{pid}")
+    proc = res.get("data") if res.get("ok") and isinstance(res.get("data"), dict) else None
+    if not proc or not proc.get("id"):
+        return False
+    desejado = bool(valor)
+    if bool(proc.get("juizoDigital")) == desejado:
+        return True
+    payload = dict(proc)
+    payload["juizoDigital"] = desejado
+    if isinstance(payload.get("processoJT"), dict):
+        pjt = dict(payload["processoJT"])
+        pjt["idProcesso"] = proc["id"]
+        payload["processoJT"] = pjt
+    res_put = client.request_gateway(
+        "PUT",
+        f"/pje-comum-api/api/processos/{proc['id']}",
+        params={"alteracaoParcial": "true"},
+        json_data=payload,
+    )
+    return bool(res_put.get("ok"))
+
+
+def _marcar_aud_via_api(
+    driver: Any,
+    numero_processo: str,
+    rito: str,
+    id_processo: Optional[Union[str, int]] = None,
+) -> Tuple[bool, Optional[Any]]:
+    """Marca a próxima audiência Una via API REST (espelho de RoboPJE executarAudNova/marcarAudienciaApi)."""
+    try:
+        from Fix.variaveis import PjeApiClient, session_from_driver
+
+        sess, host = session_from_driver(driver)
+        if not sess or not host:
+            return False, None
+        client = PjeApiClient(sess, host)
+    except Exception as e:
+        print(f"[MARCAR_AUD][API] Sessao API indisponivel: {type(e).__name__}: {e}")
+        return False, None
+
+    pid_str = str(id_processo or "").strip()
+    if not pid_str.isdigit():
+        m = re.search(r"/processo/(\d+)", getattr(driver, "current_url", "") or "")
+        if m:
+            pid_str = m.group(1)
+    if not pid_str.isdigit() and numero_processo:
+        try:
+            pid_api = client.id_processo_por_numero(numero_processo)
+            if pid_api:
+                pid_str = str(pid_api)
+        except Exception:
+            pass
+    if not pid_str.isdigit():
+        print("[MARCAR_AUD][API] id_processo indisponivel para marcacao via API")
+        return False, None
+    pid = int(pid_str)
+
+    res_proc = client.request_gateway("GET", f"/pje-comum-api/api/processos/id/{pid}")
+    proc = res_proc.get("data") if res_proc.get("ok") and isinstance(res_proc.get("data"), dict) else None
+    if not proc or not proc.get("id"):
+        print(f"[MARCAR_AUD][API] Processo {pid} nao encontrado na API: {res_proc.get('error')}")
+        return False, None
+
+    era_100_digital = bool(proc.get("juizoDigital"))
+    try:
+        if era_100_digital:
+            print(f"[MARCAR_AUD][API] Desmarcando Juizo 100% Digital temporariamente (pid={pid})...")
+            _alterar_juizo_digital_api(client, pid, False)
+
+        classe = proc.get("classeJudicial")
+        sigla_classe = (
+            classe.get("sigla", "") if isinstance(classe, dict) else str(classe or "")
+        ).upper().strip()
+        is_atsum = (sigla_classe == "ATSUM") or (str(rito or "").upper().strip() == "ATSUM")
+
+        oj = proc.get("orgaoJulgador")
+        id_oj = int(
+            (oj.get("id") if isinstance(oj, dict) else None)
+            or proc.get("idOrgaoJulgador")
+            or 187
+        )
+
+        res_salas = client.request_gateway(
+            "GET", "/pje-comum-api/api/salasaudiencias", params={"idOrgaoJulgador": id_oj}
+        )
+        salas = _extrair_lista_api_aud(res_salas.get("data")) if res_salas.get("ok") else []
+        if not salas or not isinstance(salas[0], dict) or not salas[0].get("id"):
+            print(f"[MARCAR_AUD][API] Nenhuma sala encontrada para OJ {id_oj}")
+            return False, None
+        id_sala = int(salas[0]["id"])
+
+        res_vagos = client.request_gateway(
+            "GET", "/pje-comum-api/api/pautasaudiencias/horariosvagos", params={"idSalaFisica": id_sala}
+        )
+        vagos = _extrair_lista_api_aud(res_vagos.get("data")) if res_vagos.get("ok") else []
+        slot = None
+        for v in vagos:
+            if not isinstance(v, dict):
+                continue
+            desc = _normalizar_texto_aud(v.get("descricaoTipoAudiencia"))
+            if is_atsum:
+                if "una" in desc and "sumar" in desc:
+                    slot = v
+                    break
+            else:
+                if desc == "una":
+                    slot = v
+                    break
+
+        if not slot:
+            print(f"[MARCAR_AUD][API] Sem horario vago de Una ({'ATSum' if is_atsum else 'ATOrd'}) na sala {id_sala}")
+            return False, None
+
+        dia_iso = str(slot.get("diaUtil") or slot.get("horarioInicial") or "")[:10]
+        hora_ini = str(slot.get("horarioInicial") or "")[11:16]
+        hora_fim = str(slot.get("horarioFinal") or "")[11:16]
+
+        payload = {
+            "idProcesso": pid,
+            "idSalaFisica": id_sala,
+            "idTipoAudiencia": int(slot["idTipoAudiencia"]),
+            "data": f"{dia_iso}T00:00:00",
+            "horarioInicial": hora_ini,
+            "horarioFinal": hora_fim,
+            "buscarProximoHorarioVago": False,
+            "validarHorario": True,
+        }
+        res_des = client.request_gateway(
+            "POST", "/pje-comum-api/api/pautasaudiencias/audiencias", json_data=payload
+        )
+        if not res_des.get("ok"):
+            print(f"[MARCAR_AUD][API] POST audiencias falhou (status={res_des.get('status')}): {res_des.get('error')}")
+            return False, None
+
+        data_designada = _extrair_data_audiencia(dia_iso)
+        print(
+            f"[MARCAR_AUD][API] ✅ Audiencia designada via API: {dia_iso} {hora_ini}-{hora_fim} "
+            f"(tipo={slot.get('descricaoTipoAudiencia')!r}, sala={id_sala})"
+        )
+        return True, data_designada
+    except Exception as e:
+        print(f"[MARCAR_AUD][API] ⚠️ Excecao na marcacao via API: {type(e).__name__}: {e}")
+        return False, None
+    finally:
+        if era_100_digital:
+            try:
+                _alterar_juizo_digital_api(client, pid, True)
+            except Exception as e_rest:
+                print(f"[MARCAR_AUD][API] ⚠️ Falha ao restaurar Juizo 100% Digital: {e_rest}")
+
+
 def _marcar_aud(
     driver: Any,
     numero_processo: str,
     rito: str,
     aba_retorno: str,
+    id_processo: Optional[Union[str, int]] = None,
 ):
-    """Marca audiencia no sistema de pauta do PJe."""
+    """Marca audiencia no PJe (API-first espelhando RoboPJE Aud Nova, com fallback DOM)."""
+    ok_api, data_api = _marcar_aud_via_api(
+        driver, numero_processo, rito, id_processo=id_processo
+    )
+    if ok_api:
+        try:
+            if aba_retorno and aba_retorno in getattr(driver, "window_handles", []):
+                driver.switch_to.window(aba_retorno)
+        except Exception:
+            pass
+        return (True, data_api)
+
+    print("[MARCAR_AUD] Fallback DOM: marcacao via API nao concluiu — tentando via pauta-audiencias...")
     aba_origem = driver.current_window_handle
     url_pauta = f"https://pje.trt2.jus.br/pjekz/pauta-audiencias?maisPje=true&numero={numero_processo}&rito={rito}&fase=Conhecimento"
     print(f"[MARCAR_AUD] 1/7 Abrindo pauta: rito={rito} numero={numero_processo}")
@@ -1642,6 +1866,76 @@ def _usa_padrao_novo(processo_info: Dict, numero_processo: str) -> bool:
     return novo
 
 
+_COMENTARIO_CITACAO_PADRAO = "Bianca - Citação"
+
+
+def _adiantar_pec_domicilio_triagem(
+    driver: Any,
+    citacao: Dict,
+    tag: str,
+    id_processo: Optional[Union[str, int]] = None,
+) -> bool:
+    """Adianta a minuta PEC de citação exclusivamente para réus com Domicílio Eletrônico (espelho RoboPJE)."""
+    partes_dom = citacao.get('partes_domicilio') or []
+    modelo_dom = citacao.get('pec_domicilio_modelo')
+    if not partes_dom or not modelo_dom:
+        return False
+
+    try:
+        from atos.api_fluxos import comunicacao_judicial_api
+
+        res = comunicacao_judicial_api(
+            driver,
+            tipo_expediente='Notificação Inicial',
+            subtipo='Notificação',
+            modelo_nome=modelo_dom,
+            prazo=5,
+            polo='P',
+            sigilo=False,
+            todos_polo=True,
+            trocar_modelo=False,
+            destinatarios_alvo=partes_dom,
+            id_processo=str(id_processo) if id_processo else None,
+        )
+        if res and res.get('ok'):
+            print(
+                f"[{tag}] ✅ PEC de citacao (Domicilio Eletronico) adiantada via API "
+                f"(modelo={modelo_dom!r}, dest={len(partes_dom)})"
+            )
+            return True
+        print(f"[{tag}] ⚠ PEC de citacao (Domicilio Eletronico) nao retornou ok: {res}")
+        return False
+    except Exception as e:
+        print(f"[{tag}] ⚠ Erro ao adiantar PEC de citacao (Domicilio Eletronico): {type(e).__name__}: {e}")
+        return False
+
+
+def _registrar_citacao_triagem(
+    driver: Any,
+    citacao: Dict,
+    tag: str,
+    id_processo: Optional[Union[str, int]] = None,
+) -> None:
+    """Adianta PEC de Domicílio Eletrônico (se houver) e registra comentário GIGS ('Bianca - Citação').
+
+    Segundo padrao (comentado — GIGS com prazo de 1 dia para Bianca usando gigs_obs de def_citacao):
+    # for obs in citacao.get('gigs_obs') or []:
+    #     try:
+    #         criar_gigs(driver, "1", "Bianca", obs)
+    #     except Exception as e:
+    #         print(f"[{tag}] ❌ Erro ao criar GIGS ({obs}): {e}")
+    """
+    if citacao.get('com_domicilio', 0) > 0:
+        _adiantar_pec_domicilio_triagem(driver, citacao, tag, id_processo=id_processo)
+
+    if not (citacao.get('gigs_obs') or []):
+        return
+    try:
+        criar_comentario(driver, _COMENTARIO_CITACAO_PADRAO)
+    except Exception as e:
+        print(f"[{tag}] ❌ Erro ao criar comentario ({_COMENTARIO_CITACAO_PADRAO}): {e}")
+
+
 def acao_bucket_a(
     driver: Any,
     numero_processo: str,
@@ -1681,7 +1975,7 @@ def acao_bucket_a(
                     print(f"[TRIAGEM/A] ❌ Nao foi possivel abrir aba retificar")
                     return False, None
 
-                res_aud = _marcar_aud(driver, numero_formatado, rito, aba_retificar)
+                res_aud = _marcar_aud(driver, numero_formatado, rito, aba_retificar, id_processo=id_processo)
                 marcou_aud = res_aud[0] if isinstance(res_aud, tuple) else bool(res_aud)
                 data_designada = res_aud[1] if isinstance(res_aud, tuple) else None
                 _print_saida_funcao(f"_marcar_aud[{numero_processo}]", marcou_aud)
@@ -1692,9 +1986,11 @@ def acao_bucket_a(
                     processo_info['data_audiencia'] = data_designada
 
                 try:
-                    if aba_retificar in getattr(driver, 'window_handles', []):
+                    if aba_retificar == _SENTINEL_API_100:
+                        remarcar_100_pos_aud(driver, id_processo=id_processo)
+                    elif aba_retificar in getattr(driver, 'window_handles', []):
                         driver.switch_to.window(aba_retificar)
-                        remarcar_100_pos_aud(driver)
+                        remarcar_100_pos_aud(driver, id_processo=id_processo)
                         driver.close()
                 except Exception as e:
                     print(f"[TRIAGEM/A] ⚠ Falha ao remarcar 100%: {e}")
@@ -1715,11 +2011,7 @@ def acao_bucket_a(
                 print(f"[TRIAGEM/A] Polo passivo vazio -- abortando GIGS para {numero_processo}")
                 return False, None
 
-            for obs in citacao_a['gigs_obs']:
-                try:
-                    criar_gigs(driver, "1", "Bianca", obs)
-                except Exception as e:
-                    print(f"[TRIAGEM/A] ❌ Erro ao criar GIGS ({obs}): {e}")
+            _registrar_citacao_triagem(driver, citacao_a, "TRIAGEM/A", id_processo=id_processo)
 
             status_msg = "Sem aud (pula marcacao) - despachado (ato_vpp)?" if pular_marcacao else "Sem aud - marcado e despachado (ato_vpp)?"
             status_msg_padrao = "Sem aud (pula marcacao) - despachado (ato_unap)?" if pular_marcacao else "Sem aud - marcado e despachado (ato_unap)?"
@@ -1758,7 +2050,7 @@ def acao_bucket_a(
                 print(f"[TRIAGEM/A] ❌ Nao foi possivel abrir/usar aba retificar")
                 return False, None
 
-            res_aud = _marcar_aud(driver, numero_formatado, rito, aba_retificar)
+            res_aud = _marcar_aud(driver, numero_formatado, rito, aba_retificar, id_processo=id_processo)
             marcou_aud = res_aud[0] if isinstance(res_aud, tuple) else bool(res_aud)
             data_designada = res_aud[1] if isinstance(res_aud, tuple) else None
             _print_saida_funcao(f"_marcar_aud[{numero_processo}]", marcou_aud)
@@ -1769,9 +2061,11 @@ def acao_bucket_a(
                 processo_info['data_audiencia'] = data_designada
 
             try:
-                if aba_retificar in getattr(driver, 'window_handles', []):
+                if aba_retificar == _SENTINEL_API_100:
+                    remarcar_100_pos_aud(driver, id_processo=id_processo)
+                elif aba_retificar in getattr(driver, 'window_handles', []):
                     driver.switch_to.window(aba_retificar)
-                    remarcar_100_pos_aud(driver)
+                    remarcar_100_pos_aud(driver, id_processo=id_processo)
                     driver.close()
             except Exception as e:
                 print(f"[TRIAGEM/A] ⚠ Erro ao finalizar retificar: {e}")
@@ -1792,11 +2086,7 @@ def acao_bucket_a(
             print(f"[TRIAGEM/A] Polo passivo vazio apos triagem -- abortando GIGS para {numero_processo}")
             return False, None
 
-        for obs in citacao_a2['gigs_obs']:
-            try:
-                criar_gigs(driver, "1", "Bianca", obs)
-            except Exception as e:
-                print(f"[TRIAGEM/A] ❌ Erro ao criar GIGS pos-aud ({obs}): {e}")
+        _registrar_citacao_triagem(driver, citacao_a2, "TRIAGEM/A", id_processo=id_processo)
 
         ok_100 = False
         if _usa_padrao_novo(processo_info, numero_processo):
@@ -1845,11 +2135,7 @@ def acao_bucket_b(
             print(f"[TRIAGEM/B] Polo passivo vazio -- abortando GIGS para {numero_processo}")
             return False, None
 
-        for obs in citacao_b['gigs_obs']:
-            try:
-                criar_gigs(driver, "1", "Bianca", obs)
-            except Exception as e:
-                print(f"[TRIAGEM/B] ❌ Erro ao criar GIGS ({obs}): {e}")
+        _registrar_citacao_triagem(driver, citacao_b, "TRIAGEM/B", id_processo=processo_info.get('id_processo'))
 
         if _usa_padrao_novo(processo_info, numero_processo):
             try:
@@ -1894,11 +2180,7 @@ def acao_bucket_c(
 
         # Fluxo obrigatorio: despacho (ato_vpp) + funcao citacao (GIGS).
         if _usa_padrao_novo(processo_info, numero_processo):
-            for obs in citacao_c.get('gigs_obs') or []:
-                try:
-                    criar_gigs(driver, "1", "Bianca", obs)
-                except Exception as e:
-                    print(f"[TRIAGEM/C] ❌ Erro ao criar GIGS ({obs}): {e}")
+            _registrar_citacao_triagem(driver, citacao_c, "TRIAGEM/C", id_processo=processo_info.get('id_processo'))
             try:
                 from atos.wrappers_ato import ato_vpp
                 print(f"[TRIAGEM/C] Executando ato_vpp (seg/ter/sex) para {numero_processo}")

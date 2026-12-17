@@ -463,7 +463,6 @@ def make_comunicacao_wrapper(
             not _em_aquecimento
             and (not coleta_conteudo or _tem_conteudo_api)
             and (not inserir_conteudo or _tem_conteudo_api)
-            and not _pjdp_ativo_api
             and (not _trocar_modelo_api or bool(_modelo_troca_api))
             and (destinatarios_override is None or bool(_destinatarios_api))
             and (_polo_api is not None or bool(_destinatarios_api))

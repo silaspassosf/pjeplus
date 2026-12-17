@@ -12,6 +12,8 @@ from Fix.variaveis import PjeApiClient, session_from_driver
 _FALHA_CITACAO = {
     'gigs_obs': [],
     'pec_wrappers': [],
+    'partes_domicilio': [],
+    'pec_domicilio_modelo': None,
     'com_domicilio': 0,
     'sem_domicilio': 0,
     'total': 0,
@@ -104,20 +106,22 @@ def def_citacao(driver: Any, processo_info: Dict) -> Dict:
 
     com_dom = 0
     sem_dom = 0
+    partes_dom = []
 
     for parte in passivos:
         nome_p = parte.get('nome', '').strip()
-        dom_flag_raw = parte.get('domicilioEletronico') or parte.get('possuiDomicilioEletronico')
-        if dom_flag_raw is True:
-            print(f"[TRIAGEM/CITACAO] Parte '{nome_p}': dom. eletronico detectado via flag inline")
-            com_dom += 1
-            continue
-
         id_parte = str(
             parte.get('id') or parte.get('idParte') or
             parte.get('idParticipante') or ''
         )
         id_pessoa = str(parte.get('idPessoa') or '')
+
+        dom_flag_raw = parte.get('domicilioEletronico') or parte.get('possuiDomicilioEletronico')
+        if dom_flag_raw is True:
+            print(f"[TRIAGEM/CITACAO] Parte '{nome_p}': dom. eletronico detectado via flag inline")
+            com_dom += 1
+            partes_dom.append({'id': id_parte, 'idPessoa': id_pessoa, 'nome': nome_p})
+            continue
 
         dom_flag = None
         if id_parte:
@@ -130,12 +134,17 @@ def def_citacao(driver: Any, processo_info: Dict) -> Dict:
         if dom_flag is True:
             print(f"[TRIAGEM/CITACAO] Parte '{nome_p}' (idParte={id_parte}, idPessoa={id_pessoa}): dom. eletronico HABILITADO")
             com_dom += 1
+            partes_dom.append({'id': id_parte, 'idPessoa': id_pessoa, 'nome': nome_p})
         else:
             print(f"[TRIAGEM/CITACAO] Parte '{nome_p}' (idParte={id_parte}, idPessoa={id_pessoa}): dom. eletronico NAO habilitado ({dom_flag})")
             sem_dom += 1
 
     dia_sem = _dia_semana_audiencia(driver, processo_info)
     is_seg_ter_sex = dia_sem in (0, 1, 4)
+    if is_seg_ter_sex:
+        pec_dom_modelo = 'vord.' if base == 'ord' else 'v.sum'
+    else:
+        pec_dom_modelo = 'zordd' if base == 'ord' else 'zsumd'
 
     if is_seg_ter_sex:
         if com_dom >= 1:
@@ -171,6 +180,8 @@ def def_citacao(driver: Any, processo_info: Dict) -> Dict:
     return {
         'gigs_obs': gigs_obs,
         'pec_wrappers': pec_list,
+        'partes_domicilio': partes_dom,
+        'pec_domicilio_modelo': pec_dom_modelo if com_dom > 0 else None,
         'com_domicilio': com_dom,
         'sem_domicilio': sem_dom,
         'total': total,

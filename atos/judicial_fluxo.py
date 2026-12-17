@@ -629,7 +629,7 @@ def ato_judicial(
                 logger.error(f'[ATO][COLETA] Erro na coleta de conteúdo: {e} — prosseguindo')
 
         _api_gravou_minuta = False
-        if modelo_nome:
+        if modelo_nome or conclusao_tipo:
             # Via API-first quando não há CKEditor/coleta sem suporte à API.
             # Assinar envia à tarefa correspondente, sem repetir após falha ambígua.
             _via_api_opt = kwargs.get('via_api', None)
@@ -669,6 +669,16 @@ def ato_judicial(
                             atribuir_visibilidade_autor=atribuir_visibilidade_autor,
                             assinar=Assinar,
                         )
+                        if res_api and res_api.get('ja_em_assinatura'):
+                            dur_api = time.time() - timing_inicio
+                            logger.info(
+                                '[ATO][API-FIRST] Processo já está em tarefa de assinatura (%s %s) — ato cumprido sem nova minuta (%.2fs)',
+                                res_api.get('id_tarefa'),
+                                res_api.get('nome_tarefa'),
+                                dur_api,
+                            )
+                            log_fim('ATO', {'status': 'ja_em_assinatura_api', 'tempo': f'{dur_api:.3f}s'})
+                            return True, False
                         if res_api and not res_api.get('ok') and res_api.get('minuta_salva'):
                             logger.error('[ATO][API-FIRST] Minuta %s salva, mas envio à assinatura não confirmado: %s — sem fallback automático',
                                          res_api.get('id_documento'), res_api.get('erro_assinatura'))
@@ -748,10 +758,10 @@ def ato_judicial(
                         return False, False
                     logger.warning('[ATO][API-FIRST] Fallback para DOM (%s: %s)', type(e_api).__name__, e_api)
 
-            logger.info(f'[ATO] Executando fluxo CLS com modelo: {modelo_nome}')
+            logger.info(f'[ATO] Executando fluxo CLS com modelo: {modelo_nome or "(sem modelo)"}')
 
             if not conclusao_tipo:
-                logger.error('[ATO] conclusao_tipo é obrigatório quando modelo_nome é fornecido!')
+                logger.error('[ATO] conclusao_tipo é obrigatório para executar o fluxo CLS!')
                 return False, False
 
             _api_moveu = bool(getattr(driver, '_pje_api_moveu_para_elaborar', None))
@@ -806,7 +816,9 @@ def ato_judicial(
                     logger.error(f'[ATO][DESCRICAO]  Erro ao preencher descrição: {e}')
 
             espera.ate_aparecer(driver, SEL_EDITOR_FALLBACKS, teto=10)
-            if _api_gravou_minuta:
+            if not modelo_nome:
+                logger.info('[ATO][MODELO] Sem modelo informado — mantendo editor vazio')
+            elif _api_gravou_minuta:
                 logger.info(
                     '[ATO][MODELO] API já gravou o modelo "%s" na minuta antes do fallback — pulando reinserção para evitar duplicação',
                     modelo_nome,

@@ -52,6 +52,45 @@ def ato_pesquisas(driver: Any, debug: bool = False, gigs: Any = None, **kwargs: 
         return False, False
 
 
+def ato_idpjgeral(driver: Any, debug: bool = False, gigs: Any = None, **kwargs: Any) -> Tuple[bool, bool]:
+    """Ato de IDPJ geral: igual a ato_pesquisas (BACEN + sigilo + visibilidade), mas sem modelo inserido."""
+    try:
+        try:
+            btn_iniciar = espera.elemento(driver, "button[aria-label*='Iniciar a execução'], button[mattooltip*='Iniciar a execução']", teto=1)
+            if btn_iniciar and getattr(btn_iniciar, 'is_displayed', lambda: True)() and getattr(btn_iniciar, 'is_enabled', lambda: True)():
+                safe_click(driver, btn_iniciar)
+                espera.assentar(driver, 1)
+        except Exception:
+            pass
+
+        params = dict(kwargs)
+        params.setdefault('sigilo', True)
+        params.setdefault('atribuir_visibilidade_autor', True)
+        params.setdefault('descricao', 'IDPJ Geral')
+        params.setdefault('intimar', False)
+
+        sucesso, sigilo_ativado = ato_judicial(
+            driver,
+            conclusao_tipo='BACEN',
+            modelo_nome=None,
+            prazo=30,
+            marcar_pec=False,
+            movimento='bloqueio',
+            gigs=gigs,
+            marcar_primeiro_destinatario=True,
+            debug=debug,
+            **params
+        )
+        return sucesso, sigilo_ativado
+    except Exception as e:
+        logger.error(f"[JUDICIAL][IDPJGERAL] Erro: {e}")
+        try:
+            driver.save_screenshot('erro_ato_idpjgeral.png')
+        except Exception:
+            pass
+        return False, False
+
+
 def ato_pesqliq(driver: Any, debug: bool = False, gigs: Any = None, **kwargs: Any) -> Tuple[bool, bool]:
     """Ato de pesquisas na liquidação (Homologação de Cálculos / xsbacen): sigilo + visibilidade autor."""
     try:

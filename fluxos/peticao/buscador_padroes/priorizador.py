@@ -63,6 +63,7 @@ _TERMOS_GENERICOS_COBERTURA = {
     "sentenca",
     "analise",
     "apagar",
+    "execucao_direta",
     "pericias",
     "recurso",
     "diretos",

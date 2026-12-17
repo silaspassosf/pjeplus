@@ -464,7 +464,7 @@ ato_presc = make_ato_wrapper(
     modelo_nome='ao-in',
     prazo=8,
     marcar_pec=True,
-    movimento='7595',
+    movimento='(196),(595)',
     gigs=None,
     marcar_primeiro_destinatario=False,
     descricao='Prescrição Intercorrente'
@@ -657,7 +657,7 @@ ato_agpinter = make_ato_wrapper(
     modelo_nome='o interloc',
     prazo=8,
     marcar_pec=False,
-    movimento=None,
+    movimento='(7154),(804),polo ativo',
     gigs=None,
     marcar_primeiro_destinatario=False,
     descricao='Não-Recebimento de agravo de Petição'
@@ -968,6 +968,17 @@ ato_escl_encerra = make_ato_wrapper(
     descricao='Conhecimento - Ciência esclarecimentos - ENCERRADA A INSTRUÇÃO',
 )
 
+ato_encerra = make_ato_wrapper(
+    conclusao_tipo='Despacho',
+    modelo_nome='encerrada a i',
+    prazo=2,
+    marcar_pec=False,
+    movimento=None,
+    gigs=None,
+    marcar_primeiro_destinatario=False,
+    descricao='Ciência esclarecimentos - Encerramento',
+)
+
 ato_penh_veic = make_ato_wrapper(
     conclusao_tipo='Despacho',
     modelo_nome='defere penhora de ve',
@@ -1078,6 +1089,17 @@ ato_jucesp_idpj = make_ato_wrapper(
     gigs=None,
     marcar_primeiro_destinatario=True,
     descricao='Execução - apresentar ficha JUCESP simplificada para IDPJ',
+)
+
+ato_jucesp = make_ato_wrapper(
+    conclusao_tipo='Despacho',
+    modelo_nome='jucesp si',
+    prazo=5,
+    marcar_pec=False,
+    movimento=None,
+    gigs=None,
+    marcar_primeiro_destinatario=True,
+    descricao='apresentar ficha jucesp',
 )
 
 ato_ag_oficio30 = make_ato_wrapper(
@@ -1267,6 +1289,17 @@ ato_exti_acordo = make_ato_wrapper(
     descricao='3ª VTZS - L - Extinção reputa cumprido acordo',
 )
 
+ato_extiacordo = make_ato_wrapper(
+    conclusao_tipo='Extinção',
+    modelo_nome='extacor',
+    prazo=8,
+    marcar_pec=False,
+    movimento='(196),(7635)',
+    gigs=None,
+    marcar_primeiro_destinatario=False,
+    descricao='Extinto acordo',
+)
+
 ato_menos1ano = make_ato_wrapper(
     conclusao_tipo='Despacho',
     modelo_nome='menos de um ano',
@@ -1427,6 +1460,18 @@ ato_xpacopad = make_ato_wrapper(
     marcar_primeiro_destinatario=False,
     sigilo=False,
     descricao='xpacopad Acordo padrão',
+)
+
+ato_de_hte = make_ato_wrapper(
+    conclusao_tipo='Sentença',
+    modelo_nome='de hte',
+    prazo=None,
+    marcar_pec=False,
+    movimento=None,
+    gigs=None,
+    marcar_primeiro_destinatario=False,
+    sigilo=False,
+    descricao='Sentença Homologação HTE',
 )
 
 # --- Conhecimento ---

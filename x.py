@@ -102,14 +102,7 @@ def _aguardar_sessao_ativa(driver, timeout: int = 60) -> bool:
 
 
 def _criar_driver_headless(driver_type: DriverType, vt_mode: bool, forcar_login: bool = False) -> Optional[Any]:
-    """Cria driver headless e autentica via cookies ou login_cpf (OTP no terminal)."""
-    if vt_mode:
-        logger.error(
-            "[HEADLESS] VT_HEADLESS (modo convidado) nao pode carregar cookies_sessoes/ "
-            "nem usar credenciais do Windows Credential Manager do dono. Use VT_VISIBLE para login manual."
-        )
-        return None
-
+    """Cria driver headless (PC ou VT) e autentica via cookies ou login_cpf (OTP no terminal)."""
     from Fix.utils import salvar_cookies_sessao, verificar_e_aplicar_cookies
 
     driver_hl = None
@@ -118,6 +111,7 @@ def _criar_driver_headless(driver_type: DriverType, vt_mode: bool, forcar_login:
         if not driver_hl:
             logger.error("[HEADLESS] Falha ao criar driver headless.")
             return None
+        setattr(driver_hl, "_driver_type", driver_type.value)
 
         if not forcar_login and verificar_e_aplicar_cookies(driver_hl):
             if _aguardar_sessao_ativa(driver_hl, timeout=10):
@@ -145,6 +139,29 @@ def _criar_driver_headless(driver_type: DriverType, vt_mode: bool, forcar_login:
                 finalizar_driver_fix(driver_hl)
             except Exception:
                 pass
+        return None
+
+
+def _criar_driver_visivel_login_auto(driver_type: DriverType, forcar_login: bool = False) -> Optional[Any]:
+    """Cria driver VISÍVEL com login automático (cookies/login_cpf) para 1ª assinatura de fluxo headless."""
+    vt_mode = driver_type in (DriverType.VT_VISIBLE, DriverType.VT_HEADLESS)
+    try:
+        driver = criar_driver_vt(headless=False) if vt_mode else criar_driver_pc(headless=False)
+        if not driver:
+            logger.error("ERRO em _criar_driver_visivel_login_auto: falha ao criar driver visivel")
+            return None
+        if not login_cpf(driver, forcar=forcar_login):
+            logger.warning("[LOGIN] login_cpf nao concluiu no driver visivel — aguardando login manual...")
+            if not _aguardar_login_manual(driver, salvar_cookies=True):
+                finalizar_driver_fix(driver)
+                return None
+        if not _aguardar_sessao_ativa(driver):
+            if not _aguardar_login_manual(driver, salvar_cookies=True):
+                finalizar_driver_fix(driver)
+                return None
+        return driver
+    except Exception as e:
+        logger.error("ERRO em _criar_driver_visivel_login_auto: %s: %s", type(e).__name__, e)
         return None
 
 
@@ -536,6 +553,70 @@ def executar_pec_aquecimento_assinatura(
     return resultado
 
 
+def executar_assinar_pec_pendente(driver, driver_type: Optional[DriverType] = None, log_atual: Optional[str] = None) -> Dict[str, Any]:
+    """Fluxo L — Corretor: assina rascunhos PEC (pec_ + assinar=True) do último log PEC."""
+    from fluxos.pec.assinar_pendentes import executar_assinar_pec_pendentes
+
+    return _executar_fluxo(
+        "Assinar_PEC_Pendente",
+        lambda d: executar_assinar_pec_pendentes(d, driver_type=driver_type, log_atual=log_atual),
+        driver,
+        normalizar=False,
+    )
+
+
+def executar_conferir_esclarecimentos(driver, log_atual: Optional[str] = None) -> Dict[str, Any]:
+    """Fluxo M — Conferência: processos com petição de Esclarecimentos periciais desde ontem -> comentário GIGS."""
+    from fluxos.peticao.conferir_esclarecimentos import (
+        executar_conferir_esclarecimentos as _rodar_conferir_esclarecimentos,
+    )
+
+    return _executar_fluxo(
+        "Conferir_Esclarecimentos",
+        lambda d: _rodar_conferir_esclarecimentos(d, ignorar_caminho=log_atual),
+        driver,
+        normalizar=False,
+    )
+
+
+def executar_conferir_habilitacao(driver, log_atual: Optional[str] = None) -> Dict[str, Any]:
+    """Fluxo N — Conferência: petições Habilitação desde ontem -> remove chips DOM e lembrete se passivo já tem advogado."""
+    from fluxos.peticao.conferir_habilitacao import (
+        executar_conferir_habilitacao as _rodar_conferir_habilitacao,
+    )
+
+    desde_env = os.environ.get("PJEPLUS_CONF_DESDE")
+    desde = None
+    if desde_env:
+        for fmt in ("%Y-%m-%d", "%d/%m/%Y"):
+            try:
+                desde = datetime.strptime(desde_env.strip(), fmt).date()
+                break
+            except ValueError:
+                continue
+
+    return _executar_fluxo(
+        "Conferir_Habilitacao",
+        lambda d: _rodar_conferir_habilitacao(d, desde=desde, ignorar_caminho=log_atual),
+        driver,
+        normalizar=False,
+    )
+
+
+def executar_limpar_gigs_peticao(driver) -> Dict[str, Any]:
+    """Fluxo O — Limpa exclusivamente GIGS 'pet - apagar' e 'Analise - sem filtro reconhecido' via API."""
+    from fluxos.peticao.limpar_gigs_peticao import (
+        executar_limpar_gigs_peticao as _rodar_limpar_gigs_peticao,
+    )
+
+    return _executar_fluxo(
+        "Limpar_GIGS_Peticao",
+        lambda d: _rodar_limpar_gigs_peticao(d),
+        driver,
+        normalizar=False,
+    )
+
+
 def executar_pec(driver, filtro_d1: bool = True, data_minima: Optional[str] = None) -> Dict[str, Any]:
     """PEC isolado via API modular."""
     def _fluxo(d):
@@ -747,6 +828,10 @@ _OPCOES_FLUXO = (
     ("I", "Citação"),
     ("J", "Chip Advogado impedido de Atuar (CHIPADV)"),
     ("K", "Atualização Rápida (PJe-Calc)"),
+    ("L", "Assinar PEC Pendente (corretor do último log PEC)"),
+    ("M", "Conferir Esclarecimentos (petições desde ontem -> comentário GIGS)"),
+    ("N", "Conferir Habilitação (polo passivo c/ adv -> limpar chips DOM e lembrete)"),
+    ("O", "Limpar GIGS Petição (apaga apenas 'pet - apagar' e 'Analise - sem filtro reconhecido')"),
     ("P", "Petição DRY RUN (só lê o escaninho e mostra as regras)"),
 )
 
@@ -895,6 +980,10 @@ FLOW_HANDLERS = {
     "I": executar_citacao,
     "J": executar_chipadv,
     "K": executar_atualizacao_rapida_fluxo,
+    "L": executar_assinar_pec_pendente,
+    "M": executar_conferir_esclarecimentos,
+    "N": executar_conferir_habilitacao,
+    "O": executar_limpar_gigs_peticao,
 }
 
 
@@ -906,7 +995,7 @@ def _menu_proximo_fluxo() -> Optional[str]:
     return menu_execucao()
 
 
-def _executar_um_fluxo(driver, fluxo: str, driver_type) -> dict:
+def _executar_um_fluxo(driver, fluxo: str, driver_type, log_atual: Optional[str] = None) -> dict:
     handler = FLOW_HANDLERS.get(fluxo)
     if not handler:
         raise ValueError(f"Fluxo invalido: {fluxo}")
@@ -915,6 +1004,12 @@ def _executar_um_fluxo(driver, fluxo: str, driver_type) -> dict:
         return executar_bloco_completo(driver, driver_type=driver_type)
     if fluxo == "J":
         return executar_chipadv(driver, driver_type=driver_type)
+    if fluxo == "L":
+        return executar_assinar_pec_pendente(driver, driver_type=driver_type, log_atual=log_atual)
+    if fluxo == "M":
+        return executar_conferir_esclarecimentos(driver, log_atual=log_atual)
+    if fluxo == "N":
+        return executar_conferir_habilitacao(driver, log_atual=log_atual)
 
     resultado = handler(driver)
     # Recupera sessão/driver (acesso-negado, RESTART_PEC, crash ou falha imediata <2s);
@@ -950,14 +1045,9 @@ def _executar_um_fluxo(driver, fluxo: str, driver_type) -> dict:
                 pass
             if driver_type == DriverType.VT_VISIBLE:
                 ok = login_manual(driver, usar_credenciais=False, usar_cookies=False) and _aguardar_sessao_ativa(driver)
-            elif driver_type == DriverType.VT_HEADLESS:
-                logger.error(
-                    "[LOGIN] VT_HEADLESS (modo convidado) nao pode usar credenciais/cookies do dono na recuperacao."
-                )
-                ok = False
             else:
                 ok = login_cpf(driver, forcar=True) and _aguardar_sessao_ativa(driver)
-            if not ok and driver_type != DriverType.VT_HEADLESS:
+            if not ok and driver_type not in (DriverType.PC_HEADLESS, DriverType.VT_HEADLESS):
                 ok = _aguardar_login_manual(driver, salvar_cookies=(driver_type != DriverType.VT_VISIBLE))
             if ok:
                 resultado = handler(driver)
@@ -994,7 +1084,11 @@ def main():
         log_file, tee_output = configurar_logging(driver_type, debug=debug_mode)
         logger.info("ORQUESTRADOR UNIFICADO PJEPlus | %s | %s | log=%s", datetime.now().strftime("%d/%m/%Y %H:%M:%S"), driver_type.value, log_file)
 
-        driver = criar_e_logar_driver(driver_type)
+        if fluxo == "L" and driver_type in (DriverType.PC_HEADLESS, DriverType.VT_HEADLESS):
+            logger.info("[ASSINAR_PEC] Fluxo L em modo %s: iniciando 1º driver VISÍVEL para confirmação de assinatura...", driver_type.value)
+            driver = _criar_driver_visivel_login_auto(driver_type)
+        else:
+            driver = criar_e_logar_driver(driver_type)
         if not driver:
             logger.error("ERRO em main: falha ao inicializar driver/logar")
             return
@@ -1002,7 +1096,7 @@ def main():
         while fluxo:
             inicio = datetime.now()
             logger.info("── fluxo: %s ──", fluxo)
-            resultado = _executar_um_fluxo(driver, fluxo, driver_type)
+            resultado = _executar_um_fluxo(driver, fluxo, driver_type, log_atual=log_file)
             if isinstance(resultado, dict):
                 driver_novo = resultado.pop("_driver", None)
                 if driver_novo is not None:

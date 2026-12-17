@@ -44,8 +44,109 @@ def _tentar_otp_automatico(driver: Any, timeout_fechar: float = 20.0, log=None) 
         log('[COMUNICACAO][OTP_AUTO] Codigo TOTP enviado — aguardando dialog fechar...')
         return bool(aguardar_renderizacao_nativa(driver, 'mat-dialog-container', modo='sumir', timeout=timeout_fechar))
     except Exception as e:
-        log(f'[COMUNICACAO][OTP_AUTO] Falha ao preencher OTP: {e}')
+        log('[COMUNICACAO][OTP_AUTO] Falha ao preencher OTP: %s' % e)
         return False
+
+
+def _assinar_aquecimento_vt_headless(driver: Any, timeout_fechar: float = 20.0, log=None) -> bool:
+    """No aquecimento PEC em vt_headless, seleciona 'Autorizar todas as assinaturas durante esta sessão.' e envia o OTP digitado no terminal."""
+    if log is None:
+        def log(_msg):
+            return None
+
+    page = getattr(driver, 'page', None)
+
+    # 1. Selecionar radio value="0" ("Autorizar todas as assinaturas durante esta sessão.")
+    radio_marcado = False
+    try:
+        if page is not None:
+            loc_label = page.locator(
+                'mat-dialog-container mat-radio-button:has(input[type="radio"][value="0"]) label.mat-radio-label, '
+                'mat-dialog-container mat-radio-button:has-text("Autorizar todas as assinaturas durante esta sessão") label.mat-radio-label'
+            ).first
+            loc_input = page.locator('mat-dialog-container input[type="radio"][value="0"]').first
+            try:
+                if loc_input.count() > 0 and loc_input.is_checked():
+                    radio_marcado = True
+            except Exception:
+                pass
+            if not radio_marcado:
+                try:
+                    loc_label.click(timeout=5000)
+                    radio_marcado = True
+                except Exception:
+                    if loc_input.count() > 0:
+                        loc_input.click(force=True, timeout=5000)
+                        radio_marcado = True
+        if not radio_marcado:
+            _radio = esperar_elemento(
+                driver,
+                'mat-dialog-container input[type="radio"][value="0"]',
+                timeout=4,
+            ) or esperar_elemento(driver, 'input[type="radio"][value="0"]', timeout=3)
+            if _radio:
+                scroll_to_element_safe(driver, _radio)
+                safe_click_no_scroll(driver, _radio)
+                radio_marcado = True
+    except Exception as e:
+        log(f'[COMUNICACAO][VT_HL] Erro ao selecionar radio value=0: {e}')
+
+    if radio_marcado:
+        log('[COMUNICACAO][VT_HL] Opcao "Autorizar todas as assinaturas durante esta sessao." (value=0) selecionada.')
+    else:
+        log('[COMUNICACAO][VT_HL][WARN] Nao foi possivel confirmar selecao do radio value=0 — prosseguindo com OTP.')
+
+    # 2. Solicitar OTP no terminal (mesma logica do login_cpf sem cookies) e confirmar
+    for tentativa in range(1, 4):
+        try:
+            codigo = input("\n[ASSINATURA] Digite o código de validação (OTP): ").strip()
+        except EOFError:
+            log('[COMUNICACAO][VT_HL][ERRO] Terminal sem entrada interativa (EOF) para digitar OTP.')
+            return False
+
+        if not codigo:
+            log('[COMUNICACAO][VT_HL][WARN] Codigo OTP vazio — cancelando tentativa.')
+            return False
+
+        try:
+            if page is not None:
+                campo = page.locator('input.codigo-otp').first
+                campo.fill('', timeout=5000)
+                campo.fill(codigo, timeout=5000)
+                btn = page.locator(
+                    'mat-dialog-container button[aria-label="Confirmar"], '
+                    'mat-dialog-container button:has-text("Confirmar"), '
+                    'mat-dialog-container button:has-text("Validar"), '
+                    'mat-dialog-container button:has-text("Assinar")'
+                ).first
+                try:
+                    btn.click(timeout=4000)
+                except Exception:
+                    campo.press('Enter')
+            else:
+                from Fix.core import preencher_campo
+                preencher_campo(driver, 'input.codigo-otp', codigo)
+                _btn_confirmar = esperar_elemento(
+                    driver,
+                    '//button[@aria-label="Confirmar" or .//span[normalize-space(text())="Confirmar"]]',
+                    timeout=4,
+                )
+                if _btn_confirmar:
+                    scroll_to_element_safe(driver, _btn_confirmar)
+                    safe_click_no_scroll(driver, _btn_confirmar)
+
+            log(f'[COMUNICACAO][VT_HL] Codigo OTP enviado (tentativa {tentativa}/3) — aguardando dialog fechar...')
+            if aguardar_renderizacao_nativa(driver, 'mat-dialog-container', modo='sumir', timeout=timeout_fechar):
+                log('[COMUNICACAO][VT_HL] Dialog fechado apos confirmacao por OTP no terminal.')
+                return True
+
+            if not espera.elemento(driver, 'input.codigo-otp', teto=1):
+                return True
+            log(f'[COMUNICACAO][VT_HL][WARN] Dialog ainda aberto apos tentativa {tentativa}/3 (OTP invalido ou expirado?).')
+        except Exception as e:
+            log(f'[COMUNICACAO][VT_HL][WARN] Falha ao enviar OTP (tentativa {tentativa}/3): {e}')
+
+    return False
 
 def _detectar_tipo_ato_para_modelo(driver, debug=False, log=None):
     if log is None:
@@ -1177,8 +1278,9 @@ def salvar_minuta_final(driver, sigilo, gigs_extra=None, debug=False, log=None, 
         except Exception:
             pass
 
+        _modo_vt_hl = getattr(driver, '_driver_type', None) == 'vt_headless'
         _stop_pin_watcher = None
-        if getattr(driver, '_pec_modo_aquecimento', False):
+        if getattr(driver, '_pec_modo_aquecimento', False) and not _modo_vt_hl:
             try:
                 from browser_quarantine.pjeoffice_pin import iniciar_watcher_pin_pjeoffice
                 _stop_pin_watcher = iniciar_watcher_pin_pjeoffice(timeout=180.0)
@@ -1207,67 +1309,84 @@ def salvar_minuta_final(driver, sigilo, gigs_extra=None, debug=False, log=None, 
             raise
 
         _TIMEOUT_VALIDACAO_MOVEL = 180
-        _dialog_apareceu = aguardar_renderizacao_nativa(driver, 'input.codigo-otp', 'aparecer', 3)
+        _teto_dialog = 8 if _modo_vt_hl else 3
+        _dialog_apareceu = aguardar_renderizacao_nativa(driver, 'input.codigo-otp', 'aparecer', _teto_dialog)
         dialog_movel = espera.elemento(driver, 'input.codigo-otp', teto=1) if _dialog_apareceu else None
 
         if dialog_movel:
             log('[COMUNICACAO] Dialog "Validacao por dispositivo movel" detectado.')
-            try:
-                from Fix.assinatura_cookies import cache_tem_cookies
-                _tem_cache = cache_tem_cookies()
-            except Exception:
-                _tem_cache = False
-
-            # Assinatura NUNCA usa o TOTP de login: 1a assinatura = usuario valida no navegador.
-            if _tem_cache:
-                log('[COMUNICACAO] Cache de assinatura com cookies — tentando reconfirmar via "Utilizar certificado digital nesta sessao"...')
-                _dialog_fechou_auto = False
+            if _modo_vt_hl:
+                log('[COMUNICACAO] Modo vt_headless — autorizando todas as assinaturas na sessao via OTP no terminal...')
+                if not _assinar_aquecimento_vt_headless(driver, log=log):
+                    log('[COMUNICACAO][ERRO] Assinatura vt_headless via OTP no terminal nao confirmada.')
+                    log('Comunicacao processual finalizada.')
+                    return False
+            else:
                 try:
-                    _radio = esperar_elemento(
-                        driver,
-                        'mat-dialog-container input[type="radio"][value="2"]',
-                        timeout=4
-                    )
-                    if _radio:
-                        scroll_to_element_safe(driver, _radio)
-                        safe_click_no_scroll(driver, _radio)
-                        log('[COMUNICACAO] Radio "Utilizar certificado digital nesta sessao" clicado (value=2).')
-                    else:
-                        _radio_fb = esperar_elemento(
-                            driver,
-                            'input[type="radio"][value="2"]',
-                            timeout=3
-                        )
-                        if _radio_fb:
-                            safe_click_no_scroll(driver, _radio_fb)
-                            log('[COMUNICACAO] Radio clicado via fallback value=2.')
-                        else:
-                            log('[COMUNICACAO][WARN] Radio value=2 nao localizado — aguardando confirmacao manual.')
+                    from Fix.assinatura_cookies import cache_tem_cookies
+                    _tem_cache = cache_tem_cookies()
+                except Exception:
+                    _tem_cache = False
 
-                    _btn_confirmar = esperar_elemento(
-                        driver,
-                        '//button[@aria-label="Confirmar" or .//span[normalize-space(text())="Confirmar"]]',
-                        timeout=4
-                    )
-                    if _btn_confirmar:
-                        scroll_to_element_safe(driver, _btn_confirmar)
-                        safe_click_no_scroll(driver, _btn_confirmar)
-                        log('[COMUNICACAO] Botao Confirmar clicado — aguardando dialog fechar...')
-                        _dialog_fechou_auto = aguardar_renderizacao_nativa(
-                            driver, 'mat-dialog-container', modo='sumir', timeout=15
-                        )
-                        if _dialog_fechou_auto:
-                            log('[COMUNICACAO] Dialog fechou automaticamente apos reconfirmacao por sessao.')
-                        else:
-                            log('[COMUNICACAO][WARN] Dialog nao fechou em 15s apos Confirmar — pode precisar de acao manual.')
-                    else:
-                        log('[COMUNICACAO][WARN] Botao Confirmar nao localizado no dialog.')
-                except Exception as _e_auto:
-                    log(f'[COMUNICACAO][WARN] Erro na tentativa automatica de reconfirmacao: {_e_auto}')
+                # Assinatura NUNCA usa o TOTP de login: 1a assinatura = usuario valida no navegador.
+                if _tem_cache:
+                    log('[COMUNICACAO] Cache de assinatura com cookies — tentando reconfirmar via "Utilizar certificado digital nesta sessao"...')
                     _dialog_fechou_auto = False
+                    try:
+                        _radio = esperar_elemento(
+                            driver,
+                            'mat-dialog-container input[type="radio"][value="2"]',
+                            timeout=4
+                        )
+                        if _radio:
+                            scroll_to_element_safe(driver, _radio)
+                            safe_click_no_scroll(driver, _radio)
+                            log('[COMUNICACAO] Radio "Utilizar certificado digital nesta sessao" clicado (value=2).')
+                        else:
+                            _radio_fb = esperar_elemento(
+                                driver,
+                                'input[type="radio"][value="2"]',
+                                timeout=3
+                            )
+                            if _radio_fb:
+                                safe_click_no_scroll(driver, _radio_fb)
+                                log('[COMUNICACAO] Radio clicado via fallback value=2.')
+                            else:
+                                log('[COMUNICACAO][WARN] Radio value=2 nao localizado — aguardando confirmacao manual.')
 
-                if not _dialog_fechou_auto:
-                    log('[COMUNICACAO] Aguardando confirmacao manual do usuario (timeout 3 min)...')
+                        _btn_confirmar = esperar_elemento(
+                            driver,
+                            '//button[@aria-label="Confirmar" or .//span[normalize-space(text())="Confirmar"]]',
+                            timeout=4
+                        )
+                        if _btn_confirmar:
+                            scroll_to_element_safe(driver, _btn_confirmar)
+                            safe_click_no_scroll(driver, _btn_confirmar)
+                            log('[COMUNICACAO] Botao Confirmar clicado — aguardando dialog fechar...')
+                            _dialog_fechou_auto = aguardar_renderizacao_nativa(
+                                driver, 'mat-dialog-container', modo='sumir', timeout=15
+                            )
+                            if _dialog_fechou_auto:
+                                log('[COMUNICACAO] Dialog fechou automaticamente apos reconfirmacao por sessao.')
+                            else:
+                                log('[COMUNICACAO][WARN] Dialog nao fechou em 15s apos Confirmar — pode precisar de acao manual.')
+                        else:
+                            log('[COMUNICACAO][WARN] Botao Confirmar nao localizado no dialog.')
+                    except Exception as _e_auto:
+                        log(f'[COMUNICACAO][WARN] Erro na tentativa automatica de reconfirmacao: {_e_auto}')
+                        _dialog_fechou_auto = False
+
+                    if not _dialog_fechou_auto:
+                        log('[COMUNICACAO] Aguardando confirmacao manual do usuario (timeout 3 min)...')
+                        dialog_sumiu = aguardar_renderizacao_nativa(
+                            driver, 'mat-dialog-container', modo='sumir', timeout=_TIMEOUT_VALIDACAO_MOVEL
+                        )
+                        if not dialog_sumiu:
+                            log('[COMUNICACAO][ERRO] Timeout de 3 min aguardando autenticacao por dispositivo movel — assinatura nao confirmada.')
+                            log('Comunicacao processual finalizada.')
+                            return False
+                else:
+                    log('[COMUNICACAO] Sem cache de cookies (1a assinatura) — aguardando autenticacao do usuario...')
                     dialog_sumiu = aguardar_renderizacao_nativa(
                         driver, 'mat-dialog-container', modo='sumir', timeout=_TIMEOUT_VALIDACAO_MOVEL
                     )
@@ -1275,15 +1394,6 @@ def salvar_minuta_final(driver, sigilo, gigs_extra=None, debug=False, log=None, 
                         log('[COMUNICACAO][ERRO] Timeout de 3 min aguardando autenticacao por dispositivo movel — assinatura nao confirmada.')
                         log('Comunicacao processual finalizada.')
                         return False
-            else:
-                log('[COMUNICACAO] Sem cache de cookies (1a assinatura) — aguardando autenticacao do usuario...')
-                dialog_sumiu = aguardar_renderizacao_nativa(
-                    driver, 'mat-dialog-container', modo='sumir', timeout=_TIMEOUT_VALIDACAO_MOVEL
-                )
-                if not dialog_sumiu:
-                    log('[COMUNICACAO][ERRO] Timeout de 3 min aguardando autenticacao por dispositivo movel — assinatura nao confirmada.')
-                    log('Comunicacao processual finalizada.')
-                    return False
 
             log('[COMUNICACAO] Dialog de validacao movel fechado — verificando confirmacao...')
             try:

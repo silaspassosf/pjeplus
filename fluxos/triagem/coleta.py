@@ -67,15 +67,18 @@ def _ocr_via_pymupdf(
         import fitz  # noqa
         from PIL import Image  # noqa
 
+        import shutil as _shutil
+
         _tess_candidates = [
+            _shutil.which("tesseract"),
             r"C:\Program Files\Tesseract-OCR\tesseract.exe",
             r"C:\Program Files (x86)\Tesseract-OCR\tesseract.exe",
+            r"C:\Program Files\PDF24\tesseract\tesseract.exe",
             r"D:\Tesseract-OCR\tesseract.exe",
-            r"C:\Program Files (x86)\Tesseract-OCR\tesseract.exe",
         ]
         tess_exe = None
         for _c in _tess_candidates:
-            if _pl.Path(_c).exists():
+            if _c and _pl.Path(_c).exists():
                 tess_exe = _pl.Path(_c)
                 pytesseract.pytesseract.tesseract_cmd = str(tess_exe)
                 logger.debug("Tesseract encontrado em: %s", tess_exe)

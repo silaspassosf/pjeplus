@@ -5,6 +5,7 @@ from .judicial import (
     fluxo_cls,
     ato_judicial,
     ato_pesquisas,
+    ato_idpjgeral,
     make_ato_wrapper,
     idpj,
 )
@@ -44,6 +45,7 @@ from .wrappers_ato import (
     ato_fal,
     ato_parcela,
     ato_prev,
+    ato_jucesp,
 )
 
 from .wrappers_mov import (
@@ -93,6 +95,7 @@ __all__ = [
     'fluxo_cls',
     'ato_judicial',
     'ato_pesquisas',
+    'ato_idpjgeral',
     'make_ato_wrapper',
     'idpj',
     'comunicacao_judicial',
@@ -126,6 +129,7 @@ __all__ = [
     'ato_presc',
     'ato_fal',
     'ato_parcela',
+    'ato_jucesp',
     'ato_prev',
     'pec_bloqueio',
     'pec_decisao',

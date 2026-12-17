@@ -80,10 +80,63 @@ def _bloquear_recursos(context):
     )
 
 
+def _ativar_temp_local():
+    """Redireciona TEMP/TMP para <projeto>/temp/pw quando %TEMP% da maquina gera EPERM."""
+    global _pw_instancia, DOWNLOADS_TEMP
+    raiz_proj = os.path.dirname(RAIZ)
+    pw_tmp = os.path.join(raiz_proj, "temp", "pw")
+    os.makedirs(pw_tmp, exist_ok=True)
+    os.environ["TEMP"] = pw_tmp
+    os.environ["TMP"] = pw_tmp
+    DOWNLOADS_TEMP = os.path.join(pw_tmp, "pje-downloads")
+    os.makedirs(DOWNLOADS_TEMP, exist_ok=True)
+    if _pw_instancia is not None:
+        try:
+            _pw_instancia.stop()
+        except Exception:
+            pass
+        _pw_instancia = None
+    return pw_tmp
+
+
+def _iniciar_chromium(pw, headless, perfil, viewport_ctx):
+    """Inicia Chromium Playwright como fallback quando Firefox falha no SO (ex.: 0xC0000005)."""
+    args = ["--disable-blink-features=AutomationControlled"]
+    if perfil:
+        context_kw = dict(
+            headless=headless,
+            downloads_path=DOWNLOADS_TEMP,
+            accept_downloads=True,
+            args=args,
+        )
+        if viewport_ctx is not None:
+            context_kw["viewport"] = viewport_ctx
+        else:
+            context_kw["no_viewport"] = True
+        context = pw.chromium.launch_persistent_context(perfil, **context_kw)
+        browser = context.browser
+        pagina = context.pages[0] if context.pages else context.new_page()
+        return browser, context, pagina
+
+    browser = pw.chromium.launch(
+        headless=headless,
+        downloads_path=DOWNLOADS_TEMP,
+        args=args,
+    )
+    context_kw = dict(accept_downloads=True)
+    if viewport_ctx is not None:
+        context_kw["viewport"] = viewport_ctx
+    else:
+        context_kw["no_viewport"] = True
+    context = browser.new_context(**context_kw)
+    pagina = context.new_page()
+    return browser, context, pagina
+
+
 def criar_driver(headless=False, perfil=None, prefs_extra=None, cache=True,
                  bloquear_midia=False, viewport=(1920, 1080),
                  espera_navegacao="domcontentloaded", implicito=10):
-    """Cria um PWDriver Firefox. Base de todas as fabricas nomeadas."""
+    """Cria um PWDriver (Firefox padrão, com fallback automático para Chromium)."""
     global _pw_instancia
 
     prefs = dict(PREFS_BASE)
@@ -94,49 +147,76 @@ def criar_driver(headless=False, perfil=None, prefs_extra=None, cache=True,
     os.makedirs(DOWNLOADS, exist_ok=True)
     os.makedirs(DOWNLOADS_TEMP, exist_ok=True)
 
-    if _pw_instancia is None:
-        _pw_instancia = sync_playwright().start()
-    pw = _pw_instancia
     largura, altura = viewport
     viewport_ctx = {"width": largura, "height": altura} if headless else None
+    preferir_chromium = (os.environ.get("PJEPLUS_BROWSER") or "").strip().lower() in ("chromium", "chrome")
 
-    try:
-        if perfil:
-            context_kw = dict(
-                headless=headless,
-                firefox_user_prefs=prefs,
-                downloads_path=DOWNLOADS_TEMP,
-                accept_downloads=True,
-                user_agent=UA_PJE,
-            )
-            if viewport_ctx is not None:
-                context_kw["viewport"] = viewport_ctx
+    for tentativa in range(2):
+        if _pw_instancia is None:
+            _pw_instancia = sync_playwright().start()
+        pw = _pw_instancia
+
+        try:
+            if preferir_chromium:
+                browser, context, pagina = _iniciar_chromium(pw, headless, perfil, viewport_ctx)
+                break
+            if perfil:
+                context_kw = dict(
+                    headless=headless,
+                    firefox_user_prefs=prefs,
+                    downloads_path=DOWNLOADS_TEMP,
+                    accept_downloads=True,
+                    user_agent=UA_PJE,
+                )
+                if viewport_ctx is not None:
+                    context_kw["viewport"] = viewport_ctx
+                else:
+                    context_kw["no_viewport"] = True
+                context = pw.firefox.launch_persistent_context(
+                    perfil, **context_kw
+                )
+                browser = context.browser
+                pagina = context.pages[0] if context.pages else context.new_page()
             else:
-                context_kw["no_viewport"] = True
-            context = pw.firefox.launch_persistent_context(
-                perfil, **context_kw
-            )
-            browser = context.browser
-            pagina = context.pages[0] if context.pages else context.new_page()
-        else:
-            browser = pw.firefox.launch(
-                headless=headless,
-                firefox_user_prefs=prefs,
-                downloads_path=DOWNLOADS_TEMP,
-            )
-            context_kw = dict(
-                user_agent=UA_PJE,
-                accept_downloads=True,
-            )
-            if viewport_ctx is not None:
-                context_kw["viewport"] = viewport_ctx
-            else:
-                context_kw["no_viewport"] = True
-            context = browser.new_context(**context_kw)
-            pagina = context.new_page()
-    except Exception as e:
-        logger.error("criar_driver: falha ao iniciar Firefox Playwright: %s", e)
-        return None
+                browser = pw.firefox.launch(
+                    headless=headless,
+                    firefox_user_prefs=prefs,
+                    downloads_path=DOWNLOADS_TEMP,
+                )
+                context_kw = dict(
+                    user_agent=UA_PJE,
+                    accept_downloads=True,
+                )
+                if viewport_ctx is not None:
+                    context_kw["viewport"] = viewport_ctx
+                else:
+                    context_kw["no_viewport"] = True
+                context = browser.new_context(**context_kw)
+                pagina = context.new_page()
+            break
+        except Exception as e:
+            msg = str(e)
+            if tentativa == 0 and ("EPERM" in msg or "mkdtemp" in msg):
+                pw_tmp = _ativar_temp_local()
+                logger.warning(
+                    "criar_driver: EPERM em TEMP do sistema; redirecionando TEMP/TMP para %s e tentando novamente.",
+                    pw_tmp,
+                )
+                continue
+            if not preferir_chromium:
+                logger.warning(
+                    "criar_driver: Firefox Playwright falhou (%s); tentando fallback Chromium...",
+                    msg.splitlines()[0] if msg else e,
+                )
+                try:
+                    browser, context, pagina = _iniciar_chromium(pw, headless, perfil, viewport_ctx)
+                    logger.info("criar_driver: Chromium Playwright iniciado com sucesso (fallback).")
+                    break
+                except Exception as e_cr:
+                    logger.error("criar_driver: fallback Chromium tambem falhou: %s", e_cr)
+                    return None
+            logger.error("criar_driver: falha ao iniciar browser Playwright: %s", e)
+            return None
 
     if bloquear_midia:
         _bloquear_recursos(context)

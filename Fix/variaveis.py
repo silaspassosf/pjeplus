@@ -163,13 +163,41 @@ class PjeApiClient:
             return None
         return r.json()
 
-    def pericias(self, id_processo: str) -> Optional[Dict[str, Any]]:
-        url = self._url(f"/pje-comum-api/api/pericias")
-        params = {'idProcesso': id_processo}
-        r = self.sess.get(url, params=params, timeout=15)
+    def pericias(self, id_processo: str) -> Optional[List[Dict[str, Any]]]:
+        """Lista perícias do processo via GET /pje-comum-api/api/processos/id/{id}/pericias."""
+        if not id_processo:
+            return None
+        url = self._url(f"/pje-comum-api/api/processos/id/{id_processo}/pericias")
+        r = self.sess.get(url, timeout=15)
         if not r.ok:
             return None
-        return r.json()
+        dados = r.json()
+        if isinstance(dados, list):
+            return dados
+        if isinstance(dados, dict):
+            for chave in ('resultado', 'content'):
+                valor = dados.get(chave)
+                if isinstance(valor, list):
+                    return valor
+        return []
+
+    def finalizar_pericia(
+        self,
+        id_processo: str,
+        id_pericia: Union[str, int],
+        dados_contato_partes: Optional[List[Any]] = None,
+        timeout: int = 15,
+    ) -> GatewayResult:
+        """Finaliza uma perícia via PATCH /pje-comum-api/api/processos/id/{id}/pericias/{idPericia}."""
+        body = {
+            "dadosContatoPartes": list(dados_contato_partes) if dados_contato_partes else [],
+            "situacao": {"codigo": "F"},
+        }
+        return self.gateway_patch(
+            f"/pje-comum-api/api/processos/id/{id_processo}/pericias/{id_pericia}",
+            json_data=body,
+            timeout=timeout,
+        )
 
     def atividades_gigs(self, id_processo: str) -> Optional[List[Dict[str, Any]]]:
         """Obtém atividades GIGS do processo via API."""

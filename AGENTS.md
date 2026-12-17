@@ -40,6 +40,9 @@ Objetivo: entregar edições reais rápido, sem loop de exploração.
   4. Criar e enviar a tag de release correspondente (`git tag v<versao> && git push origin v<versao>`) para disparar o GitHub Actions (`release.yml`) e publicar `robopje.user.js` no GitHub Release.
   - Não considerar a alteração em `RoboPJE/` concluída sem bump + validação + commit + push + tag de release.
 
+## Subagentes de pesquisa
+- Sempre que delegar pesquisa ou exploração de código via `invoke_subagent`, usar um modelo menor (`Model: "flash"` para pesquisas gerais ou `"flash_lite"` para buscas simples/rápidas), reservando o modelo principal para síntese, planejamento e edição.
+
 ## Estilo
 - Português do Brasil, direto, sem preâmbulo.
 - Nada de "vou analisar" sem ação na sequência.

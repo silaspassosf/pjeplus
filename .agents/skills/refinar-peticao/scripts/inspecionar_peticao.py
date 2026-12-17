@@ -64,9 +64,9 @@ def _renovar_via_cdp_lab(porta: int = 9222) -> bool:
     cdp_script = RAIZ / "tools" / "cdp_lab.py"
     if not cdp_script.is_file():
         return False
-    print(f"[SESSAO] Renovando sessao via tools/cdp_lab.py --porta {porta} abrir --headless...", file=sys.stderr)
+    print(f"[SESSAO] Renovando sessao via tools/cdp_lab.py --porta {porta} abrir --headless --forcar-login...", file=sys.stderr)
     proc = subprocess.run(
-        [sys.executable, str(cdp_script), "--porta", str(porta), "abrir", "--headless"],
+        [sys.executable, str(cdp_script), "--porta", str(porta), "abrir", "--headless", "--forcar-login"],
         cwd=str(RAIZ),
         capture_output=True,
         text=True,
@@ -121,7 +121,7 @@ def _exportar_cookies_do_bidi(porta: int = 9222) -> Optional[Path]:
     return destino
 
 
-def _obter_cliente(porta_bidi: int = 9222, forcar_renovar: bool = False):
+def _obter_cliente(porta_bidi: int = 9222, forcar_renovar: bool = False, sem_renovar: bool = False):
     """Cascata barata: cookies_sessoes/ -> BiDi :9222 -> renovacao headless via cdp_lab."""
     from Fix.variaveis import PjeApiClient
     from pje_api.session import (
@@ -140,6 +140,8 @@ def _obter_cliente(porta_bidi: int = 9222, forcar_renovar: bool = False):
             )
             return client, "sessao_ativa"
         except Exception as exc:
+            if sem_renovar:
+                raise RuntimeError(f"Sessao expirada/inativa (sem renovar): {exc}") from exc
             print(f"[SESSAO] Sessao rapida indisponivel/expirada ({exc}). Tentando renovacao...", file=sys.stderr)
 
     # Renovacao 1: cdp_lab headless (mantem navegador teste vivo em :9222)
@@ -260,11 +262,18 @@ def main() -> int:
     parser.add_argument("--max-chars", type=int, default=3500, help="Limite de caracteres do texto por peticao (padrao: 3500)")
     parser.add_argument("--porta", type=int, default=9222, help="Porta BiDi do cdp_lab (padrao: 9222)")
     parser.add_argument("--renovar", action="store_true", help="Forca renovacao da sessao via cdp_lab headless")
+    parser.add_argument("--sem-renovar", action="store_true", help="Nao tentar renovar sessao automaticamente se expirada")
     parser.add_argument("--exportar-cookies", action="store_true", help="Exporta cookies ativos do BiDi para cookies_sessoes/")
     parser.add_argument("--sem-avaliar", action="store_true", help="Nao executar dry-run das regras Python")
     parser.add_argument("--status-sessao", action="store_true", help="Apenas testa/valida a sessao HTTP ativa")
     parser.add_argument("--json", dest="as_json", action="store_true", help="Saida em JSON estruturado")
     args = parser.parse_args()
+
+    client, origem_sessao = _obter_cliente(
+        porta_bidi=args.porta,
+        forcar_renovar=args.renovar,
+        sem_renovar=args.sem_renovar,
+    )
 
     arquivo_cookies: Optional[str] = None
     if args.exportar_cookies:
@@ -274,8 +283,6 @@ def main() -> int:
                 arquivo_cookies = str(salvo)
         except Exception as exc:
             print(f"[SESSAO] Aviso ao exportar cookies do BiDi: {exc}", file=sys.stderr)
-
-    client, origem_sessao = _obter_cliente(porta_bidi=args.porta, forcar_renovar=args.renovar)
 
     if args.status_sessao:
         info: Dict[str, Any] = {"ok": True, "origem_sessao": origem_sessao, "host": client.trt_host}

@@ -644,8 +644,14 @@ def _iniciar_servidor_lab(porta: int, headless: bool) -> bool:
     _ativar_temp_local()
     LOG_SERVIDOR.parent.mkdir(parents=True, exist_ok=True)
 
+    exe = sys.executable
+    if os.name == "nt":
+        pyw = Path(sys.executable).with_name("pythonw.exe")
+        if pyw.is_file():
+            exe = str(pyw)
+
     args = [
-        sys.executable,
+        exe,
         str(Path(__file__).resolve()),
         "--porta",
         str(porta),
@@ -655,17 +661,23 @@ def _iniciar_servidor_lab(porta: int, headless: bool) -> bool:
         args.append("--headless")
 
     flags = 0
+    startupinfo = None
     if os.name == "nt":
-        flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000) | subprocess.CREATE_NEW_PROCESS_GROUP
+        startupinfo = subprocess.STARTUPINFO()
+        startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        startupinfo.wShowWindow = 0
 
     log_fp = open(LOG_SERVIDOR, "wb")
     try:
         proc = subprocess.Popen(
             args,
             cwd=str(RAIZ),
+            stdin=subprocess.DEVNULL,
             stdout=log_fp,
             stderr=subprocess.STDOUT,
             creationflags=flags,
+            startupinfo=startupinfo,
             env=os.environ.copy(),
         )
     finally:
@@ -839,7 +851,16 @@ def _validar_sessao_ativa(bidi: _BiDiClient, ctx: str, url_destino: Optional[str
         timeout_s=10,
     )
     if estado == "ok" and bidi.sessao_oauth_ativa():
-        return True
+        try:
+            from Fix.variaveis import PjeApiClient
+            from pje_api.session import session_from_bidi, validar_sessao_http
+
+            sess, host = session_from_bidi(porta=bidi.porta, grau=1, timeout=6.0)
+            if validar_sessao_http(PjeApiClient(sess, host), timeout=6.0):
+                return True
+            return False
+        except Exception:
+            return False
     return False
 
 

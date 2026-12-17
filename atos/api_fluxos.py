@@ -515,7 +515,26 @@ def anexar_documento_api(
         modelo, html_modelo = resolver_modelo_e_corpo(client, trt_host, modelo_nome, pid, substituir_variaveis=True)
     else:
         modelo, html_modelo = {"titulo": "(sem modelo)"}, "<p></p>"
-    html_final, n_subs = substituir_termos_html(html_modelo, substituir_termos)
+    subs_efetivas = substituir_termos
+    if not subs_efetivas and _driver_tem_estado(driver):
+        subs_driver = getattr(driver, "_pje_substituir_termos_ato", None)
+        if isinstance(subs_driver, dict) and subs_driver:
+            subs_efetivas = subs_driver
+    html_final, n_subs = substituir_termos_html(html_modelo, subs_efetivas)
+    corpo_subst_pos_vistos = (
+        getattr(driver, "_pje_substituir_corpo_apos_vistos_html", None)
+        if _driver_tem_estado(driver)
+        else None
+    )
+    bloco_pos_vistos = (
+        getattr(driver, "_pje_injetar_apos_vistos_html", None)
+        if _driver_tem_estado(driver)
+        else None
+    )
+    if isinstance(corpo_subst_pos_vistos, str) and corpo_subst_pos_vistos.strip():
+        html_final = substituir_corpo_html_apos_vistos(html_final, corpo_subst_pos_vistos)
+    elif isinstance(bloco_pos_vistos, str) and bloco_pos_vistos.strip():
+        html_final = injetar_html_apos_vistos(html_final, bloco_pos_vistos)
 
     # 3) Cria/atualiza metadados da minuta A (reaproveita se já houver minuta em elaboração)
     res_existing = client.request_gateway("GET", f"/pje-comum-api/api/processos/id/{pid}/documentos/minuta/A/metadados")
@@ -717,6 +736,28 @@ def _proximo_numero_ato(corpo_existente: str) -> tuple:
     if max_num >= 1:
         return max_num + 1, True
     return 2, False
+
+
+def injetar_html_apos_vistos(html: str, bloco_html: str) -> str:
+    """Insere um bloco HTML (ex.: relatório de pesquisas) logo após o cabeçalho/conclusão/Vistos do ato."""
+    if not bloco_html or not _texto_plano_html(bloco_html):
+        return html or ""
+    if not _texto_plano_html(html):
+        return bloco_html
+    cab, corpo = separar_cabecalho_e_corpo_minuta(html)
+    partes = [p for p in (cab, bloco_html.strip(), corpo) if p]
+    return "\n".join(partes)
+
+
+def substituir_corpo_html_apos_vistos(html: str, novo_corpo_html: str) -> str:
+    """Preserva o cabeçalho oficial (CONCLUSÃO + DESPACHO + Vistos, etc.) e substitui apenas o corpo posterior."""
+    if not novo_corpo_html or not _texto_plano_html(novo_corpo_html):
+        return html or ""
+    if not _texto_plano_html(html):
+        return novo_corpo_html.strip()
+    cab, _corpo = separar_cabecalho_e_corpo_minuta(html)
+    partes = [p for p in (cab, novo_corpo_html.strip()) if p]
+    return "\n".join(partes)
 
 
 def mesclar_html_atos_minuta(html_existente: str, html_novo: str) -> str:
@@ -974,7 +1015,26 @@ def ato_judicial_api(
         modelo, html_modelo = resolver_modelo_e_corpo(client, trt_host, modelo_nome, pid, substituir_variaveis=True)
     else:
         modelo, html_modelo = {"titulo": "(sem modelo)"}, "<p></p>"
-    html_final, n_subs = substituir_termos_html(html_modelo, substituir_termos)
+    subs_efetivas = substituir_termos
+    if not subs_efetivas and _driver_tem_estado(driver):
+        subs_driver = getattr(driver, "_pje_substituir_termos_ato", None)
+        if isinstance(subs_driver, dict) and subs_driver:
+            subs_efetivas = subs_driver
+    html_final, n_subs = substituir_termos_html(html_modelo, subs_efetivas)
+    corpo_subst_pos_vistos = (
+        getattr(driver, "_pje_substituir_corpo_apos_vistos_html", None)
+        if _driver_tem_estado(driver)
+        else None
+    )
+    bloco_pos_vistos = (
+        getattr(driver, "_pje_injetar_apos_vistos_html", None)
+        if _driver_tem_estado(driver)
+        else None
+    )
+    if isinstance(corpo_subst_pos_vistos, str) and corpo_subst_pos_vistos.strip():
+        html_final = substituir_corpo_html_apos_vistos(html_final, corpo_subst_pos_vistos)
+    elif isinstance(bloco_pos_vistos, str) and bloco_pos_vistos.strip():
+        html_final = injetar_html_apos_vistos(html_final, bloco_pos_vistos)
 
     meta_payload: Dict[str, Any] = {
         "responder": True,

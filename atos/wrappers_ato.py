@@ -1157,6 +1157,17 @@ ato_aditamento = make_ato_wrapper(
     descricao='Conhecimento - Recebo aditamento - Notifiquem-se reclamadas',
 )
 
+ato_inicialsub = make_ato_wrapper(
+    conclusao_tipo='Despacho',
+    modelo_nome='aditamento - a',
+    prazo=2,
+    marcar_pec=False,
+    movimento=None,
+    gigs=None,
+    marcar_primeiro_destinatario=True,
+    descricao='Conhecimento - intenção de aditamento - apresentar inicial substitutiva',
+)
+
 ato_impug_nada = make_ato_wrapper(
     conclusao_tipo='Despacho',
     modelo_nome='quesitos complementares - nada',
@@ -1309,6 +1320,39 @@ ato_menos1ano = make_ato_wrapper(
     gigs=None,
     marcar_primeiro_destinatario=True,
     descricao='Execução - Indefere expediente realizado HÁ MENOS DE UM ANO',
+)
+
+ato_ja_realizados = make_ato_wrapper(
+    conclusao_tipo='Despacho',
+    modelo_nome='ja realizados',
+    prazo=8,
+    marcar_pec=False,
+    movimento=None,
+    gigs=None,
+    marcar_primeiro_destinatario=True,
+    descricao='Execução - Expedientes JÁ REALIZADOS - medida SUB-ROGATÓRIA',
+)
+
+ato_renajud = make_ato_wrapper(
+    conclusao_tipo='Despacho',
+    modelo_nome='defere renajud',
+    prazo=30,
+    marcar_pec=False,
+    movimento=None,
+    gigs=None,
+    marcar_primeiro_destinatario=False,
+    descricao='Execução - Defere RENAJUD',
+)
+
+ato_idpjsusp = make_ato_wrapper(
+    conclusao_tipo='Despacho',
+    modelo_nome='idpjsusp',
+    prazo=5,
+    marcar_pec=False,
+    movimento=None,
+    gigs=None,
+    marcar_primeiro_destinatario=True,
+    descricao='Execução - Indefere pesquisas - IDPJ suspende execução',
 )
 
 ato_dilacao_pgto = make_ato_wrapper(

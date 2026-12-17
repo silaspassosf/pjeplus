@@ -1084,6 +1084,174 @@ def processo_ja_tem_penhora_rosto_api(
     return False
 
 
+def _eh_rubrica_custas(obrigacao: Dict[str, Any]) -> bool:
+    rub = obrigacao.get("tipoRubrica") or {}
+    if not isinstance(rub, dict):
+        return False
+    if rub.get("codigo") == 45:
+        return True
+    elem = rub.get("elementoDominio") or {}
+    if isinstance(elem, dict) and str(elem.get("codigo") or "") == "7164":
+        return True
+    desc = normalizar_basico(rub.get("descricao") or elem.get("valor") or "")
+    return "custas" in desc
+
+
+def _transitar_para_tarefa_acordo_api(client: Any, id_proc: str) -> bool:
+    """Garante que o processo esteja na tarefa 462 (Aguardando cumprimento de acordo) via API."""
+    sess = getattr(client, "sess", None)
+    if sess is None:
+        return False
+    base = f"https://pje.trt2.jus.br/pje-comum-api/api/processos/id/{id_proc}"
+
+    def _tarefa_atual() -> Optional[Dict[str, Any]]:
+        r = sess.get(f"{base}/tarefas?maisRecente=true", timeout=15)
+        if r.status_code != 200:
+            return None
+        data = r.json()
+        return data[0] if isinstance(data, list) and data else None
+
+    def _transitar_de(id_t: int, destino_norm: str) -> bool:
+        r_tr = sess.get(f"{base}/tarefas/{id_t}/transicoes", timeout=15)
+        if r_tr.status_code != 200:
+            return False
+        trs = r_tr.json() if isinstance(r_tr.json(), list) else []
+        alvo = None
+        for t in trs:
+            if isinstance(t, dict) and t.get("transicaoDisponivel") is False:
+                continue
+            nome = t if isinstance(t, str) else (t.get("nomeTransicaoDestino") or t.get("nome") or "")
+            if destino_norm in normalizar_basico(nome):
+                alvo = nome
+                break
+        if not alvo:
+            return False
+        try:
+            sess.put(f"{base}/tarefas/{id_t}/", json={"idProcesso": int(id_proc)}, timeout=15)
+        except Exception:
+            pass
+        r_post = sess.post(
+            f"{base}/tarefas/{id_t}/transicoes",
+            json={
+                "idProcesso": int(id_proc),
+                "idTarefaOrigem": int(id_t),
+                "nomeTransicaoDestino": alvo,
+            },
+            timeout=15,
+        )
+        return r_post.status_code in (200, 201, 204)
+
+    tar = _tarefa_atual()
+    if not tar:
+        return False
+    id_t = int(tar.get("idTarefa") or 0)
+    if id_t == 462:
+        return True
+
+    # Tenta transição direta para Aguardando cumprimento de acordo; se não houver, roteia via Análise (500)
+    if not _transitar_de(id_t, "aguardando cumprimento de acordo"):
+        if id_t != 500 and _transitar_de(id_t, "analise"):
+            tar2 = _tarefa_atual()
+            id_t2 = int(tar2.get("idTarefa") or 0) if tar2 else 0
+            if id_t2 and id_t2 != 462:
+                _transitar_de(id_t2, "aguardando cumprimento de acordo")
+
+    tar_final = _tarefa_atual()
+    return bool(tar_final and int(tar_final.get("idTarefa") or 0) == 462)
+
+
+def registrar_custas_acordo_api(client: Any, id_proc: str) -> Dict[str, Any]:
+    """Registra o cumprimento da(s) rubrica(s) de Custas no último acordo judicial via API:
+    1) GET /acordos?ultimoAcordo=true&calcularValorTotalAcordo=true&codigoAcordoJudicialTipo=A
+    2) GET /acordos/id/{idAcordo}/obrigacoespagar + /obrigacoesfazer
+    3) Se houver Custas pendentes, transita para tarefa 462 (Aguardando cumprimento de acordo),
+       faz lock PUT /tarefas/462/ e envia PATCH obrigacoespagar/cumprimento + obrigacoesfazer/cumprimento
+       marcando cumprida=True apenas nas obrigações de Custas.
+    4) Retorna status consolidado indicando se todas as obrigações do acordo estão cumpridas/dispensadas.
+    """
+    res_vazio: Dict[str, Any] = {
+        "tem_acordo": False,
+        "id_acordo": None,
+        "custas_registradas": False,
+        "todas_cumpridas": False,
+        "pendentes": 0,
+    }
+    sess = getattr(client, "sess", None)
+    if sess is None or not id_proc:
+        return res_vazio
+
+    base = f"https://pje.trt2.jus.br/pje-comum-api/api/processos/id/{id_proc}"
+    try:
+        r_ac = sess.get(
+            f"{base}/acordos?ultimoAcordo=true&calcularValorTotalAcordo=true&codigoAcordoJudicialTipo=A",
+            timeout=15,
+        )
+        if r_ac.status_code != 200:
+            return res_vazio
+        acordos = r_ac.json()
+        if not isinstance(acordos, list) or not acordos:
+            return res_vazio
+        acordo = acordos[0]
+        id_ac = acordo.get("idAcordoJudicial")
+        if not id_ac:
+            return res_vazio
+        cod_tipo = str(acordo.get("codigoAcordoJudicialTipo") or "A")
+
+        r_pag = sess.get(f"{base}/acordos/id/{id_ac}/obrigacoespagar", timeout=15)
+        r_faz = sess.get(f"{base}/acordos/id/{id_ac}/obrigacoesfazer", timeout=15)
+        ob_pagar = r_pag.json() if (r_pag.status_code == 200 and isinstance(r_pag.json(), list)) else []
+        ob_fazer = r_faz.json() if (r_faz.status_code == 200 and isinstance(r_faz.json(), list)) else []
+
+        custas_pendentes = [
+            o for o in ob_pagar
+            if _eh_rubrica_custas(o) and not o.get("cumprida") and not o.get("dispensada")
+        ]
+        custas_registradas = False
+
+        if custas_pendentes:
+            _transitar_para_tarefa_acordo_api(client, id_proc)
+            try:
+                sess.put(f"{base}/tarefas/462/", json={"idProcesso": int(id_proc)}, timeout=15)
+            except Exception:
+                pass
+
+            payload_pagar = []
+            for o in ob_pagar:
+                copia = dict(o)
+                if _eh_rubrica_custas(copia) and not copia.get("dispensada"):
+                    copia["cumprida"] = True
+                payload_pagar.append(copia)
+
+            r_patch_pag = sess.patch(
+                f"{base}/acordos/id/{id_ac}/obrigacoespagar/cumprimento?codigoAcordoJudicialTipo={cod_tipo}",
+                json=payload_pagar,
+                timeout=15,
+            )
+            sess.patch(
+                f"{base}/acordos/id/{id_ac}/obrigacoesfazer/cumprimento",
+                json=ob_fazer,
+                timeout=15,
+            )
+            if r_patch_pag.status_code in (200, 204):
+                custas_registradas = True
+                ob_pagar = payload_pagar
+
+        pendentes_pag = sum(1 for o in ob_pagar if not o.get("cumprida") and not o.get("dispensada"))
+        pendentes_faz = sum(1 for o in ob_fazer if not o.get("cumprida") and not o.get("dispensada"))
+        total_pendentes = pendentes_pag + pendentes_faz
+
+        return {
+            "tem_acordo": True,
+            "id_acordo": id_ac,
+            "custas_registradas": custas_registradas,
+            "todas_cumpridas": total_pendentes == 0 and (len(ob_pagar) > 0 or len(ob_fazer) > 0),
+            "pendentes": total_pendentes,
+        }
+    except Exception as exc:
+        logger.warning("[ACORDO_CUSTAS] erro ao consultar/registrar custas no acordo (%s): %s", id_proc, exc)
+        return res_vazio
+
+
 def ultimo_despacho_fala_extincao_acordo_api(
     client: Any,
     id_proc: str,
@@ -1091,16 +1259,40 @@ def ultimo_despacho_fala_extincao_acordo_api(
     antes_de_id: Optional[int] = None,
     limite_despachos: int = 2,
 ) -> bool:
-    """Verifica se algum dos últimos despachos anteriores fala de extinção do feito/acordo após quitação/custas."""
+    """Verifica se algum dos últimos despachos/decisões/sentenças ou atas anteriores fala de extinção/homologação de acordo."""
+    return ato_anterior_eh_acordo_ou_extincao_api(
+        client,
+        id_proc,
+        antes_de_id=antes_de_id,
+        limite_atos=limite_despachos,
+        incluir_ata=True,
+    )
+
+
+def ato_anterior_eh_acordo_ou_extincao_api(
+    client: Any,
+    id_proc: str,
+    *,
+    antes_de_id: Optional[int] = None,
+    limite_atos: int = 3,
+    incluir_ata: bool = True,
+) -> bool:
+    """Verifica se algum ato judicial anterior (despacho, decisão, sentença ou ata de audiência)
+    homologa acordo ou trata de extinção do feito/acordo após quitação/custas."""
     timeline = obter_timeline_documentos(client, id_proc, com_movimentos=False)
     if not timeline:
         return False
 
+    tipos_busca: Tuple[str, ...] = (
+        ("ata", "sentenca", "despacho", "decisao")
+        if incluir_ata
+        else ("sentenca", "despacho", "decisao")
+    )
     atos = listar_atos_judiciais_timeline(
         timeline,
-        tipos=("despacho", "decisao"),
+        tipos=tipos_busca,
         antes_de_id=antes_de_id,
-        limite=limite_despachos,
+        limite=limite_atos,
     )
     termos_extincao = (
         "extincao do feito",
@@ -1111,7 +1303,14 @@ def ultimo_despacho_fala_extincao_acordo_api(
         "extinto acordo",
     )
     termos_contexto = ("acordo", "presumo quitado", "quitado", "custas")
-    for _, doc_ato in atos:
+    termos_homologacao_acordo = (
+        "homologado o acordo",
+        "homologo o acordo",
+        "homologacao do acordo",
+        "homologacao de acordo",
+        "acordo homologado",
+    )
+    for tipo_matched, doc_ato in atos:
         did = doc_id_timeline(doc_ato)
         if not did:
             continue
@@ -1120,6 +1319,326 @@ def ultimo_despacho_fala_extincao_acordo_api(
             continue
         txt_norm = normalizar_basico(txt)
         if any(t in txt_norm for t in termos_extincao) and any(c in txt_norm for c in termos_contexto):
+            return True
+        if any(t in txt_norm for t in termos_homologacao_acordo):
+            return True
+        if tipo_matched == "ata" and "conciliacao" in txt_norm and "acordo" in txt_norm and any(
+            k in txt_norm for k in ("quitacao", "pagara", "parcela", "homolog")
+        ):
+            return True
+    return False
+
+
+def ata_anterior_tem_arquivamento_api(
+    client: Any,
+    id_proc: str,
+    *,
+    antes_de_id: Optional[int] = None,
+    limite_atas: int = 3,
+) -> bool:
+    """Verifica se existe Ata de Audiência anterior na timeline em que conste arquivamento."""
+    timeline = obter_timeline_documentos(client, id_proc, com_movimentos=False)
+    if not timeline:
+        return False
+
+    atas = listar_atos_judiciais_timeline(
+        timeline,
+        tipos=("ata",),
+        antes_de_id=antes_de_id,
+        limite=limite_atas,
+    )
+    termos_arquivamento = (
+        "arquivamento",
+        "arquive-se",
+        "arquivem-se",
+        "arquivado",
+        "arquivada",
+    )
+    for _, doc_ata in atas:
+        did = doc_id_timeline(doc_ata)
+        if not did:
+            continue
+        txt = extrair_texto_documento_api(client, id_proc, did, timeout=20, usar_ocr=False)
+        if not txt:
+            continue
+        txt_norm = normalizar_basico(txt)
+        if any(t in txt_norm for t in termos_arquivamento):
+            return True
+    return False
+
+
+def ata_anterior_designa_julgamento_api(
+    client: Any,
+    id_proc: str,
+    *,
+    antes_de_id: Optional[int] = None,
+    limite_atas: int = 3,
+) -> bool:
+    """Verifica se existe Ata de Audiência anterior na timeline que designa julgamento / encerra instrução."""
+    timeline = obter_timeline_documentos(client, id_proc, com_movimentos=False)
+    if not timeline:
+        return False
+
+    atas = listar_atos_judiciais_timeline(
+        timeline,
+        tipos=("ata",),
+        antes_de_id=antes_de_id,
+        limite=limite_atas,
+    )
+    termos_julgamento = (
+        "julgamento",
+        "conclusos para sentenca",
+        "encerrada a instrucao",
+        "encerro a instrucao",
+        "instrucao processual encerrada",
+    )
+    for _, doc_ata in atas:
+        did = doc_id_timeline(doc_ata)
+        if not did:
+            continue
+        txt = extrair_texto_documento_api(client, id_proc, did, timeout=20, usar_ocr=False)
+        if not txt:
+            continue
+        txt_norm = normalizar_basico(txt)
+        if any(t in txt_norm for t in termos_julgamento):
+            return True
+    return False
+
+
+_TERMOS_DESPACHO_CONTESTAR_CALCULOS = (
+    "contestar os calculos",
+    "contestar calculos",
+    "impugnar os calculos",
+    "impugnacao aos calculos",
+    "impugnacao de calculos",
+    "manifestar-se sobre os calculos",
+    "manifestar sobre os calculos",
+    "manifestem-se sobre os calculos",
+    "manifestacao sobre os calculos",
+    "art. 879",
+    "art 879",
+    "879, § 2",
+    "879, paragrafo 2",
+    "concordancia ou impugnacao",
+    "prazo de 8 dias para impugnacao",
+    "prazo de oito dias para impugnacao",
+)
+
+_TERMOS_PJDP_PASSIVO = (
+    "procuradoria",
+    "fazenda publica",
+    "municipio",
+    "prefeitura",
+    "estado de ",
+    "uniao",
+    "inss",
+    "autarquia",
+    "fundacao publica",
+    "universidade publica",
+    "hospital das clinicas",
+    "fazenda do estado",
+)
+
+
+def _parte_passiva_eh_pjdp(parte: Dict[str, Any]) -> bool:
+    nome = normalizar_basico(parte.get("nome") or parte.get("nomeParte") or "")
+    tipo_p = normalizar_basico(parte.get("tipo") or parte.get("tipoPessoa") or "")
+    if "direito publico" in tipo_p or "ente publico" in tipo_p:
+        return True
+    return any(t in nome for t in _TERMOS_PJDP_PASSIVO)
+
+
+def avaliar_impugnacao_calculos_reclamadas_api(
+    client: Any,
+    id_proc: str,
+    *,
+    id_doc_atual: Optional[int] = None,
+    autor_atual: str = "",
+) -> Dict[str, Any]:
+    """Avalia impugnação de cálculos em Liquidação:
+    1) Verifica se o despacho/decisão anterior intima para contestar/impugnar cálculos.
+    2) Verifica quantas reclamadas com advogado ou PJDP existem e se TODAS já se
+       manifestaram após esse despacho (considerando também a petição atual).
+    """
+    res: Dict[str, Any] = {
+        "despacho_intimacao_calculos": False,
+        "id_despacho_calculos": None,
+        "total_reus_habilitados": 0,
+        "reus_manifestados": 0,
+        "todas_reclamadas_manifestaram": False,
+        "falta_reclamada": False,
+    }
+    timeline = obter_timeline_documentos(client, id_proc, com_movimentos=False)
+    if not timeline:
+        return res
+
+    atos = listar_atos_judiciais_timeline(
+        timeline,
+        tipos=("despacho", "decisao"),
+        antes_de_id=id_doc_atual,
+        limite=2,
+    )
+    id_desp_calc: Optional[int] = None
+    for _, doc_ato in atos:
+        did = doc_id_timeline(doc_ato)
+        if not did:
+            continue
+        txt = extrair_texto_documento_api(client, id_proc, did, timeout=20, usar_ocr=False)
+        if not txt:
+            continue
+        txt_norm = normalizar_basico(txt)
+        if any(t in txt_norm for t in _TERMOS_DESPACHO_CONTESTAR_CALCULOS):
+            res["despacho_intimacao_calculos"] = True
+            if did.isdigit():
+                id_desp_calc = int(did)
+                res["id_despacho_calculos"] = id_desp_calc
+            break
+
+    if not res["despacho_intimacao_calculos"]:
+        return res
+
+    # Lista reclamadas habilitadas (com advogado ou PJDP/procuradoria)
+    partes_raw = client.partes(id_proc) if hasattr(client, "partes") else []
+    passivos: List[Dict[str, Any]] = []
+    if isinstance(partes_raw, dict):
+        passivos = list(partes_raw.get("PASSIVO") or partes_raw.get("passivo") or [])
+    elif isinstance(partes_raw, list):
+        for p in partes_raw:
+            if not isinstance(p, dict):
+                continue
+            pol = _normalizar_polo_parte(p.get("polo") or p.get("tipoPolo") or p.get("poloParte"))
+            if pol == "passivo":
+                passivos.append(p)
+
+    reus_habilitados: List[Dict[str, Any]] = []
+    for idx, p in enumerate(passivos):
+        advs_raw = p.get("representantes") or p.get("advogados") or []
+        advs_nomes = {
+            normalizar_basico(a.get("nome") or a.get("nomeAdvogado") or "")
+            for a in (advs_raw if isinstance(advs_raw, list) else [])
+            if isinstance(a, dict) and (a.get("nome") or a.get("nomeAdvogado"))
+        }
+        eh_pjdp = _parte_passiva_eh_pjdp(p)
+        if not advs_nomes and not eh_pjdp:
+            continue
+        reus_habilitados.append(
+            {
+                "idx": idx,
+                "nome": normalizar_basico(p.get("nome") or p.get("nomeParte") or ""),
+                "advs": advs_nomes,
+                "eh_pjdp": eh_pjdp,
+            }
+        )
+
+    total = len(reus_habilitados)
+    res["total_reus_habilitados"] = total
+    if total == 0:
+        return res
+
+    reus_manifestados: set[int] = set()
+
+    def _marcar_por_autor(autor_str: str) -> None:
+        a_norm = normalizar_basico(autor_str)
+        if not a_norm:
+            return
+        for r in reus_habilitados:
+            if a_norm in r["advs"] or any(adv and (adv in a_norm or a_norm in adv) for adv in r["advs"]):
+                reus_manifestados.add(r["idx"])
+            elif r["eh_pjdp"] and any(t in a_norm for t in ("procurador", "advogado da uniao", "fazenda", "municipio", "estado")):
+                reus_manifestados.add(r["idx"])
+            elif r["nome"] and r["nome"] in a_norm:
+                reus_manifestados.add(r["idx"])
+
+    if autor_atual:
+        _marcar_por_autor(autor_atual)
+
+    for doc in timeline:
+        if not isinstance(doc, dict):
+            continue
+        did_s = doc_id_timeline(doc)
+        if id_desp_calc is not None and did_s.isdigit() and int(did_s) <= id_desp_calc:
+            continue
+        polo_doc = _normalizar_polo_parte(doc.get("tipoPolo") or doc.get("polo") or "")
+        if polo_doc != "passivo":
+            continue
+        tipo_doc = normalizar_basico(doc.get("tipo") or doc.get("tipoDocumento") or "")
+        if any(tipo_doc.startswith(p) for p in ("despacho", "decisao", "sentenca", "certidao", "intimacao", "notificacao", "ata")):
+            continue
+        autor_doc = str(
+            doc.get("nomeUsuario")
+            or doc.get("nomeSignatario")
+            or doc.get("usuarioCriacao")
+            or doc.get("autor")
+            or ""
+        )
+        _marcar_por_autor(autor_doc)
+
+    # Caso só haja 1 reclamada habilitada e a petição atual já é do polo passivo, ela se manifestou.
+    if total == 1 and not reus_manifestados:
+        reus_manifestados.add(reus_habilitados[0]["idx"])
+
+    res["reus_manifestados"] = len(reus_manifestados)
+    res["todas_reclamadas_manifestaram"] = len(reus_manifestados) >= total
+    res["falta_reclamada"] = len(reus_manifestados) < total
+    return res
+
+
+_TERMOS_COMANDO_PAGAMENTO_LIBERACAO = (
+    "homologo os calculos",
+    "homologacao dos calculos",
+    "homologados os calculos",
+    "para pagamento",
+    "efetuar o pagamento",
+    "comprovar o pagamento",
+    "citacao para pagamento",
+    "cite-se para pagamento",
+    "intime-se para pagamento",
+    "intimem-se para pagamento",
+    "deposito judicial",
+    "deposito do valor",
+    "valor remanescente",
+    "saldo remanescente",
+    "diferenca remanescente",
+    "complementacao do deposito",
+    "complementar o deposito",
+    "execucao do saldo",
+    "garantir a execucao",
+    "garantia da execucao",
+    "pague o valor",
+    "recolha o valor",
+    "quitacao do debito",
+    "saldo devedor",
+)
+
+
+def ato_anterior_determina_pagamento_api(
+    client: Any,
+    id_proc: str,
+    *,
+    antes_de_id: Optional[int] = None,
+    limite_atos: int = 4,
+) -> bool:
+    """Verifica se há ato judicial anterior (Sentença, Decisão ou Despacho) determinando pagamento,
+    homologação de cálculos ou cobrança de valor remanescente (pré-requisito da regra de Liberação)."""
+    timeline = obter_timeline_documentos(client, id_proc, com_movimentos=False)
+    if not timeline:
+        return False
+
+    atos = listar_atos_judiciais_timeline(
+        timeline,
+        tipos=("sentenca", "decisao", "despacho"),
+        antes_de_id=antes_de_id,
+        limite=limite_atos,
+    )
+    for _, doc_ato in atos:
+        did = doc_id_timeline(doc_ato)
+        if not did:
+            continue
+        txt = extrair_texto_documento_api(client, id_proc, did, timeout=20, usar_ocr=False)
+        if not txt:
+            continue
+        txt_norm = normalizar_basico(txt)
+        if any(t in txt_norm for t in _TERMOS_COMANDO_PAGAMENTO_LIBERACAO):
             return True
     return False
 
@@ -1175,6 +1694,486 @@ def eh_processo_hte_api(client: Any, id_proc: str, item: Any = None) -> bool:
         re.search(r"\bhte\b", classe_norm)
         or "transacao extrajudicial" in classe_norm
     )
+
+
+_RE_DESPACHO_PEDE_FICHA_JUCESP = re.compile(
+    r"\b(?:"
+    r"ficha\s+(?:jucesp|cadastral|simplificada)"
+    r"|apresentar\s+(?:a\s+)?ficha"
+    r"|juntada\s+d[ae]\s+ficha"
+    r"|jucesp.{0,80}(?:simplificada|cadastral|idpj)"
+    r"|readequar\s+o\s+(?:seu\s+)?idpj"
+    r")\b"
+)
+
+
+def despacho_anterior_pede_ficha_jucesp_api(
+    client: Any,
+    id_proc: str,
+    *,
+    max_atos: int = 3,
+    timeline: Optional[list[dict]] = None,
+) -> bool:
+    """Retorna True se algum dos últimos `max_atos` despachos/decisões da timeline
+    determinou a apresentação/juntada de ficha JUCESP/cadastral simplificada ou readequação do IDPJ."""
+    if not client or not id_proc:
+        return False
+    tl = timeline if timeline is not None else obter_timeline_documentos(client, id_proc)
+    if not tl:
+        return False
+
+    candidatos: list[dict] = []
+    for doc in tl:
+        if not isinstance(doc, dict):
+            continue
+        tipo_norm = normalizar_basico(str(doc.get("tipo") or doc.get("tipoDocumento") or ""))
+        if not any(k in tipo_norm for k in ("despacho", "decisao")):
+            continue
+        id_doc = str(doc.get("id") or doc.get("idDocumento") or "").strip()
+        if not id_doc:
+            continue
+        candidatos.append(doc)
+        if len(candidatos) >= max(1, int(max_atos)):
+            break
+
+    for doc in candidatos:
+        id_doc = str(doc.get("id") or doc.get("idDocumento") or "").strip()
+        txt = extrair_texto_documento_api(client, id_proc, id_doc, timeout=12) or ""
+        if not txt:
+            continue
+        txt_norm = normalizar_basico(txt)
+        if _RE_DESPACHO_PEDE_FICHA_JUCESP.search(txt_norm):
+            return True
+    return False
+
+
+_RE_ADMISSIBILIDADE_RO_REF = re.compile(
+    r"\b(?:recursos?\s+ordinarios?|recursos?\s+interpostos?|recurso\s+adesivo|apelo|recurso\s+d[oa]s?\s+(?:reclamante|reclamad[ao]s?|autor|re[us]?))\b"
+)
+_RE_ADMISSIBILIDADE_RO_ACAO = re.compile(
+    r"\b(?:"
+    r"processo\s+os?\s+recursos?|prossiga-?se\s+os?\s+recursos?"
+    r"|recebo\s+os?\s+recursos?|recebidos?\s+os?\s+recursos?"
+    r"|admito\s+os?\s+recursos?|defiro\s+o\s+processamento"
+    r"|preenchidos\s+os\s+pressupostos"
+    r"|intime(?:m)?-?se[^.;\n]{0,100}contrarrazoes"
+    r"|contrarrazoes\s+no\s+prazo\s+legal|prazo\s+legal\s+para\s+contrarrazoes"
+    r"|para\s+(?:apresentacao\s+de\s+|apresentarem\s+|oferecerem\s+|oferecimento\s+de\s+)?contrarrazoes"
+    r"|subam\s+os\s+autos|remetam-?se\s+os\s+autos\s+ao\s+e\.?\s*trt"
+    r")\b"
+)
+_RE_RO_ADM_AMBAS = re.compile(
+    r"\b(?:"
+    r"recursos?\s+(?:ordinarios?\s+)?(?:interpostos?\s+)?pelas\s+partes"
+    r"|ambas\s+as\s+partes"
+    r"|contrarrazoes\s+reciprocas"
+    r"|intimem-?se\s+as\s+partes\s+para\s+(?:apresentacao\s+de\s+|apresentarem\s+|apresentar\s+|oferecerem\s+)?contrarrazoes"
+    r"|partes\s+para\s+contrarrazoes"
+    r"|recursos?\s+(?:ordinarios?\s+)?(?:interpostos?\s+)?pel[oa]\s+(?:reclamante|autor|autora)\s+e\s+pel[ao]s?\s+(?:reclamad[ao]s?|re[us]?)"
+    r"|recursos?\s+(?:ordinarios?\s+)?(?:interpostos?\s+)?pel[ao]s?\s+(?:reclamad[ao]s?|re[us]?)\s+e\s+pel[oa]\s+(?:reclamante|autor|autora)"
+    r"|recursos?\s+(?:ordinarios?\s+)?d[oa]\s+(?:reclamante|autor|autora)\s+e\s+d[ao]s?\s+(?:reclamad[ao]s?|re[us]?)"
+    r"|recursos?\s+(?:ordinarios?\s+)?d[ao]s?\s+(?:reclamad[ao]s?|re[us]?)\s+e\s+d[oa]\s+(?:reclamante|autor|autora)"
+    r"|recurso\s+ordinario[^.;\n]{0,60}recurso\s+adesivo"
+    r")\b"
+)
+_RE_RO_ADM_RCTE = re.compile(
+    r"\b(?:"
+    r"recurso\s+(?:ordinario\s+)?(?:interposto\s+)?pel[oa]\s+(?:parte\s+)?(?:reclamante|autor|autora)\b"
+    r"|recurso\s+(?:ordinario\s+)?d[oa]\s+(?:parte\s+)?(?:reclamante|autor|autora)\b"
+    r"|intime(?:m)?-?se\s+(?:a|as|o|os)\s+(?:parte\s+)?(?:reclamad[ao]s?|reus?|res|re|demandad[ao]s?)\b[^.;\n]{0,90}contrarrazoes"
+    r"|contrarrazoes\s+pel[ao]s?\s+(?:reclamad[ao]s?|reus?|res|re)\b"
+    r")"
+)
+_RE_RO_ADM_RCDA = re.compile(
+    r"\b(?:"
+    r"recurso\s+(?:ordinario\s+)?(?:interposto\s+)?pel[ao]s?\s+(?:parte\s+)?(?:reclamad[ao]s?|reus?|res|re|demandad[ao]s?)\b"
+    r"|recurso\s+(?:ordinario\s+)?d[ao]s?\s+(?:parte\s+)?(?:reclamad[ao]s?|reus?|res|re)\b"
+    r"|intime-?se\s+(?:o|a)\s+(?:parte\s+)?(?:reclamante|autor|autora)\b[^.;\n]{0,90}contrarrazoes"
+    r"|contrarrazoes\s+pel[oa]\s+(?:reclamante|autor|autora)\b"
+    r")"
+)
+_RE_DOC_CONTRARRAZOES_TL = re.compile(r"contra(?:r|[-\s])razoes")
+
+
+def classificar_decisao_admissibilidade_ro(texto: str) -> Optional[str]:
+    """Classifica uma decisão de admissibilidade de RO como 'rcte', 'rcda', 'ambas', 'indeterminado' ou None."""
+    if not texto:
+        return None
+    norm = normalizar_basico(texto)
+    if not (_RE_ADMISSIBILIDADE_RO_REF.search(norm) and _RE_ADMISSIBILIDADE_RO_ACAO.search(norm)):
+        return None
+    if _RE_RO_ADM_AMBAS.search(norm):
+        return "ambas"
+    tem_rcte = bool(_RE_RO_ADM_RCTE.search(norm))
+    tem_rcda = bool(_RE_RO_ADM_RCDA.search(norm))
+    if tem_rcte and tem_rcda:
+        return "ambas"
+    if tem_rcte:
+        return "rcte"
+    if tem_rcda:
+        return "rcda"
+    return "indeterminado"
+
+
+def avaliar_contrarrazoes_ro_api(
+    client: Any,
+    id_proc: str,
+    *,
+    id_doc_atual: Optional[int] = None,
+    polo_atual: str = "",
+    autor_atual: str = "",
+    max_atos: int = 8,
+) -> Dict[str, Any]:
+    """Avalia contrarrazões na fase de Conhecimento via API:
+    1) Exige pelo menos uma Sentença na timeline;
+    2) Localiza a decisão/despacho anterior de admissibilidade de RO ('rcte' | 'rcda' | 'ambas');
+    3) Verifica se todas as partes obrigadas (reclamante e/ou todas as reclamadas com adv + PJDP)
+       já apresentaram contrarrazões após a decisão de admissibilidade.
+    Retorna dict com `acao`: 'remeter_2_grau' | 'apagar' | 'ignorar'.
+    """
+    res: Dict[str, Any] = {
+        "tem_sentenca": False,
+        "id_decisao_adm": None,
+        "tipo_ro": None,
+        "tem_cr_rcte": False,
+        "total_reus_habilitados": 0,
+        "reus_com_cr": 0,
+        "todas_rcdas_cr": False,
+        "acao": "ignorar",
+        "motivo": "",
+    }
+    if not client or not id_proc:
+        res["motivo"] = "sem_client"
+        return res
+
+    tl = client.timeline(id_proc, buscarDocumentos=True, buscarMovimentos=False) or []
+    docs = [d for d in tl if isinstance(d, dict)]
+
+    # 1) Exige pelo menos uma sentença na timeline
+    id_sentenca_mais_recente: Optional[int] = None
+    for d in docs:
+        tipo_d = normalizar_basico(str(d.get("tipo") or d.get("tipoDocumento") or ""))
+        if "sentenca" in tipo_d:
+            res["tem_sentenca"] = True
+            did_s = doc_id_timeline(d)
+            if did_s.isdigit():
+                val = int(did_s)
+                if id_sentenca_mais_recente is None or val > id_sentenca_mais_recente:
+                    id_sentenca_mais_recente = val
+    if not res["tem_sentenca"]:
+        res["motivo"] = "sem_sentenca"
+        return res
+
+    # 2) Procura decisão/despacho anterior até achar a decisão de admissibilidade do recurso
+    atos = listar_atos_judiciais_timeline(
+        client,
+        id_proc,
+        tipos=("decisao", "despacho"),
+        antes_de_id=id_doc_atual,
+        limite=max_atos,
+    )
+    id_dec_adm: Optional[int] = None
+    tipo_ro: Optional[str] = None
+    for ato in atos:
+        did_s = doc_id_timeline(ato)
+        if not did_s.isdigit():
+            continue
+        did_int = int(did_s)
+        if id_sentenca_mais_recente is not None and did_int < id_sentenca_mais_recente:
+            break
+        txt = extrair_texto_documento_api(client, id_proc, did_s, timeout=12) or ""
+        cls = classificar_decisao_admissibilidade_ro(txt)
+        if cls is not None:
+            id_dec_adm = did_int
+            tipo_ro = cls
+            break
+
+    if id_dec_adm is None:
+        res["motivo"] = "sem_decisao_admissibilidade"
+        return res
+
+    # Fallback se a decisão de admissibilidade for genérica: infere pelos ROs entre a sentença e a decisão
+    if tipo_ro == "indeterminado":
+        ro_ativo = False
+        ro_passivo = False
+        for d in docs:
+            did_s = doc_id_timeline(d)
+            if not did_s.isdigit():
+                continue
+            did_int = int(did_s)
+            if did_int >= id_dec_adm:
+                continue
+            if id_sentenca_mais_recente is not None and did_int < id_sentenca_mais_recente:
+                continue
+            t_norm = normalizar_basico(f"{d.get('tipo') or d.get('tipoDocumento') or ''} {d.get('titulo') or ''}")
+            if "recurso ordinario" in t_norm and not _RE_DOC_CONTRARRAZOES_TL.search(t_norm):
+                p_doc = _normalizar_polo_parte(d.get("tipoPolo") or d.get("polo") or "")
+                if p_doc == "ativo":
+                    ro_ativo = True
+                elif p_doc == "passivo":
+                    ro_passivo = True
+        if ro_ativo and ro_passivo:
+            tipo_ro = "ambas"
+        elif ro_ativo:
+            tipo_ro = "rcte"
+        elif ro_passivo:
+            tipo_ro = "rcda"
+        else:
+            res["id_decisao_adm"] = id_dec_adm
+            res["motivo"] = "admissibilidade_polo_indeterminado"
+            return res
+
+    res["id_decisao_adm"] = id_dec_adm
+    res["tipo_ro"] = tipo_ro
+
+    # 3) Mapeia reclamadas habilitadas (com advogado OU PJDP)
+    partes_raw = client.partes(id_proc)
+    passivos: List[Dict[str, Any]] = []
+    if isinstance(partes_raw, dict):
+        passivos = [p for p in (partes_raw.get("PASSIVO") or partes_raw.get("passivo") or []) if isinstance(p, dict)]
+    elif isinstance(partes_raw, list):
+        passivos = [
+            p for p in partes_raw
+            if isinstance(p, dict) and _normalizar_polo_parte(p.get("polo") or p.get("tipoPolo") or "") == "passivo"
+        ]
+
+    reus_habilitados: List[Dict[str, Any]] = []
+    for idx_r, p in enumerate(passivos):
+        advs = p.get("representantes") or p.get("advogados") or []
+        advs_nomes: List[str] = []
+        if isinstance(advs, list):
+            for adv in advs:
+                if isinstance(adv, dict):
+                    nm = normalizar_basico(adv.get("nome") or adv.get("nomeAdvogado") or "")
+                    if nm:
+                        advs_nomes.append(nm)
+        eh_pjdp = _parte_passiva_eh_pjdp(p)
+        if advs_nomes or eh_pjdp:
+            reus_habilitados.append({
+                "idx": idx_r,
+                "nome": normalizar_basico(p.get("nome") or p.get("nomeParte") or ""),
+                "advs": advs_nomes,
+                "eh_pjdp": eh_pjdp,
+            })
+
+    total_reus = len(reus_habilitados)
+    res["total_reus_habilitados"] = total_reus
+
+    reus_com_cr: set = set()
+    tem_cr_rcte = False
+    tem_cr_passivo_doc = False
+
+    def _marcar_reu_por_autor(autor_str: str) -> None:
+        a_norm = normalizar_basico(autor_str)
+        if not a_norm:
+            return
+        for r in reus_habilitados:
+            if any(a_norm == adv or (len(adv) >= 6 and (adv in a_norm or a_norm in adv)) for adv in r["advs"]):
+                reus_com_cr.add(r["idx"])
+                continue
+            if r["eh_pjdp"] and any(k in a_norm for k in ("procurador", "advogado da uniao", "fazenda", "municipio", "estado")):
+                reus_com_cr.add(r["idx"])
+                continue
+            if r["nome"] and len(r["nome"]) >= 5 and r["nome"] in a_norm:
+                reus_com_cr.add(r["idx"])
+
+    polo_norm_atual = _normalizar_polo_parte(polo_atual)
+    if polo_norm_atual == "ativo":
+        tem_cr_rcte = True
+    elif polo_norm_atual == "passivo":
+        tem_cr_passivo_doc = True
+        _marcar_reu_por_autor(autor_atual)
+
+    for d in docs:
+        did_s = doc_id_timeline(d)
+        if did_s.isdigit() and int(did_s) <= id_dec_adm:
+            continue
+        tipo_doc = normalizar_basico(str(d.get("tipo") or d.get("tipoDocumento") or ""))
+        if any(tipo_doc.startswith(p) for p in ("despacho", "decisao", "sentenca", "certidao", "intimacao", "notificacao", "ata")):
+            continue
+        rotulo_doc = normalizar_basico(f"{tipo_doc} {d.get('titulo') or ''} {d.get('descricao') or ''}")
+        eh_cr_doc = bool(_RE_DOC_CONTRARRAZOES_TL.search(rotulo_doc)) or (
+            id_doc_atual is not None and did_s.isdigit() and int(did_s) == int(id_doc_atual)
+        )
+        if not eh_cr_doc:
+            continue
+        polo_doc = _normalizar_polo_parte(d.get("tipoPolo") or d.get("polo") or "")
+        if polo_doc == "ativo":
+            tem_cr_rcte = True
+        elif polo_doc == "passivo":
+            tem_cr_passivo_doc = True
+            autor_doc = str(
+                d.get("nomeUsuario")
+                or d.get("nomeSignatario")
+                or d.get("usuarioCriacao")
+                or d.get("autor")
+                or ""
+            )
+            _marcar_reu_por_autor(autor_doc)
+
+    if total_reus == 1 and tem_cr_passivo_doc and not reus_com_cr:
+        reus_com_cr.add(reus_habilitados[0]["idx"])
+
+    todas_rcdas_cr = total_reus > 0 and len(reus_com_cr) >= total_reus
+    res["tem_cr_rcte"] = tem_cr_rcte
+    res["reus_com_cr"] = len(reus_com_cr)
+    res["todas_rcdas_cr"] = todas_rcdas_cr
+
+    if tipo_ro == "rcte":
+        pronto = todas_rcdas_cr
+    elif tipo_ro == "rcda":
+        pronto = tem_cr_rcte
+    else:  # ambas
+        pronto = tem_cr_rcte and todas_rcdas_cr
+
+    res["acao"] = "remeter_2_grau" if pronto else "apagar"
+    res["motivo"] = (
+        f"ro={tipo_ro} cr_rcte={tem_cr_rcte} rcdas={len(reus_com_cr)}/{total_reus}"
+    )
+    return res
+
+
+def preparar_remessa_segundo_grau_api(
+    client: Any,
+    id_proc: str,
+    driver: Any = None,
+) -> Dict[str, Any]:
+    """Port da ferramenta 'Remessa 2º Grau' para Python (100% API-first):
+    1) Cancela audiências marcadas/designadas via PATCH /pautasaudiencias/audiencias/cancelamento;
+    2) Fecha expedientes em aberto via PATCH /processos/id/{id}/expedientes/fechamentos;
+    3) Movimenta o processo para 'Remeter ao 2o Grau' via API.
+    """
+    resultado: Dict[str, Any] = {
+        "ok": False,
+        "audiencias_canceladas": 0,
+        "expedientes_fechados": 0,
+        "movimentado": False,
+        "erro": "",
+    }
+    if not client or not id_proc:
+        resultado["erro"] = "sem_client"
+        return resultado
+
+    host = str(getattr(client, "trt_host", "") or "").strip()
+    if host and not host.startswith("http"):
+        host = f"https://{host}"
+    base = host.rstrip("/")
+
+    # 1) Cancelar audiências marcadas
+    try:
+        auds = client.audiencias_processo(id_proc) or []
+    except Exception:
+        auds = []
+    if not auds and base and hasattr(client, "sess"):
+        try:
+            r_aud = client.sess.get(
+                f"{base}/pje-comum-api/api/pautasaudiencias/audiencias",
+                params={"idProcesso": id_proc},
+                headers=client._headers(),
+                timeout=15,
+            )
+            if r_aud.ok:
+                d_aud = r_aud.json()
+                auds = d_aud if isinstance(d_aud, list) else (d_aud.get("resultado") or d_aud.get("content") or [])
+        except Exception:
+            auds = []
+
+    ids_aud: List[int] = []
+    for a in auds:
+        if not isinstance(a, dict):
+            continue
+        aid = a.get("id") or a.get("idAudiencia")
+        if not aid or not str(aid).isdigit():
+            continue
+        st_raw = a.get("statusAudiencia")
+        if isinstance(st_raw, dict):
+            st_txt = str(st_raw.get("descricao") or st_raw.get("codigo") or "")
+        else:
+            st_txt = str(a.get("status") or a.get("situacao") or a.get("descricaoStatus") or st_raw or "")
+        st_norm = normalizar_basico(st_txt)
+        if any(k in st_norm for k in ("cancelad", "realizad", "convertid", "redistribu", "prejudicad")):
+            continue
+        aid_int = int(aid)
+        if aid_int not in ids_aud:
+            ids_aud.append(aid_int)
+
+    if ids_aud and base and hasattr(client, "sess"):
+        try:
+            hdrs = dict(client._headers())
+            hdrs["Content-Type"] = "application/json"
+            r_canc = client.sess.patch(
+                f"{base}/pje-comum-api/api/pautasaudiencias/audiencias/cancelamento",
+                json=ids_aud,
+                headers=hdrs,
+                timeout=20,
+            )
+            if r_canc.ok:
+                resultado["audiencias_canceladas"] = len(ids_aud)
+        except Exception as e:
+            logger.warning("[REMESSA_2G] Falha ao cancelar audiências proc=%s: %s", id_proc, e)
+
+    # 2) Fechar expedientes em aberto
+    try:
+        exps = client.expedientes_processo(id_proc) or []
+    except Exception:
+        exps = []
+    ids_exp: List[int] = []
+    for e in exps:
+        if not isinstance(e, dict) or not e.get("id"):
+            continue
+        if e.get("fechado") or e.get("dataFechamento") or str(e.get("situacao") or "").upper() == "FECHADO":
+            continue
+        if str(e["id"]).isdigit():
+            ids_exp.append(int(e["id"]))
+
+    if ids_exp:
+        try:
+            if driver is not None:
+                from atos.api_fluxos import fechar_expedientes_api
+                r_fech = fechar_expedientes_api(driver, ids_exp, id_processo=str(id_proc))
+                if r_fech.get("ok"):
+                    resultado["expedientes_fechados"] = len(ids_exp)
+            elif base and hasattr(client, "sess"):
+                hdrs = dict(client._headers())
+                hdrs["Content-Type"] = "application/json"
+                hdrs["X-Grau-Instancia"] = "1"
+                r_fech = client.sess.patch(
+                    f"{base}/pje-comum-api/api/processos/id/{id_proc}/expedientes/fechamentos",
+                    json=ids_exp,
+                    headers=hdrs,
+                    timeout=20,
+                )
+                if r_fech.ok:
+                    resultado["expedientes_fechados"] = len(ids_exp)
+        except Exception as e:
+            logger.warning("[REMESSA_2G] Falha ao fechar expedientes proc=%s: %s", id_proc, e)
+
+    # 3) Movimentar para 'Remeter ao 2o Grau' via API
+    try:
+        if driver is not None:
+            from atos.judicial_api import transitar_tarefa_api
+            res_t = transitar_tarefa_api(driver, "Remeter ao 2o Grau", abrir_url=False)
+            if res_t:
+                resultado["movimentado"] = True
+                resultado["ok"] = True
+                return resultado
+        tarefas = client.tarefas_processo(id_proc) if hasattr(client, "tarefas_processo") else []
+        t_atual = tarefas[0] if isinstance(tarefas, list) and tarefas else (tarefas if isinstance(tarefas, dict) else {})
+        id_t = int(t_atual.get("idTarefa") or 0)
+        nome_t = normalizar_basico(str(t_atual.get("nomeTarefa") or ""))
+        if "remeter ao 2" in nome_t or id_t == 199:
+            resultado["movimentado"] = False
+            resultado["ok"] = True
+            return resultado
+        if id_t > 0 and hasattr(client, "transitar_tarefa_processo"):
+            client.transitar_tarefa_processo(id_proc, id_t, "Remeter ao 2o Grau")
+            resultado["movimentado"] = True
+            resultado["ok"] = True
+    except Exception as e:
+        resultado["erro"] = str(e)
+        logger.warning("[REMESSA_2G] Falha ao transitar para Remeter ao 2o Grau proc=%s: %s", id_proc, e)
+
+    return resultado
 
 
 def executar_wrapper_ato(fn_ato: Any, driver: Any, *args: Any, **kwargs: Any) -> bool:

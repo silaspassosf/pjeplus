@@ -493,6 +493,11 @@ def classificar_processos_agrupamento(
         max_paginas=max_paginas,
         timeout=timeout,
     )
+    logger.info(
+        "[FILTRO_AGRUPAMENTO] agrup=%s listados=%d processo(s); classificando...",
+        id_agrupamento,
+        len(brutos),
+    )
 
     base: List[Dict[str, Any]] = []
     for p in brutos:
@@ -565,7 +570,20 @@ def classificar_processos_agrupamento(
             continue
         candidatos_livres.append(p)
 
-    for p in candidatos_livres:
+    if candidatos_livres:
+        logger.info(
+            "[FILTRO_AGRUPAMENTO] agrup=%s confirmando GIGS/transições de %d candidato(s) livre(s)...",
+            id_agrupamento,
+            len(candidatos_livres),
+        )
+    for i, p in enumerate(candidatos_livres, 1):
+        if i == 1 or i % 25 == 0 or i == len(candidatos_livres):
+            logger.info(
+                "[FILTRO_AGRUPAMENTO] agrup=%s confirmação %d/%d...",
+                id_agrupamento,
+                i,
+                len(candidatos_livres),
+            )
         pid_int = int(p["id"])
         tid = int(p.get("idTarefa") or id_tarefa or 0)
 

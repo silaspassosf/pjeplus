@@ -378,6 +378,19 @@ ato_prov = make_ato_wrapper(
     Assinar=False
 )
 
+ato_pgarantia = make_ato_wrapper(
+    conclusao_tipo='Suspensão',
+    modelo_nome='to da provisoria para',
+    prazo=0,
+    marcar_pec=False,
+    movimento=None,
+    gigs="1/xs sob chip (sem responsavel)",
+    marcar_primeiro_destinatario=False,
+    perito=False,
+    descricao='Aguarda principal',
+    Assinar=False
+)
+
 ato_180 = make_ato_wrapper(
     conclusao_tipo='Sobrestamento',
     modelo_nome='x180',

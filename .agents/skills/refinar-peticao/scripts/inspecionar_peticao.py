@@ -213,8 +213,22 @@ def _simular_regras_python(doc: dict, texto: str, proc_meta: dict, partes_raw: A
         if isinstance(proc_meta.get("tarefa"), dict)
         else (proc_meta.get("nomeTarefa") or proc_meta.get("tarefa") or "")
     )
-    papel = _norm(str(doc.get("papelUsuario") or doc.get("perfilUsuario") or doc.get("tipoPapel") or ""))
-    eh_perito = "perit" in papel or _norm(polo) == "terceiro" and "perit" in _norm(f"{tipo} {desc}")
+    papel = _norm(
+        str(
+            doc.get("papelUsuarioDocumento")
+            or doc.get("nomePapelUsuarioDocumento")
+            or doc.get("papelUsuario")
+            or doc.get("perfilUsuario")
+            or doc.get("tipoPapel")
+            or ""
+        )
+    )
+    polo_norm = _norm(polo)
+    eh_perito = (
+        "perit" in papel
+        or polo_norm in ("perito", "perita")
+        or (polo_norm == "terceiro" and "perit" in _norm(f"{tipo} {desc}"))
+    )
 
     item = SimpleNamespace(
         numero_processo=str(proc_meta.get("numero") or ""),

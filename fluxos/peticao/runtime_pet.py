@@ -262,7 +262,7 @@ def analise_pet(driver: Any, peticao, st_proc: Optional[dict] = None, dados_ja_e
         return False
 
     dados = _dados()
-    acao_analise = _detectar_acao_analise(texto, dados, item=peticao)
+    acao_analise = _detectar_acao_analise(texto, dados, item=peticao, driver=driver)
     if acao_analise == 'flag_apagar':
         if st.get('teve_acao_superior'):
             logger.info('[PET_CONFLITO] %s: flag_apagar ignorado (processo ja recebeu acao prioritaria)', peticao.numero_processo)
@@ -662,7 +662,7 @@ def _executar_processo_unificado(
                 if b_o == 'analise':
                     txt_o = extrair_texto_peticao_via_api(driver, it_o)
                     if txt_o:
-                        ac_o = _detectar_acao_analise(txt_o, _dados(), item=it_o)
+                        ac_o = _detectar_acao_analise(txt_o, _dados(), item=it_o, driver=driver)
                         if _eh_acao_homologar_acordo(ac_o):
                             tem_homologacao = True
                             break
@@ -1000,7 +1000,13 @@ def _normalizar(raw: dict) -> PeticaoItem:
         numero_processo=numero,
         tipo_peticao=(raw.get('nomeTipoProcessoDocumento') or raw.get('nomeTipoPeticao') or
                       raw.get('descricaoTipoPeticao') or raw.get('tipoPeticao') or ''),
-        descricao=(raw.get('descricao') or raw.get('descricaoPeticao') or ''),
+        descricao=(
+            raw.get('descricaoDocumento')
+            or raw.get('descricao')
+            or raw.get('descricaoPeticao')
+            or raw.get('titulo')
+            or ''
+        ),
         tarefa=tarefa,
         fase=(raw.get('faseProcessual') or raw.get('fase') or raw.get('nomeFase') or
               proc.get('fase') or ''),

@@ -1383,6 +1383,49 @@ def ato_anterior_eh_acordo_ou_extincao_api(
     return False
 
 
+_TERMOS_DESPACHO_ADMISSAO_ASSISTENTES = (
+    "venham a ser nomeados futuramente",
+    "admissao dos assistentes tecnicos",
+    "admissao dos assistentes",
+    "admitidos os assistentes",
+    "independentemente de novo despacho",
+    "autorizado o comparecimento ao local da pericia",
+    "cientes as partes da admissao",
+)
+
+
+def despacho_assistentes_admitidos_api(
+    client: Any,
+    id_proc: str,
+    *,
+    antes_de_id: Optional[int] = None,
+    limite_atos: int = 15,
+) -> bool:
+    """Verifica se despacho/decisão anterior já admitiu os assistentes técnicos (inclusive os que
+    venham a ser nomeados futuramente), dispensando novo despacho de Assist."""
+    timeline = obter_timeline_documentos(client, id_proc, com_movimentos=False)
+    if not timeline:
+        return False
+
+    atos = listar_atos_judiciais_timeline(
+        timeline,
+        tipos=("despacho", "decisao", "sentenca"),
+        antes_de_id=antes_de_id,
+        limite=limite_atos,
+    )
+    for _, doc_ato in atos:
+        did = doc_id_timeline(doc_ato)
+        if not did:
+            continue
+        txt = extrair_texto_documento_api(client, id_proc, did, timeout=20, usar_ocr=False)
+        if not txt:
+            continue
+        txt_norm = normalizar_basico(txt)
+        if any(t in txt_norm for t in _TERMOS_DESPACHO_ADMISSAO_ASSISTENTES):
+            return True
+    return False
+
+
 def ata_anterior_tem_arquivamento_api(
     client: Any,
     id_proc: str,
@@ -1730,6 +1773,45 @@ def ato_anterior_determina_pagamento_api(
             continue
         txt_norm = normalizar_basico(txt)
         if any(t in txt_norm for t in _TERMOS_COMANDO_PAGAMENTO_LIBERACAO):
+            return True
+    return False
+
+
+_HOMOLOGACAO_CALCULOS_TERMOS = (
+    "homologo os calculos",
+    "homologacao dos calculos",
+    "homologados os calculos",
+    "homologacao de calculos",
+)
+
+
+def ato_anterior_homologa_calculos_api(
+    client: Any,
+    id_proc: str,
+    *,
+    antes_de_id: Optional[int] = None,
+    limite_atos: int = 4,
+) -> bool:
+    """Verifica se há ato judicial anterior homologando cálculos (pré-requisito do suspprov)."""
+    timeline = obter_timeline_documentos(client, id_proc, com_movimentos=False)
+    if not timeline:
+        return False
+
+    atos = listar_atos_judiciais_timeline(
+        timeline,
+        tipos=("sentenca", "decisao", "despacho"),
+        antes_de_id=antes_de_id,
+        limite=limite_atos,
+    )
+    for _, doc_ato in atos:
+        did = doc_id_timeline(doc_ato)
+        if not did:
+            continue
+        txt = extrair_texto_documento_api(client, id_proc, did, timeout=20, usar_ocr=False)
+        if not txt:
+            continue
+        txt_norm = normalizar_basico(txt)
+        if any(t in txt_norm for t in _HOMOLOGACAO_CALCULOS_TERMOS):
             return True
     return False
 
@@ -2265,6 +2347,452 @@ def preparar_remessa_segundo_grau_api(
         logger.warning("[REMESSA_2G] Falha ao transitar para Remeter ao 2o Grau proc=%s: %s", id_proc, e)
 
     return resultado
+
+
+_RE_DESPACHO_CIENCIA_LAUDO = re.compile(
+    r"\bintimem-?se\s+as\s+partes\s+para\s+(?:tomar\s+)?ciencia\s+d[eo]\s+laudo\b"
+    r"|\bintimacao\s+das\s+partes\s+para\s+(?:tomar\s+)?ciencia\s+d[eo]\s+laudo\b"
+    r"|\bciencia\s+d[eo]\s+laudo\s+(?:tecnico|pericial)\b"
+)
+_RE_MANIFESTACAO_LAUDO = re.compile(
+    r"\b(?:manifesta\w*|impugna\w*|concord\w*|ciencia|discord\w*)\b"
+)
+_RE_TIPOS_INTERNOS_LAUDO = (
+    "despacho", "decisao", "sentenca", "certidao", "intimacao", "notificacao", "ata",
+    "apresentacao de laudo", "apresentacao de esclarecimentos", "indicacao de data",
+)
+
+
+def _doc_parece_manifestacao_laudo(tipo: Any, titulo: Any, texto: Any) -> bool:
+    tipo_n = normalizar_basico(tipo)
+    rotulo = normalizar_basico(f"{tipo or ''} {titulo or ''}")
+    if any(tipo_n.startswith(p) for p in _RE_TIPOS_INTERNOS_LAUDO):
+        return False
+    if any(
+        x in rotulo
+        for x in (
+            "quesitos", "parecer do assistente", "replica", "razoes finais",
+            "recurso", "agravo", "embargos", "contestacao",
+        )
+    ):
+        return False
+    texto_n = normalizar_basico(texto)
+    if "laudo" not in rotulo and "laudo" not in texto_n:
+        return False
+    if any(
+        x in rotulo
+        for x in ("manifestacao", "impugnacao", "concordancia", "ciencia", "discordancia", "peticao")
+    ):
+        return True
+    return bool(_RE_MANIFESTACAO_LAUDO.search(texto_n) and "laudo" in texto_n)
+
+
+def _parte_habilitada_laudo(parte: Dict[str, Any]) -> bool:
+    if not isinstance(parte, dict):
+        return False
+    if _nomes_advogados_da_parte(parte) or parte.get("procuradoria"):
+        return True
+    return _parte_passiva_eh_pjdp(parte)
+
+
+def _listar_partes_por_polo(client: Any, id_proc: str) -> Dict[str, List[Dict[str, Any]]]:
+    resultado: Dict[str, List[Dict[str, Any]]] = {"ativo": [], "passivo": []}
+    try:
+        partes_raw = client.partes(id_proc) if hasattr(client, "partes") else []
+    except Exception:
+        partes_raw = []
+    if isinstance(partes_raw, dict):
+        resultado["ativo"] = [
+            p for p in (partes_raw.get("ATIVO") or partes_raw.get("ativo") or []) if isinstance(p, dict)
+        ]
+        resultado["passivo"] = [
+            p for p in (partes_raw.get("PASSIVO") or partes_raw.get("passivo") or []) if isinstance(p, dict)
+        ]
+    elif isinstance(partes_raw, list):
+        for p in partes_raw:
+            if not isinstance(p, dict):
+                continue
+            polo = _normalizar_polo_parte(p.get("polo") or p.get("tipoPolo") or p.get("poloParte"))
+            if polo in resultado:
+                resultado[polo].append(p)
+    return resultado
+
+
+def _autor_do_documento_timeline(doc: Dict[str, Any]) -> str:
+    for chave in (
+        "signatario", "criador", "nomePessoaJuntada", "nomeSignatario", "nomeUsuario",
+        "nomeResponsavel", "usuarioCriacao", "autor",
+    ):
+        valor = doc.get(chave)
+        if isinstance(valor, str) and valor.strip():
+            return valor.strip()
+    return ""
+
+
+def avaliar_manifestacoes_laudo_api(
+    client: Any,
+    id_proc: str,
+    *,
+    id_doc_atual: Optional[int] = None,
+    polo_atual: str = "",
+    autor_atual: str = "",
+) -> Dict[str, Any]:
+    """Avalia se há contexto de laudo e se todas as partes com adv/PJDP já se manifestaram."""
+    res: Dict[str, Any] = {
+        "contexto_ok": False,
+        "tem_audiencia_designada": False,
+        "tem_laudo_pericial": False,
+        "id_despacho_laudo": None,
+        "total_partes_habilitadas": 0,
+        "partes_manifestadas": 0,
+        "todas_manifestaram": False,
+        "id_pericia": None,
+        "nome_perito": "",
+        "situacao_pericia": "",
+        "ja_solicitado": False,
+        "pericia_encerrada": False,
+        "motivo": "",
+    }
+    if not client or not id_proc:
+        res["motivo"] = "sem_client_ou_processo"
+        return res
+
+    timeline = obter_timeline_documentos(client, id_proc, com_movimentos=False)
+    if not timeline:
+        res["motivo"] = "sem_timeline"
+        return res
+
+    id_laudo: Optional[int] = None
+    for doc in timeline:
+        if "apresentacao de laudo pericial" not in doc_rotulo_timeline(doc):
+            continue
+        did_s = doc_id_timeline(doc)
+        if did_s.isdigit():
+            id_laudo = max(id_laudo or 0, int(did_s))
+    res["tem_laudo_pericial"] = id_laudo is not None
+
+    try:
+        auds = obter_audiencias_designadas_api(client, id_proc)
+    except Exception:
+        auds = []
+    res["tem_audiencia_designada"] = bool(auds)
+
+    limite_id = id_doc_atual if isinstance(id_doc_atual, int) and id_doc_atual > 0 else None
+    atos = listar_atos_judiciais_timeline(
+        timeline,
+        tipos=("despacho", "decisao"),
+        antes_de_id=limite_id,
+        limite=3,
+    )
+    id_desp: Optional[int] = None
+    for _, doc in atos:
+        did_s = doc_id_timeline(doc)
+        if not did_s:
+            continue
+        txt = extrair_texto_documento_api(client, id_proc, did_s, timeout=20, usar_ocr=False) or ""
+        if _RE_DESPACHO_CIENCIA_LAUDO.search(normalizar_basico(txt)):
+            if did_s.isdigit():
+                id_desp = int(did_s)
+            break
+    res["id_despacho_laudo"] = id_desp
+    res["contexto_ok"] = bool(
+        res["tem_audiencia_designada"] and res["tem_laudo_pericial"] and id_desp
+    )
+    if not res["contexto_ok"]:
+        res["motivo"] = "sem_contexto_laudo"
+        return res
+
+    # Perícia vinculada ao laudo mais recente
+    try:
+        pericias = client.pericias(id_proc) or []
+    except Exception:
+        pericias = []
+    candidatas: List[Dict[str, Any]] = []
+    for p in pericias:
+        if not isinstance(p, dict):
+            continue
+        id_doc_laudo_p = str(p.get("idDocumentoLaudo") or "").strip()
+        if id_laudo is not None and id_doc_laudo_p and id_doc_laudo_p != str(id_laudo):
+            continue
+        if not (p.get("laudoJuntado") or id_doc_laudo_p):
+            continue
+        candidatas.append(p)
+
+    if len(candidatas) == 1:
+        p = candidatas[0]
+        situacao_obj = p.get("situacao")
+        situacao_txt = (
+            str(situacao_obj.get("descricao") or situacao_obj.get("codigo") or "")
+            if isinstance(situacao_obj, dict)
+            else str(situacao_obj or "")
+        )
+        situacao_completa = normalizar_basico(f"{situacao_txt} {p.get('situacaoPericia') or ''}")
+        res["id_pericia"] = p.get("id")
+        res["nome_perito"] = str(p.get("nomePerito") or "")
+        res["situacao_pericia"] = situacao_completa
+        res["ja_solicitado"] = (
+            "aguardando esclarecimentos" in situacao_completa
+            or "aguardando_esclarecimentos" in situacao_completa
+        )
+        res["pericia_encerrada"] = any(
+            x in situacao_completa
+            for x in ("finalizada", "cancelada", "recusada", "substituida", "excluida")
+        )
+
+    # Partes habilitadas (advogado, procuradoria ou PJDP)
+    partes = _listar_partes_por_polo(client, id_proc)
+    habilitadas: List[Dict[str, Any]] = []
+    for polo in ("ativo", "passivo"):
+        for p in partes[polo]:
+            if not _parte_habilitada_laudo(p):
+                continue
+            advs = {
+                normalizar_basico(nome)
+                for nome in _nomes_advogados_da_parte(p)
+                if normalizar_basico(nome)
+            }
+            habilitadas.append(
+                {
+                    "polo": polo,
+                    "nome": normalizar_basico(p.get("nome") or p.get("nomeParte") or ""),
+                    "advs": advs,
+                    "pjdp": _parte_passiva_eh_pjdp(p),
+                }
+            )
+    res["total_partes_habilitadas"] = len(habilitadas)
+    if not habilitadas:
+        res["motivo"] = "sem_partes_habilitadas"
+        return res
+
+    manifestadas: set[int] = set()
+    docs_com_texto: List[tuple[str, Dict[str, Any]]] = []
+    for doc in timeline:
+        did_s = doc_id_timeline(doc)
+        if not did_s.isdigit():
+            continue
+        did_int = int(did_s)
+        if id_desp is not None and did_int <= id_desp:
+            continue
+        if limite_id is not None and did_int > limite_id:
+            continue
+        polo_doc = _normalizar_polo_parte(doc.get("tipoPolo") or doc.get("polo") or "")
+        if polo_doc not in ("ativo", "passivo"):
+            continue
+        tipo_doc = normalizar_basico(doc.get("tipo") or doc.get("tipoDocumento") or "")
+        if any(tipo_doc.startswith(p) for p in _RE_TIPOS_INTERNOS_LAUDO):
+            continue
+        docs_com_texto.append((did_s, doc))
+
+    for did_s, doc in docs_com_texto:
+        polo_doc = _normalizar_polo_parte(doc.get("tipoPolo") or doc.get("polo") or "")
+        texto_doc = extrair_texto_documento_api(client, id_proc, did_s, timeout=20, usar_ocr=False) or ""
+        if not _doc_parece_manifestacao_laudo(
+            doc.get("tipo") or doc.get("tipoDocumento"),
+            doc.get("titulo") or doc.get("descricao"),
+            texto_doc,
+        ):
+            continue
+        candidatas_polo = [i for i, h in enumerate(habilitadas) if h["polo"] == polo_doc]
+        if not candidatas_polo:
+            continue
+        if len(candidatas_polo) == 1:
+            manifestadas.add(candidatas_polo[0])
+            continue
+        autor_norm = normalizar_basico(_autor_do_documento_timeline(doc))
+        if not autor_norm and id_doc_atual and did_s.isdigit() and int(did_s) == id_doc_atual and autor_atual:
+            autor_norm = normalizar_basico(autor_atual)
+        if not autor_norm:
+            try:
+                det = client.documento_por_id(id_proc, did_s) or {}
+                autor_norm = normalizar_basico(
+                    det.get("signatario") or det.get("criador") or det.get("nomePessoaJuntada") or ""
+                )
+            except Exception:
+                autor_norm = ""
+        if not autor_norm:
+            continue
+        for idx in candidatas_polo:
+            h = habilitadas[idx]
+            if any(adv and (adv in autor_norm or autor_norm in adv) for adv in h["advs"]):
+                manifestadas.add(idx)
+            elif h["pjdp"] and any(
+                t in autor_norm for t in ("procurador", "advogado da uniao", "fazenda", "municipio", "estado")
+            ):
+                manifestadas.add(idx)
+            elif h["nome"] and h["nome"] in autor_norm:
+                manifestadas.add(idx)
+
+    res["partes_manifestadas"] = len(manifestadas)
+    res["todas_manifestaram"] = len(manifestadas) >= len(habilitadas)
+    if not res["todas_manifestaram"]:
+        res["motivo"] = "faltam_manifestacoes"
+    return res
+
+
+def _assinar_documento_certificado_tribunal_api(
+    client: Any,
+    id_proc: str,
+    id_doc: int,
+    *,
+    nome_recurso: str = "page:processo-pericias",
+) -> Dict[str, Any]:
+    return client.request_gateway(
+        "POST",
+        "/pje-comum-api/api/assinaturas2/certificadotribunal",
+        params={"modoExecucao": "SEQUENCIAL", "esperarAssinaturas": "true"},
+        json_data={
+            "processos": [
+                {
+                    "idProcesso": int(id_proc),
+                    "documentosPrincipais": [
+                        {
+                            "idProcesso": int(id_proc),
+                            "idProcessoDocumento": int(id_doc),
+                            "anexos": [],
+                            "associados": [],
+                        }
+                    ],
+                    "nomeRecurso": nome_recurso,
+                }
+            ],
+            "tipoAssinador": "OTP",
+            "algoritmoAssinatura": "RSA_SHA256",
+            "transitarNoFluxo": False,
+            "otp": "",
+            "otpPersistido": True,
+        },
+        headers={"Content-Type": "application/json"},
+        timeout=30,
+    )
+
+
+def solicitar_esclarecimentos_perito_api(
+    client: Any,
+    id_proc: str,
+    id_pericia: Any,
+    nome_perito: str,
+    *,
+    prazo_dias: int = 5,
+) -> Dict[str, Any]:
+    """Cria a intimação 'Solicitar Esclarecimentos', assina via OTP e atualiza a perícia."""
+    pid = str(id_proc or "").strip()
+    if not client or not pid or not id_pericia:
+        return {"ok": False, "motivo": "dados_invalidos"}
+
+    try:
+        r_param = client.request_gateway(
+            "GET", f"/pje-comum-api/api/processos/id/{pid}/documentos/minuta/S/parametros"
+        )
+        param_data = r_param.get("data") if isinstance(r_param.get("data"), dict) else {}
+        estruturas = param_data.get("estruturasDocumento") or []
+        estrutura_id = next(
+            (e.get("id") for e in estruturas if isinstance(e, dict) and e.get("padraoFuncionalidade")),
+            estruturas[0].get("id") if estruturas and isinstance(estruturas[0], dict) else None,
+        )
+        tipos = param_data.get("tiposDocumentoProcessoRecurso") or []
+        tipo_obj = (tipos[0].get("tipo") if tipos and isinstance(tipos[0], dict) else {}) or {}
+        id_tipo = tipo_obj.get("id") or 60
+        nome_tipo = str(tipo_obj.get("nomeTipoProcessoDocumento") or "Intimação")
+        if not estrutura_id:
+            return {"ok": False, "motivo": "sem_estrutura_minuta_s"}
+
+        payload_template = [
+            {"chave": "prazoEntregaDias", "valor": str(prazo_dias)},
+            {"chave": "nomePerito", "valor": str(nome_perito or "")},
+            {"chave": "idEstruturaDocumento", "valor": str(estrutura_id)},
+        ]
+        r_tmpl = client.request_gateway(
+            "POST",
+            f"/pje-comum-api/api/processos/id/{pid}/documentos/minuta/S/template",
+            json_data=payload_template,
+            headers={"Content-Type": "application/json"},
+            timeout=20,
+        )
+        tmpl = r_tmpl.get("data") if isinstance(r_tmpl.get("data"), dict) else {}
+        if not r_tmpl.get("ok") or not tmpl:
+            return {"ok": False, "motivo": "falha_template", "erro": r_tmpl.get("error")}
+
+        meta_payload = {
+            "estruturaDocumento": {"id": 0, "titulo": "", "padraoFuncionalidade": True},
+            "numComentariosNaoLidos": 0,
+            "tipoArquivo": "HTML",
+            "tipo": nome_tipo,
+            "anexos": [],
+            "idTipo": int(id_tipo),
+            "titulo": nome_tipo,
+        }
+        r_meta = client.request_gateway(
+            "POST",
+            f"/pje-comum-api/api/processos/id/{pid}/documentos/minuta/S/metadados",
+            json_data=meta_payload,
+            headers={"Content-Type": "application/json"},
+            timeout=20,
+        )
+        meta = r_meta.get("data") if isinstance(r_meta.get("data"), dict) else {}
+        id_doc = int(meta.get("id") or 0)
+        if not r_meta.get("ok") or not id_doc:
+            return {"ok": False, "motivo": "falha_metadados", "erro": r_meta.get("error")}
+
+        topicos = tmpl.get("topicos") or []
+        put_payload: Dict[str, Any] = {
+            "topicos": topicos,
+            "minutaTipoFuncionalidade": tmpl.get("minutaTipoFuncionalidade")
+            if tmpl.get("minutaTipoFuncionalidade") is not None
+            else "\u0000",
+            "id": id_doc,
+        }
+        versao = tmpl.get("version") or meta.get("version")
+        if versao is not None:
+            put_payload["version"] = versao
+        md5 = tmpl.get("md5") or meta.get("md5")
+        if md5:
+            put_payload["md5"] = md5
+        r_put = client.request_gateway(
+            "PUT",
+            f"/pje-comum-api/api/processos/id/{pid}/documentos/minuta/{id_doc}",
+            json_data=put_payload,
+            headers={"Content-Type": "application/json"},
+            timeout=20,
+        )
+        if not r_put.get("ok"):
+            return {"ok": False, "motivo": "falha_salvar_minuta", "id_documento": id_doc, "erro": r_put.get("error")}
+
+        r_sign = _assinar_documento_certificado_tribunal_api(client, pid, id_doc)
+        data_sign = r_sign.get("data") if isinstance(r_sign.get("data"), dict) else {}
+        erros_proc = [
+            str(p.get("mensagemDeErro") or "").strip()
+            for p in (data_sign.get("processos") or [])
+            if isinstance(p, dict) and str(p.get("mensagemDeErro") or "").strip()
+        ]
+        if not r_sign.get("ok") or data_sign.get("sucesso") is not True or erros_proc:
+            return {
+                "ok": False,
+                "motivo": "falha_assinatura",
+                "id_documento": id_doc,
+                "erro": r_sign.get("error") or (erros_proc[0] if erros_proc else data_sign.get("mensagem")),
+            }
+
+        r_escl = client.request_gateway(
+            "PUT",
+            f"/pje-comum-api/api/processos/id/{pid}/pericias/{id_pericia}/esclarecimentos/",
+            json_data={
+                "prazoEsclarecimentoDias": int(prazo_dias),
+                "idDocumentoIntimacaoAutomatica": id_doc,
+            },
+            headers={"Content-Type": "application/json"},
+            timeout=20,
+        )
+        if not r_escl.get("ok"):
+            return {
+                "ok": False,
+                "motivo": "falha_atualizar_pericia",
+                "id_documento": id_doc,
+                "erro": r_escl.get("error"),
+            }
+        return {"ok": True, "id_documento": id_doc, "id_pericia": id_pericia, "prazo_dias": prazo_dias}
+    except Exception as exc:
+        logger.warning("[PET_ESCL_LAUDO] Falha ao solicitar esclarecimentos proc=%s: %s", pid, exc)
+        return {"ok": False, "motivo": "excecao", "erro": str(exc)}
 
 
 def executar_wrapper_ato(fn_ato: Any, driver: Any, *args: Any, **kwargs: Any) -> bool:

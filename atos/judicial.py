@@ -25,6 +25,7 @@ from .wrappers_ato import (
     ato_edital,
     ato_sobrestamento,
     ato_prov,
+    ato_pgarantia,
     ato_180,
     ato_x90,
     ato_pesqliq_original,

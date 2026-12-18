@@ -127,6 +127,7 @@ try:
         ato_xpatr5,
         ato_xptema75,
         ato_xpsusp,
+        ato_pgarantia,
         ato_xpargos,
         ato_xpacopad,
         ato_de_hte,
@@ -158,7 +159,7 @@ except ImportError:
     ato_xpredj = ato_xpcju = ato_xp2dc = ato_xpnprazo = ato_xp765 = None
     ato_xp112 = ato_xpdil = ato_xpcobf = ato_xpratac = ato_xpdocrda = None
     ato_xpmant = ato_xpsisin = ato_xp185 = ato_xpatr5 = ato_xptema75 = None
-    ato_xpsusp = ato_xpargos = ato_xpacopad = ato_de_hte = ato_xpacopar = ato_xphte = None
+    ato_xpsusp = ato_pgarantia = ato_xpargos = ato_xpacopad = ato_de_hte = ato_xpacopar = ato_xphte = None
     ato_xp434 = ato_xprosto = ato_xpserp = ato_xprena = None
 
 
@@ -907,6 +908,9 @@ _RE_REPLICA_RAZOES_EXCLUSAO = re.compile(
     r'|assistente\s+tecnico'
     r')\b'
 )
+_RE_MANIFESTACAO_LAUDO_PET = re.compile(
+    r'\b(?:manifesta\w*|impugna\w*|concord\w*|ciencia|discord\w*)\b'
+)
 _RE_SECAO_PEDIDOS_TITULO = re.compile(
     r'\b(?:dos\s+pedidos|do\s+pedido|dos\s+requerimentos|do\s+requerimento)\b'
 )
@@ -968,7 +972,11 @@ _RE_PEDIDO_AGUARDAR_OFICIO = re.compile(
 )
 _RE_DESCUMP_ACORDO_TERMO = re.compile(
     r'\b(?:descumprimento\s+d[eo]\s+acordo|inadimplemento\s+d[eo]\s+acordo'
-    r'|acordo\s+descumprido|nao\s+cumprimento\s+do\s+acordo)\b'
+    r'|acordo\s+descumprido|nao\s+cumprimento\s+do\s+acordo'
+    r'|pagamento\s+d[eo]\s+acordo\s+em\s+atraso'
+    r'|parcela\w*\s+(?:d[eo]\s+acordo\s+)?pag\w*\s+em\s+atraso'
+    r'|execucao\s+da\s+multa|cobranca\s+da\s+multa|aplicacao\s+da\s+multa'
+    r'|multa\s+(?:estipulada|prevista\s+no\s+acordo|d[eo]\s+acordo))\b'
 )
 _RE_DESCUMP_ACORDO_HISTORICO = re.compile(
     r'\b(?:nao\s+implica\s+renuncia|decorrente\s+do\s+descumprimento|anteriormente\s+homologado'
@@ -980,7 +988,9 @@ _RE_ACORDO_REAL = re.compile(
     r'|execucao\s+d[eo]\s+acordo'
     r'|acordo\s+homologado'
     r'|parcela\w*\s+(?:do\s+acordo|vencida|em\s+atraso|inadimplid)'
-    r'|multa\s+(?:do\s+acordo|prevista\s+no\s+acordo|moratoria))\b'
+    r'|multa\s+(?:do\s+acordo|prevista\s+no\s+acordo|moratoria)'
+    r'|execucao\s+da\s+multa|cobranca\s+da\s+multa'
+    r'|pagamento\s+d[eo]\s+acordo\s+em\s+atraso)\b'
 )
 
 
@@ -1054,6 +1064,65 @@ def _tem_indicacao_assistente(texto: str) -> bool:
         k in texto
         for k in ('indicar assistente', 'indicar assistentes', 'assistente tecnico', 'assistentes tecnicos')
     )
+
+
+def _eh_peticao_proprio_assistente(texto: str, item: Any = None) -> bool:
+    """Identifica petição/parecer do próprio assistente técnico (ex.: Peticionamento Avulso),
+    que não é manifestação de parte e não deve gerar novo despacho de Assist."""
+    meta = ''
+    if item is not None:
+        meta = normalizar_texto(
+            f"{getattr(item, 'tipo_peticao', '') or ''} {getattr(item, 'descricao', '') or ''}"
+        )
+        polo = _polo(item)
+        if polo and polo not in ('ativo', 'passivo'):
+            return True
+    if 'peticionamento avulso' in meta or 'peticao avulsa' in meta:
+        return True
+    t = texto or ''
+    if 'assistente tecnico' in t and any(
+        x in t for x in ('apresentar suas conclusoes', 'parecer tecnico que se segue')
+    ):
+        return True
+    return False
+
+
+def _despacho_admitiu_assistentes(driver, item) -> bool:
+    if driver is None:
+        return False
+    try:
+        from Fix.variaveis import cliente_para
+        from fluxos.peticao.api.contexto_api import despacho_assistentes_admitidos_api
+        client = cliente_para(driver)
+        id_proc = _id_processo_peticao(driver, item)
+        if not client or not id_proc:
+            return False
+        id_doc_str = str(getattr(item, 'id_item', '') or '').strip()
+        antes_de = int(id_doc_str) if id_doc_str.isdigit() else None
+        return despacho_assistentes_admitidos_api(client, id_proc, antes_de_id=antes_de, limite_atos=15)
+    except Exception as e:
+        logger.debug('[ASSIST] falha ao verificar despacho de admissao dos assistentes: %s', e)
+        return False
+
+
+def executar_assistente_tecnico_condicional(driver, item) -> bool:
+    """Gera GIGS `xs audx` + despacho Assist, salvo se a petição for do próprio assistente
+    (peticionamento avulso/parecer) ou se já houver despacho de admissão dos assistentes."""
+    num_proc = getattr(item, 'numero_processo', '') or ''
+    if _eh_peticao_proprio_assistente('', item):
+        logger.info('[ASSIST] %s: peticao do proprio assistente/peticionamento avulso -> skip', num_proc)
+        return True
+    if _despacho_admitiu_assistentes(driver, item):
+        logger.info('[ASSIST] %s: despacho de admissao dos assistentes ja existe -> skip', num_proc)
+        return True
+
+    ok_gigs = bool(_gigs("1", "", "xs audx")(driver, item))
+    if ato_assistente:
+        res = ato_assistente(driver)
+        ok_ato = bool(res[0] if isinstance(res, tuple) else res)
+    else:
+        ok_ato = False
+    return ok_gigs and ok_ato
 
 
 def _eh_pedido_teimosinha(texto: str) -> bool:
@@ -1411,11 +1480,24 @@ _RE_DESC_COMPROVANTE_ACORDO = re.compile(r'\b(?:comprovante|pagamento|quitacao)\
 
 
 def _eh_desc_comprovante_acordo(desc: str) -> bool:
-    """Identifica na descrição comprovante de pagamento direto de acordo (excluindo depósito judicial/guia e descumprimento)."""
-    if not desc or 'acordo' not in desc:
+    """Identifica na descrição comprovante/pagamento de acordo ou pagamento com pedido de extinção
+    (ex.: "Comprova pagamento e requer extinção"), excluindo depósito judicial/guia, descumprimento,
+    multa e atraso. A palavra "acordo" pode estar apenas no texto da petição."""
+    if not desc:
         return False
-    if any(x in desc for x in ('descumprimento', 'inadimplemento', 'deposito judicial', 'guia', 'alvara', 'recurs')):
+    if any(
+        x in desc
+        for x in (
+            'descumprimento', 'inadimplemento', 'deposito judicial', 'guia',
+            'alvara', 'recurs', 'multa', 'atraso',
+        )
+    ):
         return False
+    if 'acordo' not in desc:
+        tem_pgto = any(x in desc for x in ('pagamento', 'comprovante', 'quitacao'))
+        tem_extincao = any(x in desc for x in ('extincao', 'extinto', 'extinguir'))
+        if not (tem_pgto and tem_extincao):
+            return False
     return bool(_RE_DESC_COMPROVANTE_ACORDO.search(desc))
 
 
@@ -1426,11 +1508,43 @@ def _eh_comprovante_direto_acordo(texto: str, item: Any = None) -> bool:
         meta = normalizar_texto(
             f"{getattr(item, 'tipo_peticao', '') or ''} {getattr(item, 'descricao', '') or ''}"
         )
+    if _eh_pedido_descumprimento_acordo(texto or ''):
+        return False
     if any(x in (texto or '') for x in ('descumprimento', 'inadimplemento')):
+        return False
+    if any(
+        x in (texto or '')
+        for x in (
+            'nao localizou o pagamento',
+            'nao localizou qualquer pagamento',
+            'nao encontrou o pagamento',
+            'comprove aos autos o pagamento',
+        )
+    ):
         return False
     if _RE_DEPOSITO_JUDICIAL.search(texto or '') or _RE_DEPOSITO_JUDICIAL.search(meta):
         return False
     if _RE_COMPROVANTE_ACORDO_TEXTO.search(texto or ''):
+        return True
+    t = texto or ''
+    if (
+        'acordo' in t
+        and any(
+            k in t
+            for k in (
+                'pagamento', 'deposito bancario', 'transferencia', 'comprovante',
+                'quitacao', 'ted', 'pix',
+            )
+        )
+        and any(
+            k in t
+            for k in (
+                'extincao', 'extinto', 'extinguir', 'art. 924', 'artigo 924',
+                'reputa cumprido', 'presumo integralmente cumprido',
+                'cumprimento de todas as obrigacoes',
+            )
+        )
+    ):
         return True
     return _eh_desc_comprovante_acordo(meta)
 
@@ -1502,6 +1616,7 @@ _RE_COMPROVANTE_DEPOSITO_JUDICIAL_REAL = re.compile(
     r'|deposito\s+judicial\s+(?:realizado|efetuado|comprovado|anexo|juntado)'
     r'|juntada\s+d[aeo]\s+(?:guia|comprovante)\s+(?:de\s+)?(?:deposito|pagamento|recolhimento)'
     r'|comprova\w*\s+(?:o\s+)?(?:deposito\s+judicial|pagamento\s+em\s+juizo|recolhimento\s+d[eo]\s+deposito)'
+    r'|guias?\s+(?:devidamente\s+)?(?:quitad[ao]s?|pag[ao]s?|recolhid[ao]s?|de\s+pagamento)'
     r')\b'
 )
 
@@ -1578,6 +1693,87 @@ def executar_liberacao_comprovante_deposito(driver: Any, item: Any) -> bool:
 
 
 executar_liberacao_comprovante_deposito.__name__ = 'liberacao_comprovante_deposito'
+
+
+_RE_VALOR_REAIS = re.compile(r'r\$\s*\d')
+
+
+def _eh_execucao_provisoria_garantia_integral(texto: str) -> bool:
+    """Petição que comprova garantia integral por depósito judicial (guia/comprovante anexos, valor em R$)."""
+    t = re.sub(r'\s+', ' ', normalizar_texto(texto or '')).strip()
+    if 'garantia integral' not in t:
+        return False
+    if 'deposito judicial' not in t:
+        return False
+    if 'anexo' not in t:
+        return False
+    if not _RE_VALOR_REAIS.search(t):
+        return False
+    return any(x in t for x in ('guia', 'comprovante', 'extrato'))
+
+
+def _eh_cumprimento_provisorio_sentenca_peticao(driver, item) -> bool:
+    """True quando a classe do processo é Cumprimento Provisório de Sentença (CumPrSe)."""
+    try:
+        from Fix.variaveis import cliente_para
+        from fluxos.peticao.api.contexto_api import obter_classe_judicial_api
+        client = cliente_para(driver)
+        id_proc = _id_processo_peticao(driver, item)
+        if not client or not id_proc:
+            return False
+        classe_n = normalizar_texto(obter_classe_judicial_api(client, id_proc, item=item))
+        return 'cumprimento provisorio de sentenca' in classe_n or 'cumprse' in classe_n
+    except Exception as e:
+        logger.debug('[PROVGARANTIA] falha ao verificar classe do processo: %s', e)
+        return False
+
+
+def executar_provgarantia_garantia_provisoria(driver, item) -> bool:
+    """Após homologação, em cumprimento provisório com garantia integral por depósito judicial,
+    o feito deve aguardar o retorno dos autos principais: executa `ato_pgarantia` (modelo `to da provisoria para`)."""
+    from fluxos.peticao.api.contexto_api import (
+        ato_anterior_homologa_calculos_api,
+        obter_classe_judicial_api,
+        resolver_cliente_e_processo,
+    )
+
+    num_proc = getattr(item, 'numero_processo', '') or ''
+    client, id_proc = resolver_cliente_e_processo(driver, item)
+    if not client or not id_proc:
+        logger.warning('[PROVGARANTIA] %s: cliente ou processo ausente -> sem acao', num_proc)
+        return True
+
+    id_doc_str = str(getattr(item, 'id_item', '') or '').strip()
+    antes_de = int(id_doc_str) if id_doc_str.isdigit() else None
+
+    classe = obter_classe_judicial_api(client, id_proc, item=item)
+    classe_n = normalizar_texto(classe)
+    if not ('cumprimento provisorio de sentenca' in classe_n or 'cumprse' in classe_n):
+        logger.info('[PROVGARANTIA] %s: classe "%s" nao e cumprimento provisorio -> sem acao', num_proc, classe or '-')
+        return True
+
+    tem_anexo = _peticao_tem_anexo(driver, item)
+    if tem_anexo is False:
+        logger.info('[PROVGARANTIA] %s: peticao sem anexos (guia/comprovante) -> sem acao', num_proc)
+        return True
+
+    if not ato_anterior_homologa_calculos_api(client, id_proc, antes_de_id=antes_de, limite_atos=4):
+        logger.info('[PROVGARANTIA] %s: sem homologacao de calculos anterior -> sem acao', num_proc)
+        return True
+
+    if not ato_pgarantia:
+        logger.error('[PROVGARANTIA] %s: wrapper ato_pgarantia indisponivel', num_proc)
+        return False
+
+    logger.info(
+        '[PROVGARANTIA] %s: homologacao + garantia integral por deposito judicial -> provgarantia (aguarda autos principais)',
+        num_proc,
+    )
+    res = ato_pgarantia(driver)
+    return bool(res[0] if isinstance(res, tuple) else res)
+
+
+executar_provgarantia_garantia_provisoria.__name__ = 'provgarantia_garantia_provisoria'
 
 
 def executar_homologacao_acordo_ou_hte(driver: Any, item: Any) -> bool:
@@ -1768,8 +1964,12 @@ def executar_juntada_jucesp_idpj(driver, item) -> bool:
 executar_juntada_jucesp_idpj.__name__ = 'juntada_jucesp_idpj'
 
 
-_RE_MOV_IMPROCEDENTE = re.compile(r'\bjulgad[oa]s?\s+improcedentes?\b')
-_RE_MOV_PROCEDENTE = re.compile(r'\bjulgad[oa]s?\s+(?:parcialmente\s+)?procedentes?(?:\s+em\s+parte)?\b')
+_RE_MOV_IMPROCEDENTE = re.compile(
+    r'\bjulgad[oa]s?(?:\s*\(\s*s\s*\))?\s+improcedentes?(?:\s*\(\s*s\s*\))?\b'
+)
+_RE_MOV_PROCEDENTE = re.compile(
+    r'\bjulgad[oa]s?(?:\s*\(\s*s\s*\))?\s+(?:parcialmente\s+)?procedentes?(?:\s*\(\s*s\s*\))?(?:\s+em\s+parte)?\b'
+)
 
 
 def _normalizar_polo_ro(valor: Any) -> str:
@@ -2344,7 +2544,7 @@ def executar_contrarrazoes_conhecimento(driver: Any, item: Any = None) -> bool:
 executar_contrarrazoes_conhecimento.__name__ = 'contrarrazoes_conhecimento'
 
 
-def _detectar_acao_analise(texto: str, dados: _Dados, item: Any = None):
+def _detectar_acao_analise(texto: str, dados: _Dados, item: Any = None, driver: Any = None):
     if not texto:
         return None
     texto = normalizar_texto(texto)
@@ -2395,11 +2595,11 @@ def _detectar_acao_analise(texto: str, dados: _Dados, item: Any = None):
         pesquisas_pedidas_exec = extrair_pesquisas_pedidas(texto)
         if pesquisas_pedidas_exec or eh_pedido_bloqueio_chave_pix_sisbajud(texto):
             return (executar_pesquisa_patrimonial_auditada,)
-    if _eh_pedido_convenio(texto, r'\bccs\b') and _eh_pedido_convenio(texto, r'\bcensec\b') and _eh_pedido_convenio(texto, r'\binfojud\b'):
+    if em_exec and _eh_pedido_convenio(texto, r'\bccs\b') and _eh_pedido_convenio(texto, r'\bcensec\b') and _eh_pedido_convenio(texto, r'\binfojud\b'):
         return (_gigs("1", "", "xs cumprir"), _w(ato_conv)) if ato_conv else (_gigs("1", "", "xs cumprir"),)
-    if _eh_pedido_convenio(texto, r'\bcensec\b') and 'ccs' not in bloco_pedidos:
+    if em_exec and _eh_pedido_convenio(texto, r'\bcensec\b') and 'ccs' not in bloco_pedidos:
         return (_gigs("1", "", "xs censec"), _w(ato_censec)) if ato_censec else (_gigs("1", "", "xs censec"),)
-    if _eh_pedido_convenio(texto, r'\bccs\b'):
+    if em_exec and _eh_pedido_convenio(texto, r'\bccs\b'):
         return (_gigs("1", "", "xs ccs"), _w(ato_ccs)) if ato_ccs else (_gigs("1", "", "xs ccs"),)
     if em_exec and _eh_pedido_convenio(texto, r'\bsniper\b') and not any(x in bloco_pedidos for x in ['ccs', 'censec', 'infojud']):
         return (
@@ -2477,6 +2677,36 @@ def _detectar_acao_analise(texto: str, dados: _Dados, item: Any = None):
         if testemunha_fora_sp:
             return (_w(ato_xptest),) if ato_xptest else None
         return (_w(ato_indef_aud_virtual),) if ato_indef_aud_virtual else None
+    if em_conh and _eh_manifestacao_laudo_peticao(item, texto):
+        if driver is None:
+            return (solicitar_esclarecimentos_perito_peticao,)
+        try:
+            from Fix.variaveis import cliente_para
+            from fluxos.peticao.api.contexto_api import avaliar_manifestacoes_laudo_api
+            client = cliente_para(driver)
+            id_proc = _id_processo_peticao(driver, item)
+            id_doc_atual = None
+            bruto = str(getattr(item, 'id_item', '') or '').strip()
+            if bruto.isdigit():
+                id_doc_atual = int(bruto)
+            info_laudo = avaliar_manifestacoes_laudo_api(
+                client,
+                id_proc,
+                id_doc_atual=id_doc_atual,
+                polo_atual=polo,
+                autor_atual=str(getattr(item, 'nome_usuario', '') or ''),
+            )
+            if info_laudo.get('contexto_ok'):
+                if (
+                    not info_laudo.get('todas_manifestaram')
+                    or info_laudo.get('ja_solicitado')
+                    or info_laudo.get('pericia_encerrada')
+                    or not info_laudo.get('id_pericia')
+                ):
+                    return None
+                return (solicitar_esclarecimentos_perito_peticao,)
+        except Exception as e:
+            logger.warning('[PET_ESCL_LAUDO] %s: falha ao verificar contexto de laudo: %s', getattr(item, 'numero_processo', '-'), e)
     if 'impugnacao ao laudo' in texto and em_conh and not any(x in texto for x in ['quesitos complementares', 'esclarecimentos']):
         return (_w(ato_impug_nada),) if ato_impug_nada else None
     if ('idpj' in texto or 'desconsideracao da personalidade' in texto) and em_exec:
@@ -2487,6 +2717,8 @@ def _detectar_acao_analise(texto: str, dados: _Dados, item: Any = None):
 
     if em_conh and _eh_peticao_quesitos(texto, item=item):
         if _tem_indicacao_assistente(texto):
+            if _eh_peticao_proprio_assistente(texto, item) or _despacho_admitiu_assistentes(driver, item):
+                return None
             return (_gigs("1", "", "xs audx"), _w(ato_assistente)) if ato_assistente else (_gigs("1", "", "xs audx"),)
         return 'flag_apagar'
 
@@ -2495,12 +2727,19 @@ def _detectar_acao_analise(texto: str, dados: _Dados, item: Any = None):
     if em_conh and _eh_replica_ou_razoes_finais_texto(texto, item=item):
         return (executar_replica_ou_razoes_finais_apagar,)
     if 'assistente tecnico' in texto:
+        if _eh_peticao_proprio_assistente(texto, item) or _despacho_admitiu_assistentes(driver, item):
+            return None
         return (_gigs("1", "", "xs audx"), _w(ato_assistente)) if ato_assistente else (_gigs("1", "", "xs audx"),)
     em_liq = 'liquidacao' in fase
     if (em_liq or em_exec) and _eh_juntada_custas(texto, item=item):
         return (executar_custas_exti_acordo,)
     if (em_exec or em_liq) and _eh_comprovante_direto_acordo(texto, item=item):
         return (executar_comprovante_acordo_exti,)
+    if em_exec and _eh_execucao_provisoria_garantia_integral(texto):
+        if driver is None:
+            return (executar_provgarantia_garantia_provisoria,)
+        if _eh_cumprimento_provisorio_sentenca_peticao(driver, item):
+            return (executar_provgarantia_garantia_provisoria,)
     if (em_exec or em_liq) and _eh_comprovante_deposito_judicial_liberacao(texto, item=item):
         return (executar_liberacao_comprovante_deposito,)
 
@@ -2529,7 +2768,7 @@ def _detectar_acao_analise(texto: str, dados: _Dados, item: Any = None):
         return (_w(ato_xp765),) if ato_xp765 else None
     if any(x in texto for x in ['autos principais', 'processo principal']) and any(x in texto for x in ['suspens', 'sobrest', 'aguardar retorno']) and em_exec:
         return (_w(ato_xpsusp),) if ato_xpsusp else None
-    if any(x in texto for x in ['homologacao de transacao extrajudicial', 'transacao extrajudicial', 'acordo extrajudicial']):
+    if any(x in texto for x in ['homologacao de transacao extrajudicial', 'transacao extrajudicial', 'acordo extrajudicial']) and not ('custas' in texto or 'habilitacao' in texto):
         return (_w(ato_xphte),) if ato_xphte else None
     if any(x in texto for x in ['acordo parcial', 'homologacao parcial do acordo', 'homologacao de acordo parcial']) and em_exec:
         return (_w(ato_xpacopar),) if ato_xpacopar else None
@@ -2678,6 +2917,112 @@ def executar_esclarecimentos_conhecimento(driver, item) -> bool:
 executar_esclarecimentos_conhecimento.__name__ = 'esclarecimentos_conhecimento'
 
 
+def _id_processo_peticao(driver, item) -> str:
+    id_proc = str(getattr(item, 'id_processo', '') or '').strip()
+    if not id_proc:
+        m_url = re.search(r'/processo/(\d+)\b', str(getattr(driver, 'current_url', '') or ''))
+        if m_url:
+            id_proc = m_url.group(1)
+    if not id_proc and getattr(item, 'numero_processo', ''):
+        try:
+            from Fix.variaveis import cliente_para
+            client = cliente_para(driver)
+            id_proc = str(client.id_processo_por_numero(item.numero_processo) or '').strip()
+        except Exception:
+            id_proc = ''
+    return id_proc
+
+
+def _eh_manifestacao_laudo_peticao(item, texto: str) -> bool:
+    if getattr(item, 'eh_perito', False):
+        return False
+    tipo = normalizar_texto(getattr(item, 'tipo_peticao', '') or '')
+    desc = normalizar_texto(getattr(item, 'descricao', '') or '')
+    if any(
+        x in tipo
+        for x in (
+            'contestacao', 'replica', 'razoes finais', 'recurso', 'agravo',
+            'embargos', 'quesitos', 'parecer do assistente', 'apresentacao de laudo',
+        )
+    ):
+        return False
+    texto_n = normalizar_texto(texto or '')
+    rotulo = f'{tipo} {desc}'
+    if 'laudo' not in texto_n and 'laudo' not in rotulo:
+        return False
+    return bool(_RE_MANIFESTACAO_LAUDO_PET.search(f'{rotulo} {texto_n}'))
+
+
+def solicitar_esclarecimentos_perito_peticao(driver, item) -> bool:
+    """Se todas as partes com adv/PJDP já se manifestaram sobre o laudo, solicita
+    esclarecimentos ao perito em 5 dias. Caso falte manifestação de alguma parte, não age."""
+    try:
+        from Fix.variaveis import cliente_para
+        from fluxos.peticao.api.contexto_api import (
+            avaliar_manifestacoes_laudo_api,
+            solicitar_esclarecimentos_perito_api,
+        )
+        client = cliente_para(driver)
+    except Exception as e:
+        logger.error('[PET_ESCL_LAUDO] Falha ao obter cliente API: %s', e)
+        return False
+
+    id_proc = _id_processo_peticao(driver, item)
+    if not id_proc:
+        logger.warning('[PET_ESCL_LAUDO] id_processo ausente — nao e possivel solicitar esclarecimentos')
+        return False
+
+    id_doc_atual = None
+    bruto = str(getattr(item, 'id_item', '') or '').strip()
+    if bruto.isdigit():
+        id_doc_atual = int(bruto)
+    info = avaliar_manifestacoes_laudo_api(
+        client,
+        id_proc,
+        id_doc_atual=id_doc_atual,
+        polo_atual=_polo(item),
+        autor_atual=str(getattr(item, 'nome_usuario', '') or ''),
+    )
+    num_proc = getattr(item, 'numero_processo', '-')
+    if not info.get('contexto_ok'):
+        logger.info('[PET_ESCL_LAUDO] %s: sem contexto de laudo/despacho/audiencia -> skip', num_proc)
+        return True
+    if info.get('pericia_encerrada'):
+        logger.info('[PET_ESCL_LAUDO] %s: pericia encerrada (%s) -> skip', num_proc, info.get('situacao_pericia'))
+        return True
+    if info.get('ja_solicitado'):
+        logger.info('[PET_ESCL_LAUDO] %s: esclarecimentos ja solicitados (%s) -> skip', num_proc, info.get('situacao_pericia'))
+        return True
+    if not info.get('todas_manifestaram'):
+        logger.info(
+            '[PET_ESCL_LAUDO] %s: faltam manifestacoes (%s/%s) -> skip',
+            num_proc, info.get('partes_manifestadas'), info.get('total_partes_habilitadas'),
+        )
+        return True
+    if not info.get('id_pericia'):
+        logger.warning('[PET_ESCL_LAUDO] %s: pericia do laudo nao identificada de forma unica -> skip', num_proc)
+        return True
+
+    res = solicitar_esclarecimentos_perito_api(
+        client,
+        id_proc,
+        info.get('id_pericia'),
+        info.get('nome_perito') or '',
+        prazo_dias=5,
+    )
+    if res.get('ok'):
+        logger.info(
+            '[PET_ESCL_LAUDO] %s: esclarecimentos solicitados ao perito %s (pericia=%s, doc=%s, prazo=5 dias)',
+            num_proc, info.get('nome_perito') or '-', info.get('id_pericia'), res.get('id_documento'),
+        )
+        return True
+    logger.error('[PET_ESCL_LAUDO] %s: falha ao solicitar esclarecimentos: %s', num_proc, res)
+    return False
+
+
+solicitar_esclarecimentos_perito_peticao.__name__ = 'solicitar_esclarecimentos_perito'
+
+
 def _regras(item, driver=None):
     """Tabela unica: (bucket, condicao, acoes)."""
     tipo   = normalizar_texto(item.tipo_peticao or '')
@@ -2729,7 +3074,7 @@ def _regras(item, driver=None):
         ('execucao_direta', 'calculos' in tipo and (contesta_calc or ato_respcalc),                                           (lambda driver, item: contesta_calc(item, driver),) if contesta_calc else (_w(ato_respcalc),) if ato_respcalc else None),
         ('execucao_direta', ('contestacao' in tipo or 'impugnacao' in tipo) and polo == 'passivo' and 'execucao' in f and 'idpj' in desc and ato_cont_idpj, (_w(ato_cont_idpj),)),
         ('execucao_direta', 'desconsideracao da personalidade' in tipo and polo == 'ativo' and 'execucao' in f and (ato_idpjgeral or ato_jucesp), (executar_pedido_idpj_ou_jucesp,)),
-        ('execucao_direta', 'assistente' in tipo,                                         (_gigs("1", "", "xs audx"), _w(ato_assistente)) if ato_assistente else (_gigs("1", "", "xs audx"),)),
+        ('execucao_direta', 'assistente' in tipo,                                         (executar_assistente_tecnico_condicional,)),
         ('execucao_direta', 'impugnacao' in tipo and ('liquidacao' in f or 'execucao' in f) and 'idpj' not in desc and polo != 'ativo' and ato_concor, (executar_impugnacao_calculos_liq,)),
         ('execucao_direta', _cond_impugnacao_liq(item, driver=driver) and ato_concor,                                 (_w(ato_concor),)),
         ('execucao_direta', 'caged' in desc,                                              (_gigs("-1", "", "xs pec"), _w(ato_prevjud)) if ato_prevjud else (_gigs("-1", "", "xs pec"),)),

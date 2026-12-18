@@ -191,6 +191,7 @@ def ciclo2_3_analise_api(
         classificar_processos_agrupamento,
     )
 
+    logger.info("%s Iniciando classificação da Análise (Liq/Exec)...", tag_mov)
     classif = classificar_processos_agrupamento(
         client,
         ID_AGRUPAMENTO_ANALISE,
@@ -266,6 +267,7 @@ def ciclo4_cumprimento_livres_api(
         classificar_processos_agrupamento,
     )
 
+    logger.info("%s Iniciando classificação do Cumprimento de Providências...", tag)
     classif = classificar_processos_agrupamento(
         client,
         ID_AGRUPAMENTO_CUMPRIMENTO,
@@ -317,6 +319,13 @@ def loop_prazo(driver) -> ResultadoExecucao:
         cache_prazo: Dict[Any, str] = {}
 
         res1 = ciclo1_vencidos_para_analise_api(client)
+        # Etapa 1 zerada NÃO interrompe o fluxo: as etapas 2/3 (Análise) e 4 (Cumprimento)
+        # rodam sempre, independentemente de haver vencidos para movimentar.
+        if not res1.get("total"):
+            logger.info(
+                "[PRAZO][1_VENCIDOS_API] Nenhum vencido encontrado; seguindo para Análise "
+                "(etapas 2/3) e Cumprimento (etapa 4).",
+            )
         res23 = ciclo2_3_analise_api(client, cache_prazo=cache_prazo)
         res4 = ciclo4_cumprimento_livres_api(
             client,

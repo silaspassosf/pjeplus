@@ -1620,8 +1620,11 @@ def _apagar_mandado_via_api(driver: Any, numero_processo: str, log: bool = True)
                 break
             total_paginas = int(data.get('qtdPaginas') or 1)
             for it in data.get('resultado') or []:
-                if str(it.get('numeroProcesso') or '').strip() == alvo and it.get('id'):
-                    id_doc = int(it['id'])
+                id_doc_bruto = it.get('idDocumento') or it.get('id')
+                if str(it.get('numeroProcesso') or '').strip() == alvo and id_doc_bruto:
+                    # O PATCH /escaninhos/documentos recebe o idDocumento (não o id da linha
+                    # do escaninho); usa fallback para id em respostas antigas.
+                    id_doc = int(id_doc_bruto)
                     break
             pagina += 1
         if id_doc is None:

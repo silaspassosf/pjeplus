@@ -4,6 +4,10 @@ logger = logging.getLogger(__name__)
 # Evitar modificações em arquivos não explicitamente mencionados.
 # nao é neceasário varrer o codigo todo para cada edição pedida
 
+# Geração do relatório conciso SISBAJUD no fluxo Argos de bloqueio positivo.
+# Desativada temporariamente para não abrir login/OTP do SISBAJUD nesse fluxo.
+GERAR_RELATORIO_SISBAJUD_ARGOS = False
+
 import json
 import os
 import re
@@ -537,7 +541,10 @@ def estrategia_tendo_em_vista_que(driver, resultado_sisbajud, sigilo_anexos, tip
             else:
                 if debug:
                     logger.info('[ARGOS][REGRAS] Chamando ato_bloq (1 reclamada, SISBAJUD positivo/indefinido)')
-                _preparar_relatorio_sisbajud_argos(driver, debug=debug)
+                if GERAR_RELATORIO_SISBAJUD_ARGOS:
+                    _preparar_relatorio_sisbajud_argos(driver, debug=debug)
+                elif debug:
+                    logger.info('[ARGOS][SISB_REL] Geração do relatório SISBAJUD desativada temporariamente neste fluxo')
                 return _executar_ato_seguro(driver, ato_bloq, 'ato_bloq', debug=debug)
         else:
             if resultado_sisbajud != 'positivo':
@@ -547,7 +554,10 @@ def estrategia_tendo_em_vista_que(driver, resultado_sisbajud, sigilo_anexos, tip
             else:
                 if debug:
                     logger.info('[ARGOS][REGRAS] Chamando ato_bloq (multiplas reclamadas, SISBAJUD positivo/indefinido)')
-                _preparar_relatorio_sisbajud_argos(driver, debug=debug)
+                if GERAR_RELATORIO_SISBAJUD_ARGOS:
+                    _preparar_relatorio_sisbajud_argos(driver, debug=debug)
+                elif debug:
+                    logger.info('[ARGOS][SISB_REL] Geração do relatório SISBAJUD desativada temporariamente neste fluxo')
                 return _executar_ato_seguro(driver, ato_bloq, 'ato_bloq', debug=debug)
         return False
     return False

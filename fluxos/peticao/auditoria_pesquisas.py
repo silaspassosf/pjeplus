@@ -56,6 +56,11 @@ _RE_NEGACAO_PEDIDO_PESQ = re.compile(
     r')\b'
 )
 
+_RE_MENCAO_DESCRITIVA_BASES_PESQ = re.compile(
+    r'\b(?:entre\s+as\s+bases\s+(?:ja\s+)?integradas|bases\s+(?:de\s+dados\s+)?(?:ja\s+)?integradas'
+    r'|incorpora\s+bases\s+de\s+dados|sistemas?\s+integrad[oa]s?)\b'
+)
+
 _RE_CHAVE_PIX = re.compile(r'\bchaves?\s+pix\b')
 _RE_PEDIDO_CHAVE_PIX_SISBAJUD = re.compile(
     r'(?:bloqueio|bloquear|expedicao|ordem|consulta|requer\w*|solicit\w*|pleite\w*|determin\w*|defer\w*)'
@@ -304,6 +309,7 @@ class DecisaoPesquisasPatrimoniais:
     plano_acao: str  # 'conv' | 'censec' | 'ccs' | 'sniper' | 'infojud' | 'serp' | 'teim' | 'renajud' | 'menos1ano' | 'ja_realizados' | 'nenhum'
     gigs_obs: Optional[str]
     gigs_extras: tuple[str, ...] = ()
+    gigs_acoes: tuple[tuple[str, str, str], ...] = ()
     deferir_penhora_veiculo: bool = False
     placas_penhora_veiculo: tuple[str, ...] = ()
     especificar_veiculos_penhora: bool = False
@@ -429,7 +435,9 @@ _RE_PLACA_VEICULO = re.compile(r'\b([A-Z]{3}-?[0-9][A-Z0-9][0-9]{2})\b')
 _RE_PEDIDO_PENHORA_VEICULO = re.compile(
     r'\b(?:'
     r'penhora(?:,\s*avaliacao(?:\s+e\s+remocao)?)?\s+d[eo]s?\s+' + _QUANT_VEIC_OPT + r'veiculos?'
+    r'|penhorar(?:,\s*avaliar(?:\s+e\s+(?:nomear\s+depositario|remover))?)?\s+(?:d[eo]s?\s+|os?\s+)?' + _QUANT_VEIC_OPT + r'veiculos?'
     r'|penhora\s+sobre\s+(?:os?\s+)?' + _QUANT_VEIC_OPT + r'veiculos?'
+    r'|penhora\s+(?:dos?\s+)?direitos.{0,45}sobre\s+(?:os?\s+)?' + _QUANT_VEIC_OPT + r'veiculos?'
     r'|mandado\s+de\s+penhora.{0,60}veiculos?'
     r'|restricao\s+de\s+circulacao'
     r'|restricao\s+total\s+(?:sobre|no|nos)\s+(?:o\s+|os\s+)?' + _QUANT_VEIC_OPT + r'veiculos?'
@@ -499,6 +507,7 @@ _MAPA_GIGS_PESQUISA: dict[str, str] = {
     'penhora_veiculo': 'xs penhora veiculo',
 }
 _PESQUISAS_SIGILOSAS = frozenset({'sisbajud', 'sniper', 'infojud'})
+_IDS_ARGOS = frozenset({'sisbajud', 'renajud', 'arisp', 'cnib', 'serasajud', 'infojud'})
 
 
 def extrair_pedido_penhora_veiculo(texto_peticao: str) -> tuple[bool, list[str]]:
@@ -1007,6 +1016,8 @@ def extrair_pesquisas_pedidas(
                 sentenca = _extrair_sentenca_ao_redor(bloco, m.start(), m.end(), max_dist=200)
                 if _RE_NEGACAO_PEDIDO_PESQ.search(sentenca):
                     continue
+                if _RE_MENCAO_DESCRITIVA_BASES_PESQ.search(sentenca):
+                    continue
                 if cfg.id == 'sisbajud' and _RE_CHAVE_PIX.search(sentenca) and not _RE_TEIMOSINHA_EXPLICITA.search(sentenca):
                     continue
                 if cfg.id == 'renajud' and _RE_RENAJUD_CONSTRICAO_CONCRETA.search(sentenca):
@@ -1017,6 +1028,11 @@ def extrair_pesquisas_pedidas(
                     continue
                 if cfg.id == 'infojud' and _RE_INFOJUD_REFERENCIA_EXISTENTE.search(sentenca):
                     # Menção aos dados já obtidos da e-Financeira/INFOJUD como fundamento de outro pedido não é nova pesquisa INFOJUD
+                    continue
+                if cfg.id == 'sisbajud':
+                    if _RE_VERBO_PEDIDO_PESQ.search(sentenca):
+                        encontrou_pedido = True
+                        break
                     continue
                 ini = max(0, m.start() - 220)
                 fim = min(len(bloco), m.end() + 220)
@@ -1489,6 +1505,7 @@ def decidir_pesquisas_patrimoniais(
     def_set = set(deferiveis)
     plano_acao = 'nenhum'
     gigs_lista: list[str] = []
+    gigs_acoes_lista: list[tuple[str, str, str]] = []
 
     if not deferiveis and not deferir_penh_veic:
         if indeferidas_prazo:
@@ -1496,16 +1513,35 @@ def decidir_pesquisas_patrimoniais(
         elif indeferidas_unica_vez or pede_pix:
             plano_acao = 'ja_realizados'
     else:
+        argos_def_count = len(def_set & _IDS_ARGOS)
+        usa_paragrafo_argos = (
+            argos_def_count >= 2
+            or bool(def_set & {'arisp', 'cnib', 'serasajud'})
+            or (argos_def_count == 1 and 'renajud' in def_set)
+        )
+
+        def _add_gigs(acao: tuple[str, str, str]) -> None:
+            if acao[2] in gigs_lista:
+                return
+            gigs_acoes_lista.append(acao)
+            gigs_lista.append(acao[2])
+
+        if usa_paragrafo_argos:
+            _add_gigs(('1', 'Ana', 'Argos'))
         for pid in deferiveis:
+            if usa_paragrafo_argos and pid in _IDS_ARGOS:
+                continue
+            if pid == 'ccs':
+                _add_gigs(('', '', 'Bianca - CCS'))
+                continue
             g_obs = _MAPA_GIGS_PESQUISA.get(pid)
-            if g_obs and g_obs not in gigs_lista:
-                gigs_lista.append(g_obs)
+            if g_obs:
+                _add_gigs(('1', '', g_obs))
         if deferir_penh_veic and not especificar_veic:
             g_veic = _MAPA_GIGS_PESQUISA['penhora_veiculo']
-            if g_veic not in gigs_lista:
-                gigs_lista.append(g_veic)
+            _add_gigs(('1', '', g_veic))
         if ('sisbajud' in def_set or 'sniper' in def_set) and 'xs sigilo' not in gigs_lista:
-            gigs_lista.append('xs sigilo')
+            _add_gigs(('1', '', 'xs sigilo'))
 
         if not deferiveis and deferir_penh_veic:
             plano_acao = 'penh_veic'
@@ -1578,6 +1614,7 @@ def decidir_pesquisas_patrimoniais(
         plano_acao=plano_acao,
         gigs_obs=gigs_obs,
         gigs_extras=gigs_extras,
+        gigs_acoes=tuple(gigs_acoes_lista),
         deferir_penhora_veiculo=deferir_penh_veic,
         placas_penhora_veiculo=tuple(placas_veic),
         especificar_veiculos_penhora=especificar_veic,
@@ -1700,14 +1737,16 @@ def executar_pesquisa_patrimonial_auditada(
     except Exception as e:
         logger.debug('[AUD_PESQ] %s: falha ao listar GIGS existentes: %s', num_proc, e)
 
-    gigs_lista = [g for g in (decisao.gigs_obs, *decisao.gigs_extras) if g]
-    for obs_gigs in gigs_lista:
+    acoes_gigs = decisao.gigs_acoes
+    if not acoes_gigs and (decisao.gigs_obs or decisao.gigs_extras):
+        acoes_gigs = tuple(('1', '', g) for g in (decisao.gigs_obs, *decisao.gigs_extras) if g)
+    for dias_gigs, resp_gigs, obs_gigs in acoes_gigs:
         obs_norm = normalizar_texto(obs_gigs).strip()
         if not obs_norm or obs_norm in gigs_existentes_norm:
             logger.info('[AUD_PESQ] %s: GIGS %r ja existe em aberto no processo — pulado', num_proc, obs_gigs)
             continue
         try:
-            criar_gigs(driver, '1', '', obs_gigs)
+            criar_gigs(driver, dias_gigs, resp_gigs, obs_gigs)
             gigs_existentes_norm.add(obs_norm)
         except Exception as e:
             logger.warning('[AUD_PESQ] %s: falha ao criar GIGS %s: %s', num_proc, obs_gigs, e)

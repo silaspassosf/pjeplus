@@ -621,7 +621,7 @@ ato_inste = make_ato_wrapper(
 )
 ato_agpetidpj = make_ato_wrapper(
     conclusao_tipo='Admissibilidade',
-    modelo_nome='o em idpj',
+    modelo_nome='em idpj',
     prazo=8,
     marcar_pec=False,
     movimento=None,

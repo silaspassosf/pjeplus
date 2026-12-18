@@ -436,7 +436,11 @@ def _extrair_de_objeto_documento(
     return None
 
 
-def extrair_texto_documento_api(
+_CACHE_TEXTO_DOC_API: Dict[Tuple[str, str, bool], str] = {}
+_CACHE_TEXTO_DOC_MAX = 400
+
+
+def _extrair_texto_documento_api_sem_cache(
     client: Any,
     id_proc: str,
     id_doc: str,
@@ -582,6 +586,38 @@ def extrair_texto_documento_api(
     return melhor_fallback
 
 
+def extrair_texto_documento_api(
+    client: Any,
+    id_proc: str,
+    id_doc: str,
+    *,
+    apenas_primeira_pagina: bool = False,
+    timeout: int = 45,
+    usar_ocr: bool = True,
+    max_paginas_ocr: int = 6,
+) -> Optional[str]:
+    """Extrai o texto de um documento via API com cache LRU em memória por `(id_proc, id_doc)`."""
+    if not client or not id_proc or not id_doc:
+        return None
+    chave = (str(id_proc), str(id_doc), bool(apenas_primeira_pagina))
+    if chave in _CACHE_TEXTO_DOC_API:
+        return _CACHE_TEXTO_DOC_API[chave]
+    res = _extrair_texto_documento_api_sem_cache(
+        client,
+        id_proc,
+        id_doc,
+        apenas_primeira_pagina=apenas_primeira_pagina,
+        timeout=timeout,
+        usar_ocr=usar_ocr,
+        max_paginas_ocr=max_paginas_ocr,
+    )
+    if res:
+        if len(_CACHE_TEXTO_DOC_API) >= _CACHE_TEXTO_DOC_MAX:
+            _CACHE_TEXTO_DOC_API.pop(next(iter(_CACHE_TEXTO_DOC_API)), None)
+        _CACHE_TEXTO_DOC_API[chave] = res
+    return res
+
+
 def _localizar_anexos_documento_timeline(
     timeline: Sequence[Dict[str, Any]],
     id_doc: str,
@@ -711,18 +747,36 @@ def doc_rotulo_timeline(doc: Dict[str, Any]) -> str:
     )
 
 
+def _eh_rascunho_nao_assinado_timeline(doc: Dict[str, Any]) -> bool:
+    """Rascunhos/minutas não assinadas na timeline do PJe não trazem `data` nem `idSignatario`/`nomeSignatario`
+    num item completo da API (`codigoDocumento`/`idUsuario`)."""
+    if "data" in doc and doc.get("data") is None and not doc.get("idSignatario") and not doc.get("nomeSignatario"):
+        return True
+    if (
+        ("codigoDocumento" in doc or "idUsuario" in doc or "ativo" in doc)
+        and not doc.get("data")
+        and not doc.get("idSignatario")
+        and not doc.get("nomeSignatario")
+    ):
+        return True
+    return False
+
+
 def listar_atos_judiciais_timeline(
     timeline: Sequence[Dict[str, Any]],
     tipos: Iterable[str] = ("despacho", "decisao", "sentenca"),
     *,
     antes_de_id: Optional[int] = None,
-    limite: int = 5,
+    limite: int = 15,
+    ignorar_rascunhos: bool = True,
 ) -> List[Tuple[str, Dict[str, Any]]]:
-    """Filtra atos judiciais na timeline (mais recentes primeiro) por prefixo do tipo normalizado."""
+    """Filtra atos judiciais assinados na timeline (mais recentes primeiro) por prefixo do tipo normalizado."""
     tipos_norm = tuple(normalizar_basico(t) for t in tipos if t)
     encontrados: List[Tuple[str, Dict[str, Any]]] = []
     for doc in timeline or []:
         if not isinstance(doc, dict):
+            continue
+        if ignorar_rascunhos and _eh_rascunho_nao_assinado_timeline(doc):
             continue
         tipo_raw = normalizar_basico(
             str(doc.get("tipo") or doc.get("tipoDocumento") or doc.get("nomeTipoDocumento") or doc.get("titulo") or "")
@@ -1042,7 +1096,7 @@ def processo_ja_tem_penhora_rosto_api(
     id_proc: str,
     *,
     antes_de_id: Optional[int] = None,
-    limite_despachos: int = 3,
+    limite_despachos: int = 15,
 ) -> bool:
     """Verifica na timeline via API se já existe deferimento/ofício anterior de penhora no rosto dos autos."""
     timeline = obter_timeline_documentos(client, id_proc, com_movimentos=False)
@@ -1257,7 +1311,7 @@ def ultimo_despacho_fala_extincao_acordo_api(
     id_proc: str,
     *,
     antes_de_id: Optional[int] = None,
-    limite_despachos: int = 2,
+    limite_despachos: int = 15,
 ) -> bool:
     """Verifica se algum dos últimos despachos/decisões/sentenças ou atas anteriores fala de extinção/homologação de acordo."""
     return ato_anterior_eh_acordo_ou_extincao_api(
@@ -1274,7 +1328,7 @@ def ato_anterior_eh_acordo_ou_extincao_api(
     id_proc: str,
     *,
     antes_de_id: Optional[int] = None,
-    limite_atos: int = 3,
+    limite_atos: int = 15,
     incluir_ata: bool = True,
 ) -> bool:
     """Verifica se algum ato judicial anterior (despacho, decisão, sentença ou ata de audiência)
@@ -1334,7 +1388,7 @@ def ata_anterior_tem_arquivamento_api(
     id_proc: str,
     *,
     antes_de_id: Optional[int] = None,
-    limite_atas: int = 3,
+    limite_atas: int = 15,
 ) -> bool:
     """Verifica se existe Ata de Audiência anterior na timeline em que conste arquivamento."""
     timeline = obter_timeline_documentos(client, id_proc, com_movimentos=False)
@@ -1372,7 +1426,7 @@ def ata_anterior_designa_julgamento_api(
     id_proc: str,
     *,
     antes_de_id: Optional[int] = None,
-    limite_atas: int = 3,
+    limite_atas: int = 15,
 ) -> bool:
     """Verifica se existe Ata de Audiência anterior na timeline que designa julgamento / encerra instrução."""
     timeline = obter_timeline_documentos(client, id_proc, com_movimentos=False)
@@ -1476,7 +1530,7 @@ def avaliar_impugnacao_calculos_reclamadas_api(
         timeline,
         tipos=("despacho", "decisao"),
         antes_de_id=id_doc_atual,
-        limite=2,
+        limite=15,
     )
     id_desp_calc: Optional[int] = None
     for _, doc_ato in atos:
@@ -1549,9 +1603,34 @@ def avaliar_impugnacao_calculos_reclamadas_api(
             elif r["nome"] and r["nome"] in a_norm:
                 reus_manifestados.add(r["idx"])
 
+    def _compactar_nome_empresa(s: str) -> str:
+        base = re.sub(r"[^a-z0-9\s]", "", normalizar_basico(s))
+        base = re.sub(r"\b(?:epp|me)\b", "", base)
+        return re.sub(r"\s+", " ", base).strip()
+
+    def _marcar_por_preambulo(texto_pet: str) -> None:
+        if not texto_pet:
+            return
+        tnorm = normalizar_basico(texto_pet[:2200])
+        m_corte = re.search(
+            r"\b(?:ja\s+qualificad[ao]s?|que\s+lhes?\s+move|movid[ao]\s+por|promovid[ao]\s+por)\b",
+            tnorm,
+        )
+        preambulo = tnorm[: m_corte.start()] if m_corte else tnorm[:1200]
+        pre_comp = _compactar_nome_empresa(preambulo)
+        if not pre_comp:
+            return
+        for r in reus_habilitados:
+            if r["idx"] in reus_manifestados:
+                continue
+            alvo_comp = _compactar_nome_empresa(r["nome"])
+            if len(alvo_comp) >= 6 and alvo_comp in pre_comp:
+                reus_manifestados.add(r["idx"])
+
     if autor_atual:
         _marcar_por_autor(autor_atual)
 
+    docs_passivos_pos_desp: List[str] = []
     for doc in timeline:
         if not isinstance(doc, dict):
             continue
@@ -1572,6 +1651,18 @@ def avaliar_impugnacao_calculos_reclamadas_api(
             or ""
         )
         _marcar_por_autor(autor_doc)
+        if did_s:
+            docs_passivos_pos_desp.append(did_s)
+
+    # Petição conjunta assinada por advogado cadastrado apenas em uma das empresas do grupo:
+    # verifica se as demais reclamadas habilitadas estão expressamente qualificadas como co-peticionantes no preâmbulo.
+    if len(reus_manifestados) < total and docs_passivos_pos_desp:
+        for did_p in docs_passivos_pos_desp[:5]:
+            txt_p = extrair_texto_documento_api(client, id_proc, did_p, apenas_primeira_pagina=True, timeout=20)
+            if txt_p:
+                _marcar_por_preambulo(txt_p)
+            if len(reus_manifestados) >= total:
+                break
 
     # Caso só haja 1 reclamada habilitada e a petição atual já é do polo passivo, ela se manifestou.
     if total == 1 and not reus_manifestados:
@@ -1616,7 +1707,7 @@ def ato_anterior_determina_pagamento_api(
     id_proc: str,
     *,
     antes_de_id: Optional[int] = None,
-    limite_atos: int = 4,
+    limite_atos: int = 15,
 ) -> bool:
     """Verifica se há ato judicial anterior (Sentença, Decisão ou Despacho) determinando pagamento,
     homologação de cálculos ou cobrança de valor remanescente (pré-requisito da regra de Liberação)."""
@@ -1711,7 +1802,7 @@ def despacho_anterior_pede_ficha_jucesp_api(
     client: Any,
     id_proc: str,
     *,
-    max_atos: int = 3,
+    max_atos: int = 15,
     timeline: Optional[list[dict]] = None,
 ) -> bool:
     """Retorna True se algum dos últimos `max_atos` despachos/decisões da timeline

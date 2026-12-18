@@ -270,15 +270,32 @@ def checar_habilitacao(item, driver: Any) -> bool:
         return False
 
 
-def _decidir_agravo_peticao(tipo_ultimo_ato: str, texto_sentenca: Optional[str] = None) -> str:
-    """Decide o ato para Agravo de Petição com base no último ato judicial relevante:
-    - sentenca com 'desconsideracao' + ('defiro' ou 'indefiro') -> 'ato_agpetidpj'
-    - sentenca geral                                            -> 'ato_agpet'
-    - decisao / despacho                                        -> 'ato_agpinter'
+_RE_CABECALHO_SENTENCA_IDPJ = re.compile(
+    r"\b(?:"
+    r"incidente\s+de\s+desconsideracao(?:\s+da\s+personalidade(?:\s+juridica)?)?|"
+    r"desconsideracao\s+da\s+personalidade(?:\s+juridica)?|"
+    r"despersonalizacao\s+da\s+pessoa\s+juridica|"
+    r"idpj"
+    r")\b",
+    re.IGNORECASE,
+)
+
+
+def _decidir_agravo_peticao(
+    tipo_ultimo_ato: str,
+    texto_sentenca: Optional[str] = None,
+    fase: Optional[str] = None,
+) -> str:
+    """Decide o ato para Agravo de Petição com base na fase e no último ato judicial relevante:
+    - execucao (ou fase nao informada) + sentenca com contexto de incidente de desconsideracao/IDPJ no cabecalho (2000 chars) -> 'ato_agpetidpj' (modelo 'em idpj')
+    - sentenca geral                                                                                                          -> 'ato_agpet'
+    - decisao / despacho                                                                                                      -> 'ato_agpinter'
     """
     if normalizar_basico(tipo_ultimo_ato) == "sentenca":
-        txt = normalizar_basico(texto_sentenca or "")
-        if "desconsideracao" in txt and ("defiro" in txt or "indefiro" in txt):
+        fase_norm = normalizar_basico(fase or "")
+        eh_execucao = (not fase_norm) or ("execucao" in fase_norm)
+        cabecalho = normalizar_basico((texto_sentenca or "")[:2000])
+        if eh_execucao and _RE_CABECALHO_SENTENCA_IDPJ.search(cabecalho):
             return "ato_agpetidpj"
         return "ato_agpet"
     return "ato_agpinter"
@@ -287,7 +304,8 @@ def _decidir_agravo_peticao(tipo_ultimo_ato: str, texto_sentenca: Optional[str] 
 def agravo_peticao(item, driver: Any) -> bool:
     """Processa Agravo de Petição 100% API-first: lê o último ato judicial (Sentença/Decisão/Despacho) na timeline."""
     numero_processo = getattr(item, "numero_processo", "") or ""
-    logger.info("[AGPET] Iniciando processamento API-first de agravo de peticao: %s", numero_processo)
+    fase_item = getattr(item, "fase", "") or ""
+    logger.info("[AGPET] Iniciando processamento API-first de agravo de peticao: %s (fase=%s)", numero_processo, fase_item or "-")
 
     client, id_proc = resolver_cliente_e_processo(driver, item)
     timeline = obter_timeline_documentos(client, id_proc)
@@ -308,7 +326,7 @@ def agravo_peticao(item, driver: Any) -> bool:
             logger.error("ERRO em agravo_peticao: Nao foi possivel extrair texto da sentenca (doc=%s)", id_doc_ato or "-")
             return False
 
-    decisao = _decidir_agravo_peticao(tipo_ato, texto_sentenca)
+    decisao = _decidir_agravo_peticao(tipo_ato, texto_sentenca, fase=fase_item)
     try:
         from atos.wrappers_ato import ato_agpet, ato_agpetidpj, ato_agpinter
 
@@ -372,7 +390,7 @@ def def_quesitos(item, driver: Any) -> bool:
         textos_despachos: List[str] = []
         txt_norm = normalizar_basico(texto_peticao)
         if any(k in txt_norm for k in ("indicar assistente", "indicar assistentes", "assistente tecnico", "assistentes tecnicos")):
-            despachos = listar_atos_judiciais_timeline(timeline, tipos=("despacho",), limite=2)
+            despachos = listar_atos_judiciais_timeline(timeline, tipos=("despacho",), limite=15)
             for _, d in despachos:
                 did = doc_id_timeline(d)
                 if did:
@@ -396,34 +414,49 @@ def def_quesitos(item, driver: Any) -> bool:
         return False
 
 
+_TERMOS_APRESENTAR_CALCULOS = (
+    "para apresentar calculos de liquidacao",
+    "apresentar os calculos de liquidacao",
+    "apresente os calculos de liquidacao",
+    "apresentacao de calculos de liquidacao",
+)
+
+
 def _decidir_acao_calculos(texto_despacho: Optional[str], reu_tem_advogado: bool) -> str:
     """Decide o ato para petição de cálculos (paridade com RoboPJE pet_dir_calc_*):
-    - despacho com 'para apresentar calculos de liquidacao' + réu c/ adv -> 'ato_contestar_calc'
-    - despacho com 'para apresentar calculos de liquidacao' + réu revel  -> 'ato_revel'
-    - demais casos                                                       -> 'ato_respcalc'
+    - despacho com comando de apresentar cálculos de liquidação + réu c/ adv -> 'ato_contestar_calc'
+    - despacho com comando de apresentar cálculos de liquidação + réu revel  -> 'ato_revel'
+    - demais casos                                                           -> 'ato_respcalc'
     """
     txt = normalizar_basico(texto_despacho or "")
-    if "para apresentar calculos de liquidacao" in txt:
+    if any(t in txt for t in _TERMOS_APRESENTAR_CALCULOS):
         return "ato_contestar_calc" if reu_tem_advogado else "ato_revel"
     return "ato_respcalc"
 
 
 def contesta_calc(item, driver: Any) -> bool:
-    """Processa petição de cálculos de liquidação 100% API-first."""
+    """Processa petição de cálculos de liquidação 100% API-first (varrendo despachos assinados da timeline)."""
     numero_processo = getattr(item, "numero_processo", "") or ""
     logger.info("[CONTESTA_CALC] Iniciando (API-first) para %s", numero_processo)
 
     client, id_proc = resolver_cliente_e_processo(driver, item)
     timeline = obter_timeline_documentos(client, id_proc)
-    despachos = listar_atos_judiciais_timeline(timeline, tipos=("despacho",), limite=1)
+    despachos = listar_atos_judiciais_timeline(timeline, tipos=("despacho",), limite=15)
 
     texto_despacho: Optional[str] = None
-    if despachos:
-        id_desp = doc_id_timeline(despachos[0][1])
-        if id_desp:
-            texto_despacho = extrair_texto_documento_api(client, id_proc, id_desp)
-            if texto_despacho:
-                logger.info("[CONTESTA_CALC] Despacho doc=%s extraido via API (%d chars)", id_desp, len(texto_despacho))
+    for _, doc_desp in despachos:
+        id_desp = doc_id_timeline(doc_desp)
+        if not id_desp:
+            continue
+        td = extrair_texto_documento_api(client, id_proc, id_desp)
+        if not td:
+            continue
+        if texto_despacho is None:
+            texto_despacho = td
+        if any(t in normalizar_basico(td) for t in _TERMOS_APRESENTAR_CALCULOS):
+            texto_despacho = td
+            logger.info("[CONTESTA_CALC] Despacho de liquidacao encontrado doc=%s (%d chars)", id_desp, len(td))
+            break
 
     partes_info = obter_partes_estruturadas(client, id_proc)
     tem_advogado_reclamada = bool(partes_info.get("reu_tem_advogado"))

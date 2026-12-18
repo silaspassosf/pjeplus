@@ -606,6 +606,68 @@ def executar_impugnacao_calculos_liq(driver: Any, item: Any) -> bool:
 executar_impugnacao_calculos_liq.__name__ = 'impugnacao_calculos_liq'
 
 
+_RE_APRES_CALC_DESC = re.compile(
+    r'\b(?:'
+    r'apresentacao\s+de\s+(?:calculos?|planilha(?:\s+de\s+calculos?)?)'
+    r'|planilha\s+de\s+calculos?'
+    r'|calculos?\s+de\s+liquidacao'
+    r'|pje[-\s]?calc'
+    r'|pjecalc'
+    r')\b'
+)
+
+_RE_APRES_CALC_TEXTO = re.compile(
+    r'(?:'
+    r'\b(?:apresenta(?:r|cao|ndo)?|junta(?:r|da|ndo)?|anexa(?:r|ndo)?|encaminha(?:r|ndo)?|colaciona(?:r|ndo)?|segue(?:m)?\s+anex[oa]s?)\b'
+    r'.{0,120}'
+    r'\b(?:calculos?\s+de\s+liquidacao|planilha\s+de\s+calculos?|calculos?\s+trabalhistas|calculos?\s+liquidatorios|memoria\s+de\s+calculos?|planilha\s+atualizada\s+de\s+calculos?|planilha\s+pje[-\s]?calc|calculos?\s+(?:no\s+)?pje[-\s]?calc)\b'
+    r'|'
+    r'\b(?:calculos?\s+de\s+liquidacao|planilha\s+de\s+calculos?)\b'
+    r'.{0,80}'
+    r'\b(?:apresentad[oa]s?|anex[oa]s?|juntad[oa]s?|elaborad[oa]s?\s+(?:por\s+meio\s+do|no)\s+(?:sistema\s+)?pje[-\s]?calc)\b'
+    r')',
+    re.DOTALL,
+)
+
+_RE_APRES_CALC_EXCLUSAO = re.compile(
+    r'\b(?:'
+    r'impugnacao\s+a[oe]s?\s+calculos?'
+    r'|impugnar\s+os?\s+calculos?'
+    r'|contestacao\s+(?:de|a[oe]s?)\s+calculos?'
+    r'|contestar\s+os?\s+calculos?'
+    r'|manifestacao\s+sobre\s+os?\s+calculos?'
+    r'|concordancia\s+com\s+os?\s+calculos?'
+    r'|concorda(?:r|mos)?\s+com\s+os?\s+calculos?'
+    r'|nada\s+a\s+opor\s+a[oe]s?\s+calculos?'
+    r'|ausencia\s+de\s+planilha'
+    r'|sem\s+planilha\s+de\s+calculos?'
+    r'|nao\s+apresentou\s+planilha'
+    r'|divergencia\s+nos?\s+calculos?'
+    r')\b'
+)
+
+
+def _eh_apresentacao_calculos_contexto(texto: str, item: Any = None) -> bool:
+    """Identifica apresentação de cálculos/planilha de liquidação protocolada sob tipo genérico (ex.: Manifestação)."""
+    if not texto and item is None:
+        return False
+    tipo = normalizar_texto(getattr(item, 'tipo_peticao', '') or '') if item is not None else ''
+    desc = normalizar_texto(getattr(item, 'descricao', '') or '') if item is not None else ''
+    if any(k in tipo or k in desc for k in ('impugnacao', 'contestacao', 'concordancia')):
+        return False
+    txt = texto or ''
+    if _RE_APRES_CALC_EXCLUSAO.search(desc) or _RE_APRES_CALC_EXCLUSAO.search(txt[:2500]):
+        return False
+    return bool(_RE_APRES_CALC_DESC.search(desc) or _RE_APRES_CALC_TEXTO.search(txt))
+
+
+def _executar_contesta_calc_ctx(driver: Any, item: Any) -> bool:
+    return contesta_calc(item, driver) if contesta_calc else False
+
+
+_executar_contesta_calc_ctx.__name__ = 'contesta_calc'
+
+
 def _executar_acao(driver, item, acao) -> bool:
     if isinstance(acao, tuple):
         for f in acao:
@@ -738,15 +800,15 @@ _RE_PEDIDO_IDPJ_INSTITUTO = re.compile(
 )
 _RE_PEDIDO_IDPJ_NUCLEO = re.compile(
     r'\b(?:'
-    r'(?:decretar|decretacao|instaurar|instauracao|deferir|deferimento|determinar|determinacao|recebimento|processamento|requer\w*)'
-    r'\s+(?:(?:a|o|de|do|da|dos|das|presente|imediata|imediato)\s+){0,4}'
-    r'(?:desconsideracao|idpj|incidente(?:\s+processual)?|despersonalizacao)'
+    r'(?:decretar|decretacao|instaurar|instauracao|instaurad[oa]|desconsiderar|desconsiderad[oa]|decretad[oa]|deferir|deferimento|determinar|determinacao|recebimento|processamento|requer\w*)'
+    r'[\s,]+(?:(?:seja|a|o|de|do|da|dos|das|presente|imediata|imediato)\s+){0,4}'
+    r'(?:desconsideracao|personalidade(?:\s+juridica)?|idpj|incidente(?:\s+processual)?|despersonalizacao)'
     r'|inclusao\s+d[oa]s?\s+socios?'
     r'|incluir\s+(?:os?\s+)?socios?'
     r'|socios?\s+componham\s+o\s+polo\s+passivo'
-    r'|inclu\w+\s+no\s+polo\s+passivo'
+    r'|(?:inclu\w+|integr\w+)\s+(?:.{0,35}\s+)?no\s+polo\s+passivo'
     r'|(?:direcionamento|redirecionamento|direcionada|prosseguimento)\s+(?:da\s+execucao\s+)?'
-    r'(?:para|contra|em\s+face\s+d[oa]s?|face\s+aos?|aos?\s+bens\s+(?:particulares\s+)?d[oa]s?|aos?)\s+socios?'
+    r'(?:para|contra|em\s+face\s+d[oa]s?|face\s+aos?|aos?\s+bens\s+(?:particulares\s+)?d[oa]s?|aos?)\s+(?:os?\s+|as?\s+)?socios?'
     r'|responsabilizacao\s+(?:direta\s+)?d[oa]s?\s+socios?'
     r')\b'
 )
@@ -1580,19 +1642,30 @@ _RE_JUNTADA_JUCESP_IDPJ = re.compile(
 
 
 def _eh_pedido_idpj(texto: str, item: Any = None) -> bool:
-    """Identifica Pedido de IDPJ pelo núcleo semântico (instituto + pretensão de instauração/inclusão de sócios),
-    excluindo contestações/impugnações de suscitados."""
+    """Identifica Pedido de IDPJ pelo núcleo semântico no bloco de pedidos
+    (instituto + pretensão efetiva de instauração/inclusão de partes no polo passivo),
+    excluindo contestações/impugnações de suscitados e menções meramente históricas a IDPJ anterior."""
     if not texto or _eh_contestacao_idpj(texto, item=item):
         return False
-    return bool(_RE_PEDIDO_IDPJ_INSTITUTO.search(texto) and _RE_PEDIDO_IDPJ_NUCLEO.search(texto))
+    if not _RE_PEDIDO_IDPJ_INSTITUTO.search(texto):
+        return False
+    bloco_ped = _extrair_bloco_pedidos(texto)
+    return bool(_RE_PEDIDO_IDPJ_NUCLEO.search(bloco_ped))
 
 
 def _eh_juntada_jucesp_idpj(texto: str, item: Any = None) -> bool:
     """Identifica manifestação do exequente que referencia IDPJ e junta ficha JUCESP / dados de sócio / retificação
-    de polo do IDPJ (para confirmar se despacho anterior pediu ficha simplificada e disparar IDPJ)."""
+    de polo do IDPJ no bloco de pedidos (para confirmar se despacho anterior pediu ficha simplificada e disparar IDPJ).
+    Não intercepta petições que pedem pesquisas patrimoniais (CCS/INFOJUD/SISBAJUD/etc.)."""
     if not texto or _eh_contestacao_idpj(texto, item=item):
         return False
-    return bool(_RE_PEDIDO_IDPJ_INSTITUTO.search(texto) and _RE_JUNTADA_JUCESP_IDPJ.search(texto))
+    if not _RE_PEDIDO_IDPJ_INSTITUTO.search(texto):
+        return False
+    from fluxos.peticao.auditoria_pesquisas import extrair_pesquisas_pedidas
+    if extrair_pesquisas_pedidas(texto):
+        return False
+    bloco_ped = _extrair_bloco_pedidos(texto)
+    return bool(_RE_JUNTADA_JUCESP_IDPJ.search(bloco_ped))
 
 
 def _peticao_tem_anexo(driver, item) -> Optional[bool]:
@@ -2357,7 +2430,10 @@ def _detectar_acao_analise(texto: str, dados: _Dados, item: Any = None):
             return (executar_penhora_rosto_ou_sobrest,)
     if em_exec and _eh_comprovacao_protocolo_oficio_aguardar(texto):
         return (_w(ato_ag_oficio30),) if ato_ag_oficio30 else None
-    if re.search(r'\b(?:dilacao|prorrogacao)\s+(?:de|do)\s+prazo\b', texto):
+    if re.search(
+        r'\b(?:(?:dilacao|prorrogacao)\s+(?:d[eo]s?\s+)?prazos?|dilacao\s+(?:ora\s+)?(?:postulada|requerida|pretendida|solicitada)|prazo\s+(?:suplementar|adicional))\b',
+        texto,
+    ):
         if em_exec and any(x in texto for x in ['pagamento', 'parcela']):
             return (_w(ato_dilacao_pgto),) if ato_dilacao_pgto else None
         if any(
@@ -2429,13 +2505,25 @@ def _detectar_acao_analise(texto: str, dados: _Dados, item: Any = None):
         return (executar_liberacao_comprovante_deposito,)
 
     # --- Novos modelos xp* (triagem complementar, preservando precedencia acima) ---
-    if em_liq and polo != 'ativo' and _eh_impugnacao_calculos_liq(texto, item=item):
+    if (em_liq or em_exec) and polo != 'ativo' and _eh_impugnacao_calculos_liq(texto, item=item):
         return (executar_impugnacao_calculos_liq,)
+    if (em_liq or em_exec) and _eh_apresentacao_calculos_contexto(texto, item=item):
+        if polo == 'passivo' and ato_concor:
+            return (_w(ato_concor),)
+        if contesta_calc:
+            return (_executar_contesta_calc_ctx,)
+        if ato_respcalc:
+            return (_w(ato_respcalc),)
     if any(x in texto for x in ['juizo universal', 'habilitacao de credito', 'habilitacao do credito', 'certidao para habilitacao']):
         return (_w(ato_xpcju),) if ato_xpcju else None
-    if any(x in texto for x in ['renuncia de mandato', 'renuncia ao mandato', 'renuncia aos poderes']) or (
+    _RENUNCIA_PAR2_EXCLUSOES = (
+        '§ 2', '§2', 'paragrafo 2', 'paragrafo segundo',
+        'continuara sendo representad', 'continua representad',
+        'outros advogados', 'dispensa-se a comunicacao', 'deixou de notificar',
+    )
+    if (any(x in texto for x in ['renuncia de mandato', 'renuncia ao mandato', 'renuncia aos poderes']) or (
         'renuncia' in texto and any(x in texto for x in ['art. 112', 'art 112', '112 do cpc'])
-    ):
+    )) and not any(x in texto for x in _RENUNCIA_PAR2_EXCLUSOES):
         return (_w(ato_xp112),) if ato_xp112 else None
     if any(x in texto for x in ['adiamento de audiencia', 'adiamento da audiencia', 'redesignacao de audiencia', 'redesignacao da audiencia', 'adiar a audiencia']) and em_conh:
         return (_w(ato_xp765),) if ato_xp765 else None
@@ -2461,8 +2549,8 @@ def _detectar_acao_analise(texto: str, dados: _Dados, item: Any = None):
     if any(x in texto for x in ['documento novo', 'documentos novos', 'juntada de documento novo']) and em_conh:
         return (_w(ato_xpdocrda),) if ato_xpdocrda else None
     if (
-        any(x in texto for x in ['cumprimento de obrigacao de fazer', 'cumprimento da obrigacao de fazer', 'obrigacao de fazer cumprida'])
-        and not re.search(r'\b(?:dilacao|prorrogacao)\b', texto)
+        any(x in texto for x in ['cumprimento de obrigacao de fazer', 'cumprimento da obrigacao de fazer', 'obrigacao de fazer cumprida', 'baixa em ctps', 'retificacao em ctps', 'anotacao na ctps', 'anotacao em ctps', 'anotacao de saida em ctps', 'anotacao da ctps', 'ctps digital'])
+        and not re.search(r'\b(?:dilacao|prorrogacao|prazo\s+(?:suplementar|adicional))\b', texto)
         and (em_liq or em_exec)
     ):
         return (_w(ato_xpcobf),) if ato_xpcobf else None
@@ -2640,8 +2728,9 @@ def _regras(item, driver=None):
         ('execucao_direta', 'apresentacao de calculos' in tipo and polo == 'passivo' and ('liquidacao' in f or 'execucao' in f) and ato_concor, (_w(ato_concor),)),
         ('execucao_direta', 'calculos' in tipo and (contesta_calc or ato_respcalc),                                           (lambda driver, item: contesta_calc(item, driver),) if contesta_calc else (_w(ato_respcalc),) if ato_respcalc else None),
         ('execucao_direta', ('contestacao' in tipo or 'impugnacao' in tipo) and polo == 'passivo' and 'execucao' in f and 'idpj' in desc and ato_cont_idpj, (_w(ato_cont_idpj),)),
+        ('execucao_direta', 'desconsideracao da personalidade' in tipo and polo == 'ativo' and 'execucao' in f and (ato_idpjgeral or ato_jucesp), (executar_pedido_idpj_ou_jucesp,)),
         ('execucao_direta', 'assistente' in tipo,                                         (_gigs("1", "", "xs audx"), _w(ato_assistente)) if ato_assistente else (_gigs("1", "", "xs audx"),)),
-        ('execucao_direta', 'impugnacao' in tipo and 'liquidacao' in f and polo != 'ativo' and ato_concor, (executar_impugnacao_calculos_liq,)),
+        ('execucao_direta', 'impugnacao' in tipo and ('liquidacao' in f or 'execucao' in f) and 'idpj' not in desc and polo != 'ativo' and ato_concor, (executar_impugnacao_calculos_liq,)),
         ('execucao_direta', _cond_impugnacao_liq(item, driver=driver) and ato_concor,                                 (_w(ato_concor),)),
         ('execucao_direta', 'caged' in desc,                                              (_gigs("-1", "", "xs pec"), _w(ato_prevjud)) if ato_prevjud else (_gigs("-1", "", "xs pec"),)),
         ('execucao_direta', 'concordancia' in desc and 'liquidacao' in f,               (_gigs("1", "Silas", "Homologacao"),)),
@@ -2649,7 +2738,6 @@ def _regras(item, driver=None):
         ('execucao_direta', ('liquidacao' in f or 'execucao' in f) and _eh_desc_comprovante_acordo(desc), (executar_comprovante_acordo_exti,)),
         ('execucao_direta', bool(re.search(r'comprovante|deposito|pagamento|guia', desc)) and not any(x in desc for x in ('dados bancarios', 'bloqueio', 'bloqueado', 'alvara')) and not (('liquidacao' in f or 'execucao' in f) and ('custas' in desc or _eh_desc_comprovante_acordo(desc))), (executar_liberacao_comprovante_deposito,)),
         ('execucao_direta', any(x in desc for x in ['certidao de credito', 'juizo universal', 'habilitacao de credito', 'habilitacao do credito']) and ato_xpcju, (_w(ato_xpcju),)),
-        ('execucao_direta', ('renuncia' in tipo or 'renuncia de mandato' in desc or 'renuncia ao mandato' in desc) and ato_xp112, (_w(ato_xp112),)),
         ('execucao_direta', any(x in desc for x in ['adiamento de audiencia', 'adiamento da audiencia', 'redesignacao de audiencia', 'redesignacao da audiencia']) and 'conhecimento' in f and ato_xp765, (_w(ato_xp765),)),
         ('execucao_direta', (any(x in desc for x in ['transacao extrajudicial', 'acordo extrajudicial']) or 'transacao extrajudicial' in tipo) and ato_xphte, (_w(ato_xphte),)),
         ('execucao_direta', 'acordo parcial' in desc and 'execucao' in f and ato_xpacopar, (_w(ato_xpacopar),)),

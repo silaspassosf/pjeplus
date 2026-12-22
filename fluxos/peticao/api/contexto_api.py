@@ -1869,6 +1869,66 @@ def eh_processo_hte_api(client: Any, id_proc: str, item: Any = None) -> bool:
     )
 
 
+def ultimo_ato_judicial_eh_sentenca_api(
+    client: Any,
+    id_proc: str,
+    *,
+    antes_de_id: Optional[int] = None,
+    timeline: Optional[Sequence[Dict[str, Any]]] = None,
+) -> bool:
+    """Retorna True se o ato judicial assinado mais recente (antes de `antes_de_id`, se informado) for Sentença."""
+    if not client or not id_proc:
+        return False
+    tl = timeline if timeline is not None else obter_timeline_documentos(client, id_proc)
+    if not tl:
+        return False
+    atos = listar_atos_judiciais_timeline(
+        tl,
+        tipos=("despacho", "decisao", "sentenca"),
+        antes_de_id=antes_de_id,
+        limite=1,
+    )
+    if not atos:
+        return False
+    tipo_matched, _ = atos[0]
+    return tipo_matched == "sentenca"
+
+
+def ultimos_despachos_contem_api(
+    client: Any,
+    id_proc: str,
+    termos: Iterable[str],
+    *,
+    antes_de_id: Optional[int] = None,
+    limite: int = 3,
+    tipos: Iterable[str] = ("despacho",),
+    timeline: Optional[Sequence[Dict[str, Any]]] = None,
+) -> bool:
+    """Retorna True se algum dos últimos `limite` atos judiciais contiver qualquer um dos termos informados."""
+    if not client or not id_proc:
+        return False
+    termos_norm = tuple(normalizar_basico(t) for t in termos if t)
+    if not termos_norm:
+        return False
+    tl = timeline if timeline is not None else obter_timeline_documentos(client, id_proc)
+    if not tl:
+        return False
+    atos = listar_atos_judiciais_timeline(
+        tl,
+        tipos=tipos,
+        antes_de_id=antes_de_id,
+        limite=limite,
+    )
+    for _, doc in atos:
+        did = doc_id_timeline(doc)
+        if not did:
+            continue
+        txt = normalizar_basico(extrair_texto_documento_api(client, id_proc, did, timeout=12, usar_ocr=False) or "")
+        if txt and any(t in txt for t in termos_norm):
+            return True
+    return False
+
+
 _RE_DESPACHO_PEDE_FICHA_JUCESP = re.compile(
     r"\b(?:"
     r"ficha\s+(?:jucesp|cadastral|simplificada)"
@@ -2039,15 +2099,14 @@ def avaliar_contrarrazoes_ro_api(
 
     # 2) Procura decisão/despacho anterior até achar a decisão de admissibilidade do recurso
     atos = listar_atos_judiciais_timeline(
-        client,
-        id_proc,
+        docs,
         tipos=("decisao", "despacho"),
         antes_de_id=id_doc_atual,
         limite=max_atos,
     )
     id_dec_adm: Optional[int] = None
     tipo_ro: Optional[str] = None
-    for ato in atos:
+    for _, ato in atos:
         did_s = doc_id_timeline(ato)
         if not did_s.isdigit():
             continue

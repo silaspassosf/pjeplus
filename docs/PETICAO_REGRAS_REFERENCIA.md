@@ -1,7 +1,7 @@
 # Referência Viva — Regras do Fluxo Petição (PJePlus Python + RoboPJE)
 
 > **Propósito:** Documento canônico de consulta e incremento contínuo para refinamento das regras do fluxo **Petição** em `pw.py` (`fluxos/peticao/`) e no **RoboPJE** (`RoboPJE/src/robo/peticao/`), integrando o histórico do **Buscador de Padrões** (`fluxos/peticao/buscador_padroes/`).
-> **Última sincronização:** 2026-12-18 (branch `main`, RoboPJE `v2.5.124`, incluindo o bloqueio de novo despacho de Assist quando o assistente já foi admitido ou a petição é peticionamento avulso do próprio assistente).
+> **Última sincronização:** 2026-12-22 (branch `main`, paridade Python `fluxos/peticao/` × RoboPJE `v2.5.130` / **141 regras**, incluindo Roteador Prioritário por Descrição [Camada 1.5 / Ponto 1], Auditoria de Execução contextual pós-despacho de indicação de meios [Ponto 2] e Motor Unificado de Contexto Processual & Quórum de Partes [Ponto 3]).
 > **Regra de manutenção:** A cada nova regra criada, conflito semântico resolvido ou divergência ajustada entre Python e RoboPJE, atualizar a seção correspondente e acrescentar uma linha na [Seção 7 — Registro Evolutivo](#7-registro-evolutivo-changelog-de-refinamentos). Não é necessário editar `fluxos/peticao/buscador_padroes/matcher_peticao.py` (usado apenas como referência histórica eventual).
 
 ---
@@ -10,20 +10,26 @@
 
 | Componente | Caminho | Papel |
 |---|---|---|
-| **Orquestrador Python (ativo)** | `fluxos/peticao/runtime_pet.py` | Loop do escaninho, buckets, controle de múltiplas petições por processo (`PETOrquestrador`) |
-| **Motor de Regras Python (ativo)** | `fluxos/peticao/regras_execucao.py` | Tabela `_regras` (metadados) + `_detectar_acao_analise` (texto PDF/HTML) + funções semânticas (`_eh_*`, `executar_*`) |
-| **Camada API-First Centralizada** | `fluxos/peticao/api/contexto_api.py` | Resolução única `(client, id_proc)`, extração HTML/PDF via API, timeline/atos judiciais, partes/advogados/peritos estruturados e execução de wrappers `ato_*` |
-| **Auditoria de Pesquisas (Python)** | `fluxos/peticao/auditoria_pesquisas.py` | Auditoria de pesquisas patrimoniais na timeline (expandida de `check.ts`), prazos configuráveis (INFOJUD/RENAJUD/ARISP-ONR 365d; SISBAJUD/Teimosinha 180d; demais única vez) e relatório tagueado incremental pós-Vistos |
+| **Orquestrador Python (ativo)** | `fluxos/peticao/runtime_pet.py` | Loop do escaninho, filtro de docs internos (`Planilha de Atualização`/`Servidor`), detecção robusta de perito (`_detectar_eh_perito_raw`), buckets e controle de múltiplas petições (`PETOrquestrador`) |
+| **Motor de Regras Python (ativo)** | `fluxos/peticao/regras_execucao.py` | Tabela `_regras` (59 regras de metadados) + Camada 1.5 (`_tentar_roteador_descricao_analise`) + `_detectar_acao_analise` (análise textual + fallback pós-indicação de meios) |
+| **Motor Unificado de Contexto (Python)** | `fluxos/peticao/contexto_processual.py` | `ContextoProcessual` (timeline genérica, movimentos, dias desde documento, quórum unificado de partes adv/PJDP + petição conjunta, despacho de indicação de meios e avaliador declarativo compatível com RoboPJE) |
+| **Roteador por Descrição (Python)** | `fluxos/peticao/roteador_descricao.py` | Camada 1.5 (Ponto 1): 16 núcleos semânticos a partir de `descricao` com confirmação no texto cru e afastamento de famílias conflitantes |
+| **Camada API-First Centralizada** | `fluxos/peticao/api/contexto_api.py` | Resolução única `(client, id_proc)`, extração HTML/PDF+OCR via API, timeline/atos judiciais sem rascunhos, partes/advogados/peritos estruturados, custas/acordo 462, contrarrazões/remessa 2º grau e execução de wrappers `ato_*` |
+| **Auditoria de Pesquisas (Python)** | `fluxos/peticao/auditoria_pesquisas.py` | Auditoria de pesquisas patrimoniais na timeline, `modo_contextual` pós-indicação de meios (`executar_auditoria_pos_indicacao_meios`), GIGS consolidado (`1/Ana/Argos`), comentário GIGS (`Bianca - CCS`), penhora de veículos e relatório tagueado incremental pós-Vistos |
 | **Helpers de Regra Python** | `fluxos/peticao/helpers/helpers.py` | `checar_habilitacao`, `agravo_peticao`, `def_quesitos`, `contesta_calc` (100% API-first sobre `contexto_api.py`) |
 | **Checagens Auxiliares** | `fluxos/peticao/conferir_habilitacao.py`, `conferir_esclarecimentos.py` | Limpeza de chips DOM/lembrete Correios em habilitação e verificação de esclarecimentos |
-| **Wrappers de Atos/Modelos** | `atos/wrappers_ato.py`, `atos/judicial_helpers.py` | Wrappers `ato_*` (incluindo os 29 `ato_xp*` e `ato_idpjgeral`) |
+| **Wrappers de Atos/Modelos** | `atos/wrappers_ato.py`, `atos/judicial_helpers.py` | Wrappers `ato_*` (incluindo os 29 `ato_xp*`, `ato_idpjgeral`, `ato_pgarantia`, `ato_de_hte`, `ato_idpjsusp`, `ato_extiacordo`) |
 | **Diretório legado/vazio** | `Peticao/` | Subpastas remanescentes; **não editar** — o código vivo está em `fluxos/peticao/` |
 | **Buscador Histórico de Padrões** | `fluxos/peticao/buscador_padroes/` | Mineração 90d via API, catálogo de 50 núcleos semânticos e 29 modelos `xp*` publicados |
-| **RoboPJE — Catálogo** | `RoboPJE/src/robo/peticao/regras-catalogo.ts` | 105 regras em 5 grupos (`apagar`, `pericias`, `recurso`, `diretos`, `analise`) |
-| **RoboPJE — Motor** | `RoboPJE/src/robo/peticao/regras-motor.ts` | Tipos (`RegraPeticao`), operadores (`contem`, `contem_proximo`, `regex`, etc.) e avaliador puro |
-| **RoboPJE — UI / Tooltips** | `RoboPJE/src/robo/peticao/modal-ui.ts` | Interface das regras no modal, renderização de títulos/tooltips e sub-modal editável **"🔍 Pesquisas & Prazos"** |
-| **RoboPJE — Auditoria Pesquisas** | `RoboPJE/src/robo/peticao/auditoria-pesquisas.ts` | Auditoria de timeline reutilizável (baseada em `check.ts`), prazos editáveis no `localStorage`, relatório tagueado incremental pós-Vistos |
-| **RoboPJE — Executor** | `RoboPJE/src/robo/peticao/coletor-executor.ts` | Coleta de petição/timeline/partes e disparo das ações no PJe |
+| **RoboPJE — Catálogo** | `RoboPJE/src/robo/peticao/regras-catalogo.ts` | **141 regras** em 5 grupos visuais (`apagar`, `pericias`, `recurso`, `diretos`, `analise`) unificados em 2 papéis de execução (`v2.5.130`) |
+| **RoboPJE — Contexto Unificado** | `RoboPJE/src/robo/peticao/contexto-processual.ts` | Motor unificado (Ponto 3): `avaliarQuorumPartesAposMarco`, `calcularDiasDesdeDocumento`, `textoEhDespachoIndicacaoMeios` |
+| **RoboPJE — Roteador Descrição** | `RoboPJE/src/robo/peticao/roteador-descricao.ts` | Camada 1.5 (Ponto 1): `diagnosticarNucleosDescricao` + `selecionarRegraComRoteadorDescricao` (16 núcleos, priorização + afastamento) |
+| **RoboPJE — Motor** | `RoboPJE/src/robo/peticao/regras-motor.ts` | Tipos (`RegraPeticao`), 31 `CAMPOS_ALVO` parametrizáveis (incl. `tl_quorum_partes`, `tl_doc_dias`, `tl_movimento`, `tl_despacho_indicacao_meios`, `atoTrechoChars`, `pericia_situacao`, `acordo_pendente`, `gigs_aberto`) e avaliador puro |
+| **RoboPJE — UI / Tooltips** | `RoboPJE/src/robo/peticao/modal-ui.ts` | Editor visual parametrizável de regras (controles de ato/trecho, dias de doc, quórum de partes), tooltips e sub-modal **"🔍 Pesquisas & Prazos"** |
+| **RoboPJE — Auditoria Pesquisas** | `RoboPJE/src/robo/peticao/auditoria-pesquisas.ts` | Auditoria de timeline reutilizável, `modoContextual` pós-indicação de meios, prazos editáveis no `localStorage`, relatório tagueado incremental pós-Vistos |
+| **RoboPJE — Módulo Auditoria Nativo** | `RoboPJE/src/modules/auditoria-execucao/index.ts` | Ferramenta nativa `auditoria_execucao` (incl. `modoContextual` para `mod_auditoria_execucao_contextual`) com substituição completa de rascunho e roteamento para Despacho |
+| **RoboPJE — Laudo / Esclarecimentos** | `RoboPJE/src/robo/peticao/manifestacoes-laudo.ts`, `src/pje-api/pericias.ts` | Checagem de manifestações completas das partes habilitadas sobre o laudo e solicitação de esclarecimentos ao perito via API (`v2.5.114`) |
+| **RoboPJE — Executor** | `RoboPJE/src/robo/peticao/coletor-executor.ts` | Coleta sob demanda (`_enriquecerContextoPeticao`), `detectarEhPerito`, `ehDocumentoInternoJuizo`, migrações `localStorage` e disparo das ações/módulos `mod_*` |
 | **Logs VT Headless (Petição)** | `logs_execucao/x_VT_Headless_YYYYMMDD_HHMMSS.log` | Logs cronológicos das execuções `vt headless` (comparar o mais recente e anteriores desde segunda-feira quando necessário) |
 | **Skill & Inspeção Real** | `.agents/skills/refinar-peticao/SKILL.md` e `scripts/inspecionar_peticao.py` | Comando `/refinar-peticao` + leitura direta de petições via API HTTP pura (`cookies_sessoes/` → BiDi `:9222` → renovação via `C:\Users\s164283\Desktop\PJePlus_Renovar_Sessao.bat` / `cdp_lab.py`) + dry-run Python |
 
@@ -117,124 +123,131 @@ Criado em 2026-12-06 (commit `ba3d40e`) para minerar 90 dias de atos decisórios
 
 ## 4. Estado Atual das Regras — Módulo Python (`fluxos/peticao/regras_execucao.py`)
 
-### 4.1 Camada 1 — Triagem por Metadados (`_regras`, L1499–1562)
-Avaliação **sequencial** (primeiro match vence):
+### 4.1 Camada 1 — Triagem por Metadados (`_regras`, L3240+)
+Avaliação **sequencial** (primeiro match vence). O bucket `apagar` não abre processo nem cria GIGS (`v2.5.30`); documentos internos do juízo (`Planilha de Atualização` e papéis `Servidor`/`Magistrado`/`Juiz`/`Diretor de Secretaria`/`Assessor`) são filtrados já no coletor (`runtime_pet.py`) e ignorados no topo de `_regras` (`v2.5.104`).
 
 | # | Bucket | Condição principal (normalizada) | Ação |
 |---:|---|---|---|
-| 1 | `ignorar` | `embargos de declaracao` em `tipo` | `None` |
-| 2 | `apagar` | `parecer do assistente` em `desc` | GIGS `pet - apagar` |
-| 3 | `apagar` | `razoes finais` ou `carta convite` em `tipo` | GIGS `pet - apagar` |
-| 4 | `apagar` | `conhecimento` em `fase` + `manifestacao` em `tipo` + (`replica`/`razoes finais`/`preposicao`/`substabelecimento`) em `desc` | GIGS `pet - apagar` |
-| 5 | `apagar` | `replica` em `tipo` + `conhecimento` em `fase` | GIGS `pet - apagar` |
-| 6 | `apagar` | `aguardando cumprimento de acordo` em `tarefa` (exceto `descumprimento`/`inadimplemento`/`custas` em `desc`) | `None` (não cria GIGS) |
-| 7 | `apagar` | `manifestacao` em `tipo` + (`carta de preposicao`/`substabelecimento`) em `desc` | GIGS `pet - apagar` |
-| 8 | `apagar` | `substabelecimento com reserva` em `tipo` | GIGS `pet - apagar` |
-| 9 | `apagar` | `triagem inicial` em `fase` | GIGS `pet - apagar` |
-| 10 | `apagar` | `contestacao` em `tipo` + `conhecimento` em `fase` | GIGS `pet - apagar` |
-| 11 | `apagar` | `contestacao` em `desc` + `conhecimento` em `fase` | GIGS `pet - apagar` |
-| 12 | `execucao_direta` | `eh_perito` + `esclarecimentos` em `tipo` + `liquidacao` em `fase` | `ato_escliq` |
-| 13 | `execucao_direta` | `eh_perito` + `esclarecimentos` em `tipo` + `conhecimento` em `fase` | `executar_esclarecimentos_conhecimento` (consulta audiência designada via API: `julgamento`/`encerramento` → `ato_encerra` [Despacho, 2d, intima todos, sem perito, sem PEC, modelo `encerrada a i`]; `ordinario`/`sumarissimo`/`instrucao`/ausente → `ato_esc`) |
-| 13b | `execucao_direta` | `eh_perito` + `esclarecimentos` em `tipo` (demais fases) | `ato_esc` |
-| 14 | `execucao_direta` | `eh_perito` + `apresentacao de laudo pericial` em `tipo` | `ato_laudo` + `finalizar_pericia_peticao` (API estrita por perito) |
-| 15 | `execucao_direta` | `eh_perito` + `indicacao de data` em `tipo` | GIGS `xs aud` (-1) + `ato_datalocal` |
-| 16 | `execucao_direta` | `eh_perito` + (`exames`/`prontuario`/`solicitacao`) em `desc` | `ato_exames_perito` |
-| 17 | `analise` | `eh_perito` + `manifestacao` em `tipo` | Vai para análise textual |
-| 18 | `execucao_direta` | `eh_perito` (demais casos) | `ato_laudo` |
-| 19 | `execucao_direta` | `agravo de instrumento` em `tipo` + (`liquidacao`/`execucao`) em `fase` | `ato_inste` |
-| 20 | `execucao_direta` | `agravo de instrumento` em `tipo` | `ato_instc` |
-| 21 | `execucao_direta` | `agravo de peticao` em `tipo` | `agravo_peticao` (`execucao` + Sentença c/ contexto de incidente de desconsideração/IDPJ no cabeçalho [2000 chars] → `ato_agpetidpj` [`em idpj`]; Sentença geral → `ato_agpet`; Decisão/Despacho → `ato_agpinter` c/ movimento por polo) |
-| 22 | `execucao_direta` | `embargos a execucao` em `tipo` + `execucao` em `fase` | `ato_emb_exec` |
-| 23 | `execucao_direta` | `recurso ordinario` em `tipo` + `conhecimento` em `fase` + polo ativo/passivo | `executar_recurso_ordinario` (API partes/adv/PJDP + movimento improcedente + 1ª pág. p/ adv comum + expedientes de sentença vencidos → `ato_ro_rte`/`ato_ro_rda`/`ato_ro_ambas` ou `pet - apagar`) |
-| 24 | `execucao_direta` | `habilitacao` em `tipo` | `checar_habilitacao` (limpa DOM/lembrete Correios se passivo c/ adv + checa ata de audiência → `ato_ceju` + checa assinante diverso / pedido de exclusão → GIGS `hab ...` ou `pet - apagar`) |
-| 25 | `execucao_direta` | `ratificacao do acordo` em `desc` | `ato_homacordo` (`homaco`) |
-| 26 | `execucao_direta` | `desistencia` em `tipo` + `conhecimento` em `fase` | `ato_desistencia` |
-| 27 | `execucao_direta` | (`emenda`/`aditamento`) em `tipo` + `conhecimento` em `fase` | `ato_aditamento` |
-| 28 | `execucao_direta` | `tipo == 'acordo'` e sem `ratificacao do acordo` em `desc` | `ato_ratificar_acordo` |
-| 29 | `execucao_direta` | `conhecimento` em `fase` + `quesitos` em `tipo`/`desc` | `def_quesitos` (com assistente técnico e sem `"venham a ser nomeados futuramente"` nos 2 últimos despachos → GIGS `xs audx` + `ato_assistente`; senão `pet - apagar`) |
-| 30 | `execucao_direta` | `coaf` em `desc` | `ato_naocoaf` |
-| 31 | `execucao_direta` | `simba` em `desc` | `ato_naosimba` |
-| 32 | `execucao_direta` | (`teimosinha`/`sisbajud`) em `desc` | GIGS `xs teimosinha` (1) + `ato_teim` |
-| 33 | `execucao_direta` | `recurso adesivo` em `tipo` | `ato_adesivo` |
-| 34 | `execucao_direta` | `apresentacao de calculos` em `tipo` + `passivo` + (`liquidacao`/`execucao`) | `ato_concor` |
-| 35 | `execucao_direta` | `calculos` em `tipo` | `contesta_calc` (se despacho pede cálculos: réu c/ adv → `ato_contestar`, revel → `ato_revel`) / fallback `ato_respcalc` |
-| 36 | `execucao_direta` | (`contestacao`/`impugnacao`) em `tipo` + `passivo` + `execucao` + `idpj` em `desc` | `ato_cont_idpj` |
-| 37 | `execucao_direta` | `assistente` em `tipo` | GIGS `xs audx` (1) + `ato_assistente` |
-| 38 | `execucao_direta` | `_cond_impugnacao_liq` (`impugnacao` em `tipo` + `liquidacao` + 1 réu c/ adv + sem perito terceiro + sem perito Rogério) | `ato_concor` |
-| 39 | `execucao_direta` | `caged` em `desc` | GIGS `xs pec` (-1) + `ato_prevjud` |
-| 40 | `execucao_direta` | `concordancia` em `desc` + `liquidacao` | GIGS `Homologacao` (1, Silas) |
-| 41 | `execucao_direta` | regex `comprovante\|deposito\|pagamento\|guia` em `desc` | GIGS `Bruna Liberacao` (-1) |
-| 42 | `execucao_direta` | `certidao de credito` / `juizo universal` / `habilitacao de/do credito` em `desc` | `ato_xpcju` |
-| 43 | `execucao_direta` | `renuncia` em `tipo` ou `renuncia de/ao mandato` em `desc` | `ato_xp112` |
-| 44 | `execucao_direta` | `adiamento`/`redesignacao` de audiência em `desc` + `conhecimento` | `ato_xp765` |
-| 45 | `execucao_direta` | `transacao extrajudicial` / `acordo extrajudicial` em `desc`/`tipo` | `ato_xphte` |
-| 46 | `execucao_direta` | `acordo parcial` em `desc` + `execucao` | `ato_xpacopar` |
-| 47 | `execucao_direta` | `obrigacao de fazer` em `desc` + (`liquidacao`/`execucao`) | `ato_xpcobf` |
-| 48 | `execucao_direta` | `documento novo` em `desc` + `conhecimento` + `ativo` | `ato_xpdocrda` |
-| 49 | `execucao_direta` | `autos principais` + (`suspens`/`sobrest`) em `desc` + `execucao` | `ato_xpsusp` |
-| 50 | `execucao_direta` | `dilacao` + (`curta`/`2 dias`/`3 dias`/`48 horas`) em `desc` | `ato_xpdil` |
-| 51 | `analise` | Fallback (`True`) | Vai para `_detectar_acao_analise` |
+| 1 | `ignorar` | `tipo` inicia com `planilha de atualizacao` ou `parte` contém papel interno (`servidor`/`magistrado`/`juiz`/`diretor de secretaria`/`assessor`) | `None` (`v2.5.104`) |
+| 2 | `ignorar` | `embargos de declaracao` em `tipo` | `None` |
+| 3 | `execucao_direta` | `conhecimento` em `fase` + (`contrarrazoes`/`contra-razoes`/`contra razoes`) em `tipo`/`desc` | `executar_contrarrazoes_conhecimento` (completa → `preparar_remessa_segundo_grau_api`; senão skip/apagar) |
+| 4 | `ignorar` | (`contrarrazoes`/`contra-razoes`/`contra razoes`) em `tipo`/`desc` (outras fases) | `None` |
+| 5 | `ignorar` | `not eh_perito` + sem `apresentacao de esclarecimentos` em `tipo` + `_RE_MANIF_ESCL_PERICIAIS_DESC` em `desc` | `None` |
+| 6 | `apagar` | `parecer do assistente` em `desc` | `None` (apagar sem GIGS) |
+| 7 | `apagar` | `razoes finais` ou `carta convite` em `tipo` | `None` |
+| 8 | `apagar` | `conhecimento` em `fase` + `manifestacao` em `tipo` + (`replica`/`razoes finais`/`preposicao`/`substabelecimento`) em `desc` | `None` |
+| 9 | `apagar` | `replica` em `tipo` + `conhecimento` em `fase` | `None` |
+| 10 | `apagar` | `aguardando cumprimento de acordo` em `tarefa` (exceto `descumprimento`/`inadimplemento`/`custas` em `desc`) | `None` |
+| 11 | `apagar` | `manifestacao` em `tipo` + (`carta de preposicao`/`substabelecimento`) em `desc` | `None` |
+| 12 | `apagar` | `substabelecimento com reserva` em `tipo` | `None` |
+| 13 | `apagar` | `triagem inicial` em `fase` | `None` |
+| 14 | `apagar` | `contestacao` em `tipo` + `conhecimento` em `fase` | `None` |
+| 15 | `apagar` | `contestacao` em `desc` + `conhecimento` em `fase` | `None` |
+| 16 | `execucao_direta` | `eh_perito` + `esclarecimentos` em `tipo` + `liquidacao` em `fase` | `ato_escliq` |
+| 17 | `execucao_direta` | `eh_perito` + `esclarecimentos` em `tipo` + `conhecimento` em `fase` | `executar_esclarecimentos_conhecimento` (`julgamento`/`encerramento` → `ato_encerra`; demais → `ato_esc`) |
+| 18 | `execucao_direta` | `eh_perito` + `esclarecimentos` em `tipo` (demais fases) | `ato_esc` |
+| 19 | `execucao_direta` | `eh_perito` + `apresentacao de laudo pericial` em `tipo` | `ato_laudo` + `finalizar_pericia_peticao` (API estrita por perito) |
+| 20 | `execucao_direta` | `eh_perito` + `indicacao de data` em `tipo` | GIGS `xs aud` (-1) + `ato_datalocal` |
+| 21 | `execucao_direta` | `eh_perito` + (`exames`/`prontuario`/`solicitacao`) em `desc` | `ato_exames_perito` |
+| 22 | `analise` | `eh_perito` + `manifestacao` em `tipo` | Vai para análise textual |
+| 23 | `execucao_direta` | `eh_perito` (demais casos; detecção ampliada `v2.5.116`) | `ato_laudo` |
+| 24 | `execucao_direta` | `agravo de instrumento` em `tipo` + (`liquidacao`/`execucao`) em `fase` | `ato_inste` |
+| 25 | `execucao_direta` | `agravo de instrumento` em `tipo` | `ato_instc` |
+| 26 | `execucao_direta` | `agravo de peticao` em `tipo` | `agravo_peticao` (`execucao` + Sentença c/ cabeçalho IDPJ [2000c] → `ato_agpetidpj` [`em idpj`]; Sentença geral → `ato_agpet`; Decisão/Despacho → `ato_agpinter`; guarda `habilitacao` → `checar_habilitacao`) |
+| 27 | `execucao_direta` | `embargos a execucao` em `tipo` + `execucao` em `fase` | `ato_emb_exec` |
+| 28 | `execucao_direta` | `recurso ordinario` em `tipo` + `conhecimento` em `fase` + polo ativo/passivo | `executar_recurso_ordinario` (API partes/adv/PJDP + movimento `Julgado(s) improcedente(s)` + 1ª pág. + expedientes de sentença vencidos) |
+| 29 | `execucao_direta` | `habilitacao` em `tipo` | `checar_habilitacao` (limpa DOM/Correios se passivo c/ adv + checa elegibilidade `ato_ceju` [sem ata, aud ≥ 30d] + GIGS `hab ...`) |
+| 30 | `execucao_direta` | `ratificacao do acordo` ou (`ratifica` + `acordo`) em `desc`, sem `custas` em `desc` | `executar_homologacao_acordo_ou_hte` (bloqueia após Sentença/custas `v2.5.111`; HTE → `ato_de_hte`, padrão → `ato_xpacopad`) |
+| 31 | `execucao_direta` | `desistencia` em `tipo` + `conhecimento` em `fase` | `ato_desistencia` |
+| 32 | `execucao_direta` | (`emenda`/`aditamento`) em `tipo`/`desc` + `conhecimento` em `fase` | `executar_aditamento_conhecimento` (sem réu c/ adv → `ato_inicialsub` [`aditamento - a`, 2d]; senão `ato_aditamento`) |
+| 33 | `execucao_direta` | `tipo == 'acordo'` e sem ratificação em `desc` | `ato_ratificar_acordo` (suprimida se outra petição do processo homologa acordo) |
+| 34 | `execucao_direta` | `conhecimento` em `fase` + `quesitos` em `tipo`/`desc` | `def_quesitos` (com assistente + sem admissão prévia/avulso → GIGS `xs audx` + `ato_assistente`; senão apagar) |
+| 35 | `execucao_direta` | `coaf` em `desc` | `ato_naocoaf` |
+| 36 | `execucao_direta` | `simba` em `desc` | `ato_naosimba` |
+| 37 | `execucao_direta` | (`teimosinha`/`sisbajud`) em `desc` sem negações (`suspens`/`cancel`/`revog`/`flexibiliz`/`desbloque`) | `executar_teimosinha_ou_menos1ano` (auditoria de pesquisas → fallback `ato_menos1ano` / `xs teimosinha` + `xs sigilo` + `ato_teim`) |
+| 38 | `execucao_direta` | `recurso adesivo` em `tipo` | `ato_adesivo` |
+| 39 | `execucao_direta` | `apresentacao de calculos` em `tipo` + `passivo` + (`liquidacao`/`execucao`) | `executar_calculos_passivo` (bloqueia se cálculos já homologados `v2.5.105`; senão `ato_concor`) |
+| 40 | `execucao_direta` | `calculos` em `tipo` e sem `planilha de atualizacao` em `tipo` | `executar_calculos_contesta` (bloqueia pós-homologação `v2.5.105`; `contesta_calc` / fallback `ato_respcalc`) |
+| 41 | `execucao_direta` | (`contestacao`/`impugnacao`) em `tipo` + `passivo` + `execucao` + `idpj` em `desc` | `ato_cont_idpj` |
+| 42 | `execucao_direta` | `desconsideracao da personalidade` em `tipo` + `ativo` + `execucao` | `executar_pedido_idpj_ou_jucesp` (sem anexo → `ato_jucesp`; com anexo → `ato_idpjgeral`) |
+| 43 | `execucao_direta` | `assistente` em `tipo` | `executar_assistente_tecnico_condicional` (bloqueia avulso/parecer/polo não-parte ou despacho anterior de admissão `v2.5.124`) |
+| 44 | `execucao_direta` | `impugnacao` em `tipo` + (`liquidacao`/`execucao`) + sem `idpj` em `desc` + `polo != ativo` | `executar_impugnacao_calculos_liq` (todas reclamadas c/ adv/PJDP manifestaram, incl. petição conjunta → `ato_concor`; senão apagar) |
+| 45 | `execucao_direta` | `_cond_impugnacao_liq` (`impugnacao` + `liquidacao` + 1 réu c/ adv + sem perito terceiro) | `ato_concor` |
+| 46 | `execucao_direta` | `caged` em `desc` | GIGS `xs pec` (-1) + `ato_prevjud` |
+| 47 | `execucao_direta` | `concordancia` em `desc` + `liquidacao` | GIGS `Homologacao` (1, Silas) |
+| 48 | `execucao_direta` | (`liquidacao`/`execucao`/`conhecimento`) + `custas` em `desc` (sem isenção/dispensa) | `executar_custas_exti_acordo` (em Conhecimento exige HTE + Sentença `v2.5.111`; registra custas tarefa 462 e minuta `ato_extiacordo` se tudo cumprido) |
+| 49 | `execucao_direta` | (`liquidacao`/`execucao`) + `_eh_desc_comprovante_acordo(desc)` (`acordo` ou pagamento+extinção, excluindo depósito judicial/multa/atraso) | `executar_comprovante_acordo_exti` (ata/ato anterior de acordo → `ato_extiacordo`) |
+| 50 | `execucao_direta` | regex `comprovante\|deposito\|pagamento\|guia` em `desc` (sem `dados bancarios`/`bloqueio`/`alvara`/`custas`, e fora de acordo) | `executar_liberacao_comprovante_deposito` (exige comando anterior de pagamento OU depósito judicial com anexo `v2.5.110` → GIGS `Bruna Liberacao`) |
+| 51 | `execucao_direta` | `certidao de credito` / `juizo universal` / `habilitacao de/do credito` em `desc` | `ato_xpcju` |
+| 52 | `execucao_direta` | `adiamento`/`redesignacao` de audiência em `desc` + `conhecimento` | `ato_xp765` |
+| 53 | `execucao_direta` | (`transacao extrajudicial`/`acordo extrajudicial`) em `desc`/`tipo`, sem `custas` em `desc` | `executar_transacao_hte` (bloqueia pós-Sentença/custas `v2.5.111` → `ato_xphte`) |
+| 54 | `execucao_direta` | `acordo parcial` em `desc` + `execucao` | `ato_xpacopar` |
+| 55 | `execucao_direta` | `obrigacao de fazer` em `desc` (sem `dilacao`/`prorrogacao`) + (`liquidacao`/`execucao`) | `ato_xpcobf` |
+| 56 | `execucao_direta` | `documento novo` em `desc` + `conhecimento` + `ativo` | `ato_xpdocrda` |
+| 57 | `execucao_direta` | `autos principais` + (`suspens`/`sobrest`) em `desc` + `execucao` | `ato_xpsusp` |
+| 58 | `execucao_direta` | `dilacao` + (`curta`/`2 dias`/`3 dias`/`48 horas`) em `desc` | `ato_xpdil` |
+| 59 | `analise` | Fallback (`True`) | Vai para `_detectar_acao_analise` |
 
-### 4.2 Camada 2 — Análise Textual / Núcleo Semântico (`_detectar_acao_analise`, L1341–1487)
+### 4.2 Camada 2 — Análise Textual / Núcleo Semântico (`_detectar_acao_analise`, L2760+)
 Ordem exata de precedência atual (primeiro match vence):
 
-1. **Exames periciais** (`exames medicos` / `exames complementares` / `possa concluir o laudo`) → `ato_exames_perito`.
-2. **Pedido de Teimosinha (preferencial)** (`execucao` + `ativo` + `_eh_pedido_teimosinha`: exige `sisbajud` + modalidade teimosinha/repetição programada/bloqueio permanente + verbo de pedido, **excluindo** `_RE_ACORDO_REAL`) → GIGS `xs teimosinha` + `ato_teim`.
-3. **Descumprimento de acordo** (6 expressões de descumprimento/inadimplemento):
-   - Se atraso < 5 dias (`atraso infimo`, `atraso de 1..4 dias`, etc.) → `ato_xpatr5`.
-   - Senão → `executar_acordo_descump_ou_iniciar_exec` (consulta despacho anterior via API: se já for descumprimento → `inicar_exec` do P2B; senão → `ato_acordo_descump`).
-4. **Contraminuta de Agravo de Instrumento (preferencial)** (`_RE_CONTRAMINUTA_AI`) → `None` (sem ação; depende de prazo).
-5. **Contestação/Impugnação de IDPJ (preferencial)** (`execucao` + `_eh_contestacao_idpj`) → `ato_cont_idpj`.
-6. **Pedido de IDPJ por núcleo semântico (preferencial)** (`execucao` + `ativo` + `_eh_pedido_idpj`: `_RE_PEDIDO_IDPJ_INSTITUTO` + `_RE_PEDIDO_IDPJ_NUCLEO`, excluindo contestação) → `executar_pedido_idpj_ou_jucesp` (checa via API se a petição tem anexo: se **sem anexo** → `ato_jucesp`; com anexo ou indeterminado → `ato_idpjgeral`).
-7. **Convênios patrimoniais** (ordem de especificidade):
-   - `ccs` + `censec` + `infojud` → GIGS `xs cumprir` + `ato_conv`
-   - `censec` sem `ccs` → GIGS `xs censec` + `ato_censec`
-   - `ccs` → GIGS `xs ccs` + `ato_ccs`
-   - `sniper` (sem `ccs`/`censec`/`infojud`, `execucao`) → GIGS `xs sniper` + `ato_sniper`
-   - `infojud` (`ativo` + `execucao` + sem `ccs`/`censec` + `_termo_proximo('infojud', _PARTICULAS_PEDIDO_INFOJUD, max_dist=200)`) → GIGS `xs infojud` + `ato_infojud`
-   - Plataformas digitais (`\b(?:plataformas digitais|uber|ifood)\b`) → `ato_uber`
-   - `crcjud` / `crc-jud` / `crc jud` → GIGS `xs serp` + `ato_serp`
-   - Operadoras de cartão / maquininhas (`execucao`) → `ato_cartao`
-8. **Penhora no rosto dos autos** (`execucao`) → `ato_penh_rosto`.
-9. **Dilação / Prorrogação de prazo**:
-   - `execucao` + `pagamento`/`parcela` → `ato_dilacao_pgto`
-   - curta (`48 horas`, `2 dias`, `3 dias`, `dilacao curta`, `breve dilacao`) → `ato_xpdil`
-   - geral → `ato_dilacao`
-10. **Justificativa de ausência / atestado / reconsideração de arquivamento** (`conhecimento`) → `ato_justif_aus`.
-11. **Audiência virtual / telepresencial** (`conhecimento`):
-    - com testemunha fora de SP/outro estado/comarca/carta precatória → `ato_xptest`
-    - demais → `ato_indef_aud_virtual`
-12. **Impugnação ao laudo sem esclarecimentos/quesitos** (`conhecimento`) → `ato_impug_nada`.
-13. **IDPJ fallback (legado de segurança)** (`execucao` + `idpj`/`desconsideracao da personalidade`):
-    - contestação suscitado → `ato_cont_idpj`
-    - sem `jucesp`/`contrato social`/`ficha cadastral` → `ato_jucesp_idpj`
-14. **Quesitos pelo conteúdo** (`conhecimento` + `_eh_peticao_quesitos`, excluindo impugnação/esclarecimentos ao laudo):
-    - `_tem_indicacao_assistente` → GIGS `xs audx` + `ato_assistente`
-    - sem assistente → GIGS `pet - apagar`
-15. **Discordância aos esclarecimentos** → `'flag_apagar'`.
-16. **Assistente técnico no texto** → GIGS `xs audx` + `ato_assistente`.
-16.1 **Cumprimento provisório de sentença com garantia integral via depósito judicial, após homologação** (classe `CumPrSe`, Execução, garantia integral, depósito judicial, anexos guia/comprovante, valor em R$, ato anterior homologando cálculos) → `Provgarantia` (`ato_pgarantia`, modelo `to da provisoria para`, GIGS `1/xs sob chip (sem responsavel)`), com precedência sobre a regra de pagamento/Liberação.
-17. **Comprovante de pagamento** (`execucao`) → GIGS `Bruna Liberacao`.
-18. **Bloco complementar `xp*`** (em ordem): `ato_xpcju`, `ato_xp112`, `ato_xp765`, `ato_xpsusp`, `ato_xphte`, `ato_xpacopar`, `ato_xpacopad` (excluindo parcial/extrajudicial/descumprimento), `ato_xp434`, `ato_xpdocrda`, `ato_xpcobf`, `ato_xpperurg`, `ato_xpatr5`, `ato_xp185`, `ato_xptema75`, `ato_xpsisin`, `ato_xp2dc`, `ato_xpargos`, `ato_xpserp`, `ato_xprena`, `ato_xp836`.
+1. **Guardas iniciais de skip/desvio:**
+   - **Contrarrazões** (`_RE_CONTRARRAZOES_PECA`, sem `interpor o presente recurso` nos 1500c): em `conhecimento` (sem `contraminuta`) → `executar_contrarrazoes_conhecimento`; demais → `None`.
+   - **Espólio / Inventário / RCTO** (`_RE_ESPOLIO_TERMO` + `_RE_ESPOLIO_CONTEXTO_DADOS`) → `None` (skip, evitando `CENSEC`).
+   - **Manifestação de parte sobre esclarecimentos periciais** (`not eh_perito` + `_RE_MANIF_ESCL_PERICIAIS_TEXTO`) → `None`.
+2. **Exames periciais** (`exames medicos` / `exames complementares` / `possa concluir o laudo`) → `ato_exames_perito`.
+3. **Pedido de Teimosinha (preferencial)** (`execucao` + `ativo` + `_eh_pedido_teimosinha`: `sisbajud` no bloco de pedidos + modalidade teimosinha/repetição programada + verbo de pedido em ±220c, excluindo suspensão/flexibilização/acordo real) → `executar_teimosinha_ou_menos1ano` (via auditoria de pesquisas).
+4. **Descumprimento / Multa de acordo** (`_eh_pedido_descumprimento_acordo` no bloco de pedidos, incluindo pagamento em atraso e cobrança/execução de multa `v2.5.118`):
+   - Se atraso < 5 dias (`atraso infimo`, `1..4 dias`, `< 5`) → `ato_xpatr5`.
+   - Senão → `executar_acordo_descump_ou_iniciar_exec` (despacho anterior de descumprimento → `inicar_exec`; senão `ato_acordo_descump`).
+5. **Contraminuta de Agravo de Instrumento** (`_RE_CONTRAMINUTA_AI`) → `None` (sem ação).
+6. **Contestação/Impugnação de IDPJ** (`execucao` + `_eh_contestacao_idpj`) → `ato_cont_idpj`.
+7. **Pedido de IDPJ por núcleo semântico** (`execucao` + `ativo` + `_eh_pedido_idpj`: instituto no texto + núcleo efetivo/voz passiva em `bloco_pedidos`, excluindo contestação) → `executar_pedido_idpj_ou_jucesp` (checa anexo via API: sem anexo → `ato_jucesp`; com anexo → `ato_idpjgeral`).
+8. **Juntada de ficha JUCESP / retificação de polo IDPJ** (`execucao` + `ativo` + `_eh_juntada_jucesp_idpj`: núcleo IDPJ/JUCESP/retificação em `bloco_pedidos` `v2.5.95`, sem pesquisas pedidas) → `executar_juntada_jucesp_idpj` (confirma despacho anterior pedindo ficha simplificada → `ato_idpjgeral`).
+9. **Auditoria de Pesquisas Patrimoniais (`execucao`)**: quando `extrair_pesquisas_pedidas(texto)` ou `eh_pedido_bloqueio_chave_pix_sisbajud(texto)` ou `extrair_pedido_penhora_veiculo(texto)` → `executar_pesquisa_patrimonial_auditada` (`auditoria_pesquisas.py`: desvio pré-auditoria `ato_idpjsusp`; auditoria com relatório tagueado incremental e certidão pai; penhora concreta de veículos / limite 3 veículos; menção descritiva a bases integradas filtrada `v2.5.102`; GIGS consolidado `1/Ana/Argos`, comentário GIGS via API `Bianca - CCS` `v2.5.98`, `xs sigilo` + herança `sigilo=True` para `sisbajud`/`sniper`/`infojud`).
+   - Fallbacks de convênios (`CCS`/`CENSEC`/`Conv Triplo`/`SNIPER`/`INFOJUD` restritos a `execucao` `v2.5.106`; Plataformas Uber/iFood → `ato_uber`; `CRCJUD` → `ato_serp`).
+   - **Operadoras de cartão / maquininhas (`execucao`)**: `_eh_pedido_oficio_cartoes(texto)` (`bloco_pedidos` + proximidade 200c, excluindo resposta de ofício) → `executar_oficio_cartoes` (bloqueia se últimos 3 despachos expediram ofício/aguarde-se resposta `v2.5.99` → `ato_cartao`).
+10. **Penhora no rosto dos autos (`execucao`)**: comprovação de protocolo ou penhora já deferida → GIGS `1,,xs sob 6` + `ato_180`; primeiro pedido → `ato_penh_rosto`.
+11. **Comprovação de protocolo de ofício comum (`execucao`)** (`_eh_comprovacao_protocolo_oficio_aguardar`) → `ato_ag_oficio30` (`por trinta dias`, 30d).
+12. **Dilação / Prorrogação de prazo** (incluindo plural `dos prazos`, `dilacao ora postulada`, `prazo suplementar/adicional` `v2.5.85`):
+    - `execucao` + `pagamento`/`parcela` → `ato_dilacao_pgto`
+    - curta (`48h`/`2..3d`/OBF/CTPS/guias) → `ato_xpdil`
+    - geral → `ato_dilacao`
+13. **Justificativa de ausência** (`conhecimento` + `_eh_justificativa_ausencia`) → `executar_justificativa_ausencia` (exige Ata com arquivamento → `ato_justif_aus`).
+14. **Aditamento à inicial** (`conhecimento` + `ativo`) → `executar_aditamento_conhecimento` (`ato_inicialsub` sem réu c/ adv; senão `ato_aditamento`).
+15. **Audiência virtual / telepresencial** (`conhecimento`): testemunha fora de SP/outro estado/comarca/carta precatória → `ato_xptest`; demais → `ato_indef_aud_virtual`.
+16. **Manifestação das partes sobre o laudo** (`conhecimento` + `_eh_manifestacao_laudo_peticao`): `avaliar_manifestacoes_laudo_api` (audiência designada + laudo + despacho de ciência + todas partes habilitadas manifestaram + perícia ativa) → `solicitar_esclarecimentos_perito_peticao` (`v2.5.114`).
+17. **Impugnação ao laudo sem esclarecimentos/quesitos** (`conhecimento`) → `ato_impug_nada`.
+18. **IDPJ fallback (`execucao`)**: contestação suscitado → `ato_cont_idpj`; sem `jucesp`/`contrato social`/`ficha cadastral` → `ato_jucesp_idpj`.
+19. **Quesitos pelo conteúdo** (`conhecimento` + `_eh_peticao_quesitos`): com assistente (bloqueando próprio assistente/avulso ou admissão prévia `v2.5.124`) → GIGS `xs audx` + `ato_assistente`; sem assistente → `'flag_apagar'`.
+20. **Discordância aos esclarecimentos** → `'flag_apagar'`.
+21. **Réplica / Razões Finais disfarçadas** (`conhecimento` + Ata de julgamento) → `executar_replica_ou_razoes_finais_apagar`.
+22. **Assistente técnico no texto** (`not eh_perito` `v2.5.116`, bloqueando avulso/parecer/admissão prévia `v2.5.124`) → GIGS `xs audx` + `ato_assistente`.
+23. **Juntada/Comprovante de Custas** (`liquidacao`/`execucao`, ou `conhecimento` quando HTE + Sentença `v2.5.111`) → `executar_custas_exti_acordo`.
+24. **Comprovante direto de acordo** (`execucao`/`liquidacao` + `_eh_comprovante_direto_acordo`, incl. acordo+pagamento+extinção `v2.5.123`) → `executar_comprovante_acordo_exti`.
+25. **Cumprimento provisório com garantia integral após homologação** (`execucao` + classe `CumPrSe` + garantia integral + depósito judicial + anexo + valor em R$ + ato anterior homologando cálculos `v2.5.122`) → `executar_provgarantia_garantia_provisoria` (`ato_pgarantia`, modelo `to da provisoria para`, GIGS `1/xs sob chip (sem responsavel)`).
+26. **Comprovante de depósito judicial / Liberação** (`execucao`/`liquidacao` + `_eh_comprovante_deposito_judicial_liberacao`, incl. `guia quitada/paga` `v2.5.109`) → `executar_liberacao_comprovante_deposito` (comando anterior de pagamento **ou** depósito judicial com anexo `v2.5.110` → GIGS `Bruna Liberacao`).
+27. **Impugnação de cálculos** (`liquidacao`/`execucao`, `polo != ativo`) → `executar_impugnacao_calculos_liq`.
+28. **Apresentação de cálculos por contexto** (`liquidacao`/`execucao` + `_eh_apresentacao_calculos_contexto` `v2.5.90`, com guarda pós-homologação `v2.5.105`): `passivo` → `executar_calculos_passivo`; demais → `_executar_contesta_calc_ctx` / `executar_calculos_resp`.
+29. **Bloco complementar `xp*`** (em ordem): `ato_xpcju`, `ato_xp112` (excluindo art. 112, § 2º `v2.5.94`), `ato_xp765`, `ato_xpsusp`, `executar_transacao_hte` (excluindo custas e pós-Sentença `v2.5.111`), `ato_xpacopar`, `executar_homologacao_acordo_ou_hte` (excluindo parcial/extrajudicial/descumprimento/custas e pós-Sentença `v2.5.111`), `ato_xp434`, `ato_xpdocrda`, `ato_xpcobf` (incl. CTPS digital `v2.5.100`, excluindo dilação/prorrogação), `ato_xpperurg`, `ato_xpatr5`, `ato_xp185`, `ato_xptema75`, `ato_xpsisin`, `ato_xp2dc`, `ato_xpargos`, `ato_xpserp`, `ato_xprena`, `ato_xp836`.
 
 ---
 
-## 5. Espelhamento no RoboPJE (`RoboPJE/src/robo/peticao/`, v2.5.28)
+## 5. Espelhamento no RoboPJE (`RoboPJE/src/robo/peticao/`, v2.5.129)
 
-O catálogo em `regras-catalogo.ts` possui **105 regras**. Na UI do modal (`modal-ui.ts`), as 5 abas/tags (`apagar`, `pericias`, `recurso`, `diretos`, `analise`) são mantidas **apenas como filtro visual**. No motor de execução (`coletor-executor.ts`), a lógica é unificada em **2 papéis reais**:
-- **`execucao_direta`** (`pericias`, `recurso`, `diretos`, `analise`, `personalizada` que não sejam somente-apagar): avaliadas na **ordem exata do catálogo** por petição e executadas independentemente na ordem das petições do processo, com deduplicação de ações e `anexarNaMinuta` para 2º+ ato judicial.
-- **`apagar`** (grupo `apagar` ou regras cuja única ação seja `Apagar`, como `pet_analise_quesitos_apagar`): executam por último e são suprimidas se `teveAcaoSuperior === true` (inclusive quando outra petição casou regra ignorar prioritária como `pet_rec_emb_decl` ou `pet_analise_contraminuta_ai`).
+O catálogo em `regras-catalogo.ts` possui **140 regras** (todas com `tooltip` validado por `tests/robo-regras.test.ts`). Na UI do modal (`modal-ui.ts`), as 5 abas/tags (`apagar`, `pericias`, `recurso`, `diretos`, `analise`) são mantidas **apenas como filtro visual**. No motor de execução (`coletor-executor.ts`), a lógica é unificada em **2 papéis reais**:
+- **`execucao_direta`** (`pericias`, `recurso`, `diretos`, `analise`, `personalizada` que não sejam somente-apagar): avaliadas na **ordem exata do catálogo (#1 a #140)** por petição e executadas independentemente na ordem das petições do processo, com deduplicação de ações (`assinaturaAcaoPeticao`), suporte a ações `origem: 'modulo'` tanto no disparo manual quanto automático (`v2.5.119`), `anexarNaMinuta` (família `503`) para 2º+ ato judicial e verificação/restauração da tarefa de conclusão ao substituir rascunhos (`v2.5.127`–`v2.5.129`).
+- **`apagar`** (grupo `apagar` ou regras somente-apagar): sem criação de GIGS (`acoes: []`), suprimidas se `teveAcaoSuperior === true`.
+- **Ferramenta nativa `auditoria_execucao` (`src/modules/auditoria-execucao/index.ts`, `v2.5.107`):** reutilizada tanto pelo botão de módulo quanto por `mod_auditoria_pesquisas_patrimoniais`, com substituição completa de rascunho prévio e roteamento para Despacho.
 
 ### 5.1 Diferenças/Assimetrias Conhecidas (Python vs RoboPJE)
-1. **Recurso Ordinário:** Python (`executar_recurso_ordinario`) consulta partes com adv/PJDP, movimento de improcedência, 1ª página do PDF (adv comum) e expedientes de sentença vencidos via API; RoboPJE ainda tem `pet_rec_ro_rte` / `pet_rec_ro_rda` simples por polo.
-2. **Pedido de IDPJ sem anexo:** Python (`executar_pedido_idpj_ou_jucesp`) consulta API de anexos e desvia para `ato_jucesp` se confirmado sem anexo; RoboPJE (`pet_analise_pedido_idpj`) vai direto para `IDPJ Geral` (a verificação sem JUCESP fica em `pet_dir_idpj_sem_jucesp` por texto).
-3. **Penhora no rosto dos autos:** RoboPJE distingue `pet_analise_rosto_oficio` (`xprosto`) vs `pet_analise_penhora_rosto` (`ato_penh_rosto`); Python hoje direciona tudo para `ato_penh_rosto`.
-4. **Tooltips de regras no RoboPJE (implementado em `v2.5.23`):**
-   - `RegraPeticao` (`regras-motor.ts`) e `RegraPeticaoUsuario` (`coletor-executor.ts`) suportam `tooltip?: string`, com herança automática do catálogo padrão para usuários que já tinham regras salvas no `localStorage`.
-   - `modal-ui.ts` exibe o tooltip no hover da linha/título (`ℹ️`) e oferece campo editável no sub-modal de edição/criação.
-   - Todas as 105 regras em `regras-catalogo.ts` já possuem tooltip preenchido e o teste em `RoboPJE/tests/robo-regras.test.ts` falha no `npm run check` caso alguma regra nova fique sem tooltip.
-   - **Padrão obrigatório ao adicionar/editar regras no RoboPJE:** preencher/atualizar `tooltip` em linguagem clara e sucinta explicando **quando dispara e o que executa**.
-5. **Publicação obrigatória em `RoboPJE/`:** sempre fazer bump em `RoboPJE/package.json`, validar com `npm run check` (`TEMP`/`TMP` em `RoboPJE/.scratch/tmp` se `esbuild` bloquear `%TEMP%`), commitar (sem `dist/`), `git push origin main`, e criar/enviar tag `vX.Y.Z` para disparar o GitHub Release.
+1. **Recurso Ordinário:** Python (`executar_recurso_ordinario`) consulta partes com adv/PJDP, movimento `Julgado(s) improcedente(s)`, 1ª página do PDF (adv comum) e expedientes de sentença vencidos via API; RoboPJE ainda tem `pet_rec_ro_rte` / `pet_rec_ro_rda` simples por polo.
+2. **Pedido de IDPJ sem anexo:** Python (`executar_pedido_idpj_ou_jucesp`) consulta API de anexos e desvia para `ato_jucesp` se confirmado sem anexo; RoboPJE (`pet_analise_pedido_idpj`) vai direto para `IDPJ Geral` (a verificação sem anexo/JUCESP fica na Camada 1 em `pet_dir_idpj_sem_jucesp` vs `pet_dir_idpj_com_anexo`).
+3. **Penhora no rosto dos autos:** RoboPJE distingue `pet_analise_rosto_oficio` (`xprosto`) vs `pet_analise_penhora_rosto` (`ato_penh_rosto`); Python hoje direciona o 1º pedido para `ato_penh_rosto`.
+4. **Tooltips e migrações `localStorage` no RoboPJE:**
+   - Todas as 140 regras em `regras-catalogo.ts` possuem `tooltip` obrigatório verificado por `RoboPJE/tests/robo-regras.test.ts`.
+   - Sempre que uma regra existente for alterada no catálogo padrão, adicionar/atualizar migração one-shot em `coletor-executor.ts` (`carregarRegrasPeticaoUsuario`) para atualizar usuários que já têm regras persistidas no `localStorage`.
+5. **Publicação obrigatória em `RoboPJE/`:** sempre fazer bump em `RoboPJE/package.json`, validar com `npm run check`, commitar (sem `dist/`), `git push origin main`, e criar/enviar tag `vX.Y.Z` para disparar o GitHub Release.
 
 ---
 
@@ -242,14 +255,18 @@ O catálogo em `regras-catalogo.ts` possui **105 regras**. Na UI do modal (`moda
 
 | Conflito / Armadilha | Causa Raiz | Solução Aplicada |
 |---|---|---|
-| **Ementa jurisprudencial de acordo atropelando Pedido de Teimosinha** | Regra de descumprimento de acordo capturava palavras em julgado citado no pedido de teimosinha | `_eh_pedido_teimosinha` promovida **acima** de descumprimento de acordo e protegida por negativa de `_RE_ACORDO_REAL` (commit RoboPJE `2e0439a`) |
-| **Menção incidental a `infojud` atropelando Pedido de IDPJ** | Regra ampla de `infojud` rodava antes ou sem proximidade de verbo de pedido | `_eh_pedido_idpj` promovida acima de convênios; `infojud` passou a exigir `_termo_proximo(..., _PARTICULAS_PEDIDO_INFOJUD, max_dist=200)` (commit RoboPJE `8e1d761`) |
-| **Pedido de IDPJ capturando Contestação/Impugnação de IDPJ** | Ambos citam "desconsideração da personalidade jurídica" | `_eh_contestacao_idpj` avaliada **antes** de `_eh_pedido_idpj`, e `_eh_pedido_idpj` exige `polo == ativo` e exclui contestação (commit RoboPJE `002f6aa`) |
-| **Substring `"uber"` casando dentro de palavras (ex.: "exuberante", "Uberlândia")** | Substring simples sem fronteira de palavra | Troca para regex com word boundary `\b(?:plataformas digitais\|uber\|ifood)\b` (commit RoboPJE `002f6aa`) |
-| **Contraminuta de Agravo de Instrumento disparando regra errada na análise** | Caía no bucket `analise` e casava termos internos do mérito | `_RE_CONTRAMINUTA_AI` promovida no topo da análise retornando `None` (depende de prazo) (commit RoboPJE `98a7fce`) |
-| **Quesitos confundidos com Impugnação/Esclarecimentos ao laudo** | Ambas citam "quesitos" no texto | `_eh_peticao_quesitos` exclui expressamente `'impugnacao ao laudo'` e `'esclarecimentos ao laudo'`; diferencia com vs sem assistente técnico (commit RoboPJE `ead37e7`) |
-| **Substring genérica em `desc` (`comprovante\|deposito\|pagamento\|guia`)** | Regra #41 em `_regras` é ampla e roda antes do fallback `analise` | **Zona sensível:** qualquer petição cuja descrição contenha "pagamento"/"guia" (ex.: pedido de parcelamento/dilação de pagamento ou descumprimento) pode cair em `Bruna Liberacao` antes de chegar à análise textual. Vigiar sempre. |
-| **Regras de `apagar` com termos amplos (`contestacao`, `aguardando cumprimento de acordo`)** | Rodam nos itens #2–#11 de `_regras`, antes de `diretos`/`analise` | **Zona sensível:** só escapam exceções explicitadas (ex.: `descumprimento`/`inadimplemento` na tarefa de acordo). |
+| **Ementa jurisprudencial de acordo atropelando Pedido de Teimosinha** | Regra de descumprimento de acordo capturava palavras em julgado citado no pedido de teimosinha | `_eh_pedido_teimosinha` promovida **acima** de descumprimento de acordo e protegida por negativa de `_RE_ACORDO_REAL` (`v2.5.20` / `v2.5.32`) |
+| **Menção incidental a `infojud` ou histórico de IDPJ/JUCESP atropelando Auditoria** | Regras amplas rodavam no texto inteiro ou sem proximidade de pedido | Núcleo de IDPJ (`v2.5.93`) e JUCESP/IDPJ (`v2.5.95`) restritos ao bloco de pedidos (`texto_pedidos`); `infojud` exige proximidade de verbo de pedido; `sisbajud` ignora menção descritiva a bases integradas (`v2.5.102`) |
+| **Pedido de IDPJ capturando Contestação/Impugnação de IDPJ** | Ambos citam "desconsideração da personalidade jurídica" | `_eh_contestacao_idpj` avaliada **antes** de `_eh_pedido_idpj`, e `_eh_pedido_idpj` exige `polo == ativo` e exclui contestação (`v2.5.13`) |
+| **Substring `"uber"` casando dentro de palavras (ex.: "exuberante", "Uberlândia")** | Substring simples sem fronteira de palavra | Troca para regex com word boundary `\b(?:plataformas digitais\|uber\|ifood)\b` (`v2.5.13`) |
+| **Contraminuta de Agravo de Instrumento disparando regra errada na análise** | Caía no bucket `analise` e casava termos internos do mérito | `_RE_CONTRAMINUTA_AI` promovida no topo da análise retornando `None` (`v2.5.15`) |
+| **Quesitos confundidos com Impugnação/Esclarecimentos ao laudo** | Ambas citam "quesitos" no texto | `_eh_peticao_quesitos` exclui `'impugnacao ao laudo'` e `'esclarecimentos ao laudo'`; diferencia com vs sem assistente técnico (`v2.5.21`) |
+| **Planilha de Atualização de Cálculos / Servidor ou cálculos já homologados disparando `Resp Calc`** | Documentos internos do juízo ou petições pós-homologação casavam `'calculos' in tipo` | Filtro `ehDocumentoInternoJuizo` (`Servidor`/`Planilha de Atualização`, `v2.5.104`) + guarda de não-homologação nos últimos 4 atos (`v2.5.105`) em Python e RoboPJE |
+| **Manifestação sobre resposta de ofício disparando `Ofício Cartões`** | Regra buscava operadora no texto inteiro sem olhar despachos recentes | Exigir pedido de ofício em `texto_pedidos` (≤ 200c) e excluir resposta de ofício no texto e nos últimos 3 despachos (`v2.5.99`, Python + RoboPJE) |
+| **Comprovante de custas em HTE (Conhecimento pós-Sentença) disparando nova sentença de acordo** | Petição de custas citava o nome da classe (*Transação Extrajudicial*) | Bloqueio de acordo/HTE após Sentença e em custas + liberação de `custas_exti_acordo` em HTE com Sentença em Conhecimento (`v2.5.111`/`v2.5.112`, Python + RoboPJE) |
+| **Laudo do Perito sem `papelUsuario` capturado por `Assistente Técnico`** | Detecção de perito olhava apenas `papelUsuario` | Detecção ampliada (`detectarEhPerito` / `_detectar_eh_perito_raw` por `tipoPolo`, `papelUsuarioDocumento`, `nomeSignatario` e tipos Laudo/Esclarecimentos) + exclusão de perito em `assistente tecnico` (`v2.5.116`, Python + RoboPJE) |
+| **Substring genérica em `desc` (`comprovante\|deposito\|pagamento\|guia`)** | Regra #50 em `_regras` é ampla e roda antes do fallback `analise` | **Zona sensível:** protegida por exclusões (`dados bancarios`, `bloqueio`, `alvara`, `custas`, acordo) + exigência de comando anterior de pagamento OU depósito judicial com anexo (`v2.5.110`). Vigiar sempre. |
+| **Regras de `apagar` com termos amplos (`contestacao`, `aguardando cumprimento de acordo`)** | Rodam nos itens #6–#15 de `_regras`, antes de `diretos`/`analise` | **Zona sensível:** só escapam exceções explicitadas (ex.: `descumprimento`/`inadimplemento`/`custas` na tarefa de acordo). |
 
 ---
 
@@ -311,3 +328,12 @@ O catálogo em `regras-catalogo.ts` possui **105 regras**. Na UI do modal (`moda
 | 2026-12-18 | Pagamento de acordo com descrição “Comprova pagamento e requer extinção” (sem a palavra acordo) + Ata com “CONCILIAÇÃO :” → `ExtiAcordo` (`1002078-85.2026.5.02.0703`, Python + RoboPJE `v2.5.123`) | Petição `507283555` (`TBforte: Comprova pagamento e requer extinção`) comprovava depósito bancário de R$ 4.000,00 em atenção ao acordo celebrado e pedia extinção (art. 924, II, CPC); Python não lia `descricaoDocumento` do escaninho, e as regras de comprovante de acordo exigiam “acordo” na descrição e `conciliacao:` na Ata, então caía em Liberação/sem filtro no Python e não casava no RoboPJE | Python (`runtime_pet.py`): `_normalizar` passou a mapear `descricaoDocumento` (e `titulo` como fallback) para `descricao`; `_eh_desc_comprovante_acordo` aceita descrição com pagamento/comprovante/quitação + extinção/extinto/extinguir mantendo exclusões de depósito judicial/guia, multa/atraso/descumprimento; `_eh_comprovante_direto_acordo` aceita texto com acordo + pagamento/depósito bancário + pedido de extinção. RoboPJE (`v2.5.123`, `regras-catalogo.ts` + `coletor-executor.ts`): regras `pet_dir_comprovante_acordo_exti` e `pet_analise_comprovante_acordo_exti` aceitam a descrição com pagamento + extinção, Ata com “conciliacao” (sem exigir dois-pontos) e tooltips atualizados; migração `robopje_mig_acordo_pgto_ext_v1` atualiza as regras salvas |
 | 2026-12-18 | Despacho de Assist indevido em peticionamento avulso do assistente técnico após admissão já deferida (`1001597-25.2026.5.02.0703`, Python + RoboPJE `v2.5.124`) | Petição `507284390` (`Peticionamento Avulso`, polo Advogado, autor Fábio Arruda Proto) era o próprio parecer do assistente técnico; o texto mencionava “assistente técnico” e as regras genéricas do Python/RoboPJE minutaravam novo `Assist` + GIGS `xs audx`, embora o Despacho `504788382` já admitisse os assistentes (“admissão dos assistentes técnicos indicados, ou que venham a ser nomeados futuramente... independentemente de novo despacho”) | Python (`regras_execucao.py`, `api/contexto_api.py`): `despacho_assistentes_admitidos_api` verifica atos anteriores; `_eh_peticao_proprio_assistente` bloqueia peticionamento avulso/parecer do próprio assistente e polo não-parte; regras de quesitos e assistente no texto e ação direta de tipo assistente usam `executar_assistente_tecnico_condicional` (skip sem GIGS/Assist). RoboPJE (`v2.5.124`, `regras-catalogo.ts` + `coletor-executor.ts`): guardas comuns `CONDICOES_ASSISTENTE_SEM_DESPACHO` aplicadas a `pet_dir_quesitos_assist`, `pet_dir_assistente`, `pet_analise_quesitos_assist` e `pet_analise_assistente_texto` (polo não-parte, descrição “Peticionamento Avulso”, texto de parecer do assistente e despacho anterior com admissão/nomeação futura), tooltips atualizados, teste no `robo-regras.test.ts` e migração `robopje_mig_assistente_sem_novo_despacho_v1` para regras salvas |
 | 2026-12-18 | Movimento `Julgado(s) improcedente(s)` não reconhecido no RO do reclamante (`1000753-75.2026.5.02.0703`, Python) | A petição `507049939` (`Recurso Ordinário`, polo ativo) era reconhecida, mas o movimento vinha com parênteses (`Julgado(s) improcedente(s) o(s) pedido(s)`); as regexes de `_RE_MOV_IMPROCEDENTE`/`_RE_MOV_PROCEDENTE` falhavam e a decisão ficava em `apagar` em vez de `ato_ro_rte` | Python (`regras_execucao.py`): regexes passaram a aceitar `(s)` e variações; validação confirmou `improcedente=True`, `ato_ro_rte` (`RO Rte` / admissibilidade `rcte`) |
+| 2026-12-17 | Formatação justificada, alíneas `a) b) c)`, agrupamento de indeferimentos, dedup de GIGS e herança de `sigilo=sim` na Auditoria (`1000951-49.2025.5.02.0703`, Python + RoboPJE `v2.5.66`–`v2.5.68`) | Despacho da auditoria duplicava GIGS já abertos, separava indeferimentos e não herdava `sigilo=sim` para medidas sigilosas (`sisbajud`/`sniper`/`infojud`) | Python (`auditoria_pesquisas.py`) e RoboPJE (`auditoria-pesquisas.ts` + `coletor-executor.ts`, `v2.5.66`–`v2.5.68`): agrupamento de indeferimentos, deduplicação contra GIGS abertos e herança automática de `sigilo=True`/`sim` |
+| 2026-12-18 | Consolidação GIGS ARGOS (`1/Ana/Argos`) e comentário GIGS `Bianca - CCS` na Auditoria (`v2.5.97`–`v2.5.98`, RoboPJE + Python) | Pesquisas ARGOS geravam múltiplos GIGS individuais e `ccs` era criado como atividade de prazo em vez de comentário GIGS | RoboPJE (`v2.5.97`–`v2.5.98`, `auditoria-pesquisas.ts` + `coletor-executor.ts`) e Python (`auditoria_pesquisas.py`): único GIGS `1/Ana/Argos` quando usa parágrafo ARGOS e `criar_comentario_api` (`Bianca - CCS`) com deduplicação contra `comentarios_gigs` |
+| 2026-12-18 | Ignorar menção descritiva a bases integradas (`SISBAJUD`) na Auditoria (`1000832-88.2025.5.02.0703`, Python + RoboPJE `v2.5.102`) | Texto informativo sobre SNIPER citando SISBAJUD como base integrada disparava `sisbajud` | Python (`auditoria_pesquisas.py`) e RoboPJE (`auditoria-pesquisas.ts`, `v2.5.102`): filtro `RE_MENCAO_DESCRITIVA_BASES_PESQ` + exigência de verbo de pedido na mesma sentença para `sisbajud` |
+| 2026-12-18 | Filtrar `Planilha de Atualização de Cálculos` / documentos de `Servidor` e bloquear regras de cálculos após homologação (`1001289-23.2025.5.02.0703`, RoboPJE `v2.5.104`–`v2.5.105` + Python) | Planilha de Atualização juntada por Servidor disparava `Resp Calc`, e processos já com homologação de cálculos disparavam novamente regras de cálculos | RoboPJE (`v2.5.104`–`v2.5.105`) e Python (`runtime_pet.py` + `regras_execucao.py`): filtro `ehDocumentoInternoJuizo` (`Servidor`/`Magistrado`/`Planilha de Atualização`) + exclusão em `calculos` + guarda `_calculos_ja_homologados` (`ato_anterior_homologa_calculos_api`, últimos 4 atos) em todas as regras de cálculos |
+| 2026-12-18 | Módulo nativo `auditoria_execucao` com substituição completa de rascunho e roteamento para Despacho (RoboPJE `v2.5.107`–`v2.5.108`) | Auditoria de execução precisava substituir eventuais rascunhos de Decisão/Sentença e rotear para `Elaborar despacho` | RoboPJE (`src/modules/auditoria-execucao/index.ts`, `v2.5.107`–`v2.5.108`): ferramenta nativa reutilizada pelo motor de petições com `prepararSubstituicaoRascunhoParaDespacho` |
+| 2026-12-18 | Comprovante de depósito judicial: reconhecer `guia quitada/paga` e aceitar `depósito judicial + anexo` sem despacho prévio de pagamento (`1000611-71.2026` / `1000806-56.2026`, RoboPJE `v2.5.109`–`v2.5.110` + Python) | Petições com `"guia devidamente quitada"` ou depósito judicial com anexo em Liquidação (sem comando prévio de pagamento na timeline) não acionavam Liberação | RoboPJE (`v2.5.109`–`v2.5.110`) e Python (`regras_execucao.py`): regex ampliada para `guias? (devidamente )?quitad*/pag*/recolhid*` + fallback em `executar_liberacao_comprovante_deposito` aceitando `_peticao_tem_anexo is True` com `deposito judicial` |
+| 2026-12-18 | Bloquear sentença/despacho de acordo ou HTE após Sentença ou em custas + cobrir custas em HTE na fase de Conhecimento (`1002367-18.2026.5.02.0703`, RoboPJE `v2.5.111`–`v2.5.112` + Python) | Processo HTE em Conhecimento já com Sentença e petição de custas disparava sentença de acordo e não acionava `custas_exti_acordo` | RoboPJE (`v2.5.111`–`v2.5.112`) e Python (`contexto_api.py` + `regras_execucao.py`): `ultimo_ato_judicial_eh_sentenca_api` + guarda `_peticao_bloqueada_acordo_sentenca_ou_custas` em `executar_transacao_hte` e `executar_homologacao_acordo_ou_hte`; `executar_custas_exti_acordo` habilitado em Conhecimento exclusivamente para HTE + Sentença |
+| 2026-12-22 | Consolidação completa DSH/RoboPJE (`v2.5.95`–`v2.5.129`) → Python (`fluxos/peticao/`) + Catálogo Vivo | Alterações executadas diretamente via DSH no RoboPJE nos dias 17–18/12 ficaram parcialmente fora do Python e da referência viva, além de 2 bugs pontuais em `contexto_api.py` e `auditoria_pesquisas.py` | Python sincronizado 100% em `auditoria_pesquisas.py` (comentário `Bianca - CCS` via `criar_comentario_api` + fix import `extrair_texto_peticao_com_anexos_api`), `contexto_api.py` (fix assinatura `listar_atos_judiciais_timeline(docs, ...)` em `avaliar_contrarrazoes_ro_api` + `ultimo_ato_judicial_eh_sentenca_api` + `ultimos_despachos_contem_api`), `runtime_pet.py` (`_detectar_eh_perito_raw` `v2.5.116` + `_eh_documento_interno_juizo_raw` `v2.5.104`) e `regras_execucao.py` (blindagem `pet_analise_cartoes` `v2.5.99`, refino `_eh_juntada_jucesp_idpj` `v2.5.95`, bloqueio pós-homologação nos cálculos `v2.5.105`, depósito judicial + anexo `v2.5.110`, bloqueio acordo/HTE pós-Sentença + custas HTE Conhecimento `v2.5.111`, exclusão de perito em `assistente tecnico` `v2.5.116`); Seções 1, 4, 5, 6 e 7 desta referência atualizadas para RoboPJE `v2.5.129` (**140 regras**) |
+| 2026-12-22 | Reorganização arquitetural (Pontos 1, 2 e 3) em paridade Python + RoboPJE `v2.5.130` (**141 regras**) | (1) Petições sob tipo genérico `Manifestação` com `descricao` informativa não priorizavam o núcleo indicado na descrição; (2) petições do exequente pós-despacho de indicação de meios caíam em `nenhuma acao` quando faltava bloco formal de pedidos; (3) helpers de timeline/quórum de partes estavam duplicados e pouco parametrizáveis no editor de regras | **Ponto 1 (Camada 1.5 — Roteador por Descrição):** criados `fluxos/peticao/roteador_descricao.py` e `RoboPJE/src/robo/peticao/roteador-descricao.ts` (16 núcleos semânticos a partir de `descricao`, priorização das regras do núcleo confirmadas pelo texto cru e afastamento de famílias conflitantes). **Ponto 2 (Pós-indicação de meios):** `modo_contextual`/`modoContextual` em `auditoria_pesquisas.py` e `auditoria-pesquisas.ts`/`auditoria-execucao`, fallback `executar_auditoria_pos_indicacao_meios` no Python e regra #141 `pet_analise_auditoria_pos_indicacao_meios` (`mod_auditoria_execucao_contextual` + migração `robopje_mig_auditoria_indicacao_meios_v1`) no RoboPJE. **Ponto 3 (Motor Unificado de Contexto & Quórum):** criados `fluxos/peticao/contexto_processual.py` e `RoboPJE/src/robo/peticao/contexto-processual.ts` com `avaliarQuorumPartesAposMarco` (adv/PJDP + petição conjunta), `calcularDiasDesdeDocumento`, `textoEhDespachoIndicacaoMeios`, 8 novos `CAMPOS_ALVO` (`pet_tem_anexo`, `tl_doc_dias`, `tl_movimento`, `tl_quorum_partes`, `tl_despacho_indicacao_meios`, `pericia_situacao`, `acordo_pendente`, `gigs_aberto`) + `atoTrechoChars`, controles visuais em `modal-ui.ts` e suíte de testes em `robo-regras.test.ts` |

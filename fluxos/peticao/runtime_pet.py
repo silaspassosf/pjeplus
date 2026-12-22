@@ -35,6 +35,7 @@ from fluxos.peticao.regras_execucao import (
     _executar_acao,
     classificar,
     explicar,
+    normalizar_texto,
     resolver_acao,
 )
 
@@ -969,11 +970,97 @@ class PeticaoAPIClient:
             return []
 
         dados = res.get('resultado', [])
+        filtrados = [raw for raw in dados if raw and not _eh_documento_interno_juizo_raw(raw)]
+        if len(filtrados) != len(dados):
+            logger.info(
+                f"[PET_API] Filtrados {len(dados) - len(filtrados)} doc(s) internos do juizo "
+                f"(Planilha de Atualizacao / Servidor)"
+            )
         logger.info(
-            f"[PET_API] {len(dados)} peticoes via '{res.get('endpoint', '?')}' "
+            f"[PET_API] {len(filtrados)} peticoes via '{res.get('endpoint', '?')}' "
             f"(paginas={res.get('paginasLidas', 1)}/{res.get('totalPaginas', 1)})"
         )
-        return [_normalizar(raw) for raw in dados if raw]
+        return [_normalizar(raw) for raw in filtrados]
+
+
+_PAPEIS_INTERNOS_JUIZO = (
+    'servidor',
+    'magistrado',
+    'juiz',
+    'diretor de secretaria',
+    'assessor',
+)
+
+_TIPOS_INTERNOS_JUIZO_PET = (
+    'planilha de atualizacao de calculos',
+    'planilha de atualizacao',
+)
+
+
+def _eh_documento_interno_juizo_raw(raw: dict) -> bool:
+    """Espelha `ehDocumentoInternoJuizo` do RoboPJE (v2.5.104): ignora Planilha de Atualização
+    e documentos juntados por Servidor/Magistrado/Assessor/Diretor de Secretaria."""
+    if not isinstance(raw, dict):
+        return False
+    papel = normalizar_texto(
+        str(
+            raw.get('nomePapelUsuarioDocumento')
+            or raw.get('papelUsuarioDocumento')
+            or raw.get('papelUsuario')
+            or raw.get('perfilUsuario')
+            or raw.get('tipoUsuario')
+            or ''
+        )
+    )
+    if any(p in papel for p in _PAPEIS_INTERNOS_JUIZO):
+        return True
+    tipo = normalizar_texto(
+        str(
+            raw.get('nomeTipoProcessoDocumento')
+            or raw.get('nomeTipoPeticao')
+            or raw.get('descricaoTipoPeticao')
+            or raw.get('tipoPeticao')
+            or raw.get('tipo')
+            or raw.get('tipoDocumento')
+            or ''
+        )
+    )
+    return any(tipo.startswith(p) or tipo == p for p in _TIPOS_INTERNOS_JUIZO_PET)
+
+
+def _detectar_eh_perito_raw(raw: dict, tipo_peticao: str = '', descricao: str = '') -> bool:
+    """Espelha `detectarEhPerito` do RoboPJE (v2.5.116): reconhece Perito por tipoPolo/polo,
+    papelUsuarioDocumento, nomeSignatario/nomeResponsavel e tipos de Laudo/Esclarecimentos."""
+    if not isinstance(raw, dict):
+        return False
+    if raw.get('ehPerito') is True or raw.get('perito') is True:
+        return True
+    tipo_norm = normalizar_texto(tipo_peticao or raw.get('nomeTipoProcessoDocumento') or raw.get('tipo') or raw.get('tipoDocumento') or '')
+    if tipo_norm.startswith('apresentacao de laudo pericial') or tipo_norm.startswith('apresentacao de esclarecimentos'):
+        return True
+    campos = (
+        raw.get('papelUsuarioDocumento'),
+        raw.get('papelUsuario'),
+        raw.get('tipoUsuario'),
+        raw.get('perfilUsuario'),
+        raw.get('tipoPolo'),
+        raw.get('polo'),
+        raw.get('poloPeticionante'),
+        raw.get('nomePapelUsuarioDocumento'),
+        raw.get('nomeUsuario'),
+        raw.get('nomeUsuarioDocumento'),
+        raw.get('nomeSignatario'),
+        raw.get('nomeResponsavel'),
+        raw.get('nomePessoaJuntada'),
+        raw.get('criador'),
+        raw.get('signatario'),
+        tipo_peticao,
+        raw.get('tipo'),
+        raw.get('tipoDocumento'),
+        raw.get('titulo'),
+        descricao,
+    )
+    return any('perito' in normalizar_texto(str(v or '')) for v in campos)
 
 
 def _normalizar(raw: dict) -> PeticaoItem:
@@ -981,13 +1068,19 @@ def _normalizar(raw: dict) -> PeticaoItem:
     numero = (proc.get('numero') or proc.get('numeroProcesso') or
               raw.get('numeroProcesso') or raw.get('nrProcesso') or '')
 
-    polo_raw = (raw.get('poloPeticionante') or '').upper()
+    polo_raw = (raw.get('poloPeticionante') or raw.get('tipoPolo') or '').upper()
     polo_label = ('Ativo'    if 'ATIVO'     in polo_raw else
                   'Passivo'  if 'PASSIVO'   in polo_raw else
+                  'Perito'   if 'PERITO'    in polo_raw else
                   'Terceiro' if 'TERCEIRO'  in polo_raw else polo_raw)
     polo_key   = ('ativo'    if 'ATIVO'     in polo_raw else
                   'passivo'  if 'PASSIVO'   in polo_raw else None)
-    papel = (raw.get('nomePapelUsuarioDocumento') or '').strip()
+    papel = (
+        raw.get('nomePapelUsuarioDocumento')
+        or raw.get('papelUsuarioDocumento')
+        or raw.get('papelUsuario')
+        or ''
+    ).strip()
     parte = f"{polo_label} ({papel})" if polo_label and papel else polo_label or papel
 
     tarefa_obj = raw.get('tarefa') or raw.get('tarefaAtual')
@@ -996,22 +1089,25 @@ def _normalizar(raw: dict) -> PeticaoItem:
     tarefa = (raw.get('nomeTarefa') or tarefa_obj.get('nome') or
               tarefa_obj.get('descricao') or '')
 
+    tipo_pet = (raw.get('nomeTipoProcessoDocumento') or raw.get('nomeTipoPeticao') or
+                raw.get('descricaoTipoPeticao') or raw.get('tipoPeticao') or '')
+    desc_pet = (
+        raw.get('descricaoDocumento')
+        or raw.get('descricao')
+        or raw.get('descricaoPeticao')
+        or raw.get('titulo')
+        or ''
+    )
+
     return PeticaoItem(
         numero_processo=numero,
-        tipo_peticao=(raw.get('nomeTipoProcessoDocumento') or raw.get('nomeTipoPeticao') or
-                      raw.get('descricaoTipoPeticao') or raw.get('tipoPeticao') or ''),
-        descricao=(
-            raw.get('descricaoDocumento')
-            or raw.get('descricao')
-            or raw.get('descricaoPeticao')
-            or raw.get('titulo')
-            or ''
-        ),
+        tipo_peticao=tipo_pet,
+        descricao=desc_pet,
         tarefa=tarefa,
         fase=(raw.get('faseProcessual') or raw.get('fase') or raw.get('nomeFase') or
               proc.get('fase') or ''),
         data_juntada=(raw.get('dataJuntada') or raw.get('dataCadastro') or ''),
-        eh_perito=(papel.lower() == 'perito'),
+        eh_perito=_detectar_eh_perito_raw(raw, tipo_pet, desc_pet),
         parte=parte,
         polo=polo_key,
         id_processo=(proc.get('id') or proc.get('idProcesso') or raw.get('idProcesso') or ''),

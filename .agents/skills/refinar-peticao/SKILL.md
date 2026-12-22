@@ -13,8 +13,8 @@ description: >-
 Você atua no refinamento sincronizado das regras do fluxo **Petição** em `pw.py` (`fluxos/peticao/`) e no **RoboPJE** (`RoboPJE/src/robo/peticao/`), que seguem a mesma lógica decisória.
 
 ## Regras de operação e economia de tokens
-1. **Leia primeiro a referência viva:** consulte `docs/PETICAO_REGRAS_REFERENCIA.md` antes de varrer código — ele já contém a ordem vigente de `_regras`, `_detectar_acao_analise`, as 105 regras do RoboPJE e os conflitos conhecidos.
-2. **Use subagentes leves (`Model: "flash_lite"` ou `"flash"` — faixa Hydrogen):** delegue buscas curtas em logs/arquivos e edições diretas/mecânicas a subagentes menores para preservar tokens do agente principal, que fica responsável pelo diagnóstico semântico e decisão.
+1. **Leia primeiro a referência viva:** consulte `docs/PETICAO_REGRAS_REFERENCIA.md` antes de varrer código — ele já contém a ordem vigente de `_regras`, `_detectar_acao_analise`, as 140 regras do RoboPJE (`v2.5.129`) e os conflitos conhecidos.
+2. **Prefira subagentes Helium (`Model: "flash_lite"`) e dispense o DSH:** quando o agente principal (**Neon** em esforço alto) for chamado, delegue pesquisas, varreduras em logs/backups e explorações de código preferencialmente para subagentes `research` em `flash_lite` (Helium, mais eficiente — usando `flash`/Hydrogen apenas se necessário) para economizar recursos; concentre arquitetura, diagnóstico semântico e edições sincronizadas (Python + RoboPJE + documentação) no fluxo principal, sem depender do DSH.
 3. **Não edite `fluxos/peticao/buscador_padroes/matcher_peticao.py`:** a análise e o refinamento acontecem em tempo real sobre os casos reportados; `buscador_padroes/` serve apenas como referência eventual de consulta, sem necessidade de incrementá-lo.
 
 ---

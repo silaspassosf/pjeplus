@@ -662,8 +662,59 @@ def _eh_apresentacao_calculos_contexto(texto: str, item: Any = None) -> bool:
     return bool(_RE_APRES_CALC_DESC.search(desc) or _RE_APRES_CALC_TEXTO.search(txt))
 
 
+def _calculos_ja_homologados(driver: Any, item: Any) -> bool:
+    """Espelha guarda v2.5.105 do RoboPJE: bloqueia regras de cálculos quando já houver
+    homologação de cálculos nos últimos 4 atos judiciais da timeline."""
+    try:
+        from fluxos.peticao.api.contexto_api import (
+            ato_anterior_homologa_calculos_api,
+            resolver_cliente_e_processo,
+        )
+        client, id_proc = resolver_cliente_e_processo(driver, item)
+        if not client or not id_proc:
+            return False
+        id_doc_str = str(getattr(item, 'id_item', '') or '').strip()
+        antes_de = int(id_doc_str) if id_doc_str.isdigit() else None
+        return ato_anterior_homologa_calculos_api(client, id_proc, antes_de_id=antes_de, limite_atos=4)
+    except Exception as e:
+        logger.debug('[PET_CALC] falha ao checar homologacao de calculos: %s', e)
+        return False
+
+
+def executar_calculos_passivo(driver: Any, item: Any) -> bool:
+    if _calculos_ja_homologados(driver, item):
+        logger.info('[PET_CALC] %s: calculos ja homologados na timeline -> sem acao (ato_concor)', getattr(item, 'numero_processo', '-'))
+        return True
+    return _w(ato_concor)(driver, item) if ato_concor else False
+
+
+executar_calculos_passivo.__name__ = 'ato_concor'
+
+
+def executar_calculos_contesta(driver: Any, item: Any) -> bool:
+    if _calculos_ja_homologados(driver, item):
+        logger.info('[PET_CALC] %s: calculos ja homologados na timeline -> sem acao (contesta_calc)', getattr(item, 'numero_processo', '-'))
+        return True
+    if contesta_calc:
+        return bool(contesta_calc(item, driver))
+    return _w(ato_respcalc)(driver, item) if ato_respcalc else False
+
+
+executar_calculos_contesta.__name__ = 'contesta_calc'
+
+
+def executar_calculos_resp(driver: Any, item: Any) -> bool:
+    if _calculos_ja_homologados(driver, item):
+        logger.info('[PET_CALC] %s: calculos ja homologados na timeline -> sem acao (ato_respcalc)', getattr(item, 'numero_processo', '-'))
+        return True
+    return _w(ato_respcalc)(driver, item) if ato_respcalc else False
+
+
+executar_calculos_resp.__name__ = 'ato_respcalc'
+
+
 def _executar_contesta_calc_ctx(driver: Any, item: Any) -> bool:
-    return contesta_calc(item, driver) if contesta_calc else False
+    return executar_calculos_contesta(driver, item)
 
 
 _executar_contesta_calc_ctx.__name__ = 'contesta_calc'
@@ -1390,7 +1441,7 @@ def _eh_juntada_custas(texto: str, item: Any = None) -> bool:
 
 
 def executar_custas_exti_acordo(driver: Any, item: Any) -> bool:
-    """Em Liquidação ou Execução, diante de juntada/comprovação de custas:
+    """Em Liquidação ou Execução (ou em Conhecimento quando for HTE já com Sentença), diante de juntada/comprovação de custas:
     - Se houver acordo cadastrado com Custas pendentes, transita para tarefa 462
       (`Aguardando cumprimento de acordo`) e registra o cumprimento da rubrica Custas via API.
     - Se todas as obrigações do acordo estiverem cumpridas/dispensadas -> executa `ato_extiacordo` (`extacor`).
@@ -1399,17 +1450,31 @@ def executar_custas_exti_acordo(driver: Any, item: Any) -> bool:
     - Fallback (sem acordo cadastrado): se ato/ata anterior fala de extinção/homologação de acordo -> `ato_extiacordo`.
     """
     from fluxos.peticao.api.contexto_api import (
+        eh_processo_hte_api,
         executar_wrapper_ato,
         registrar_custas_acordo_api,
         resolver_cliente_e_processo,
+        ultimo_ato_judicial_eh_sentenca_api,
         ultimo_despacho_fala_extincao_acordo_api,
     )
 
     num_proc = getattr(item, 'numero_processo', '') or ''
     id_doc_str = str(getattr(item, 'id_item', '') or '').strip()
     antes_de = int(id_doc_str) if id_doc_str.isdigit() else None
+    fase_norm = _nfase(item)
 
     client, id_proc = resolver_cliente_e_processo(driver, item)
+    if 'conhecimento' in fase_norm and 'liquidacao' not in fase_norm and 'execucao' not in fase_norm:
+        eh_hte = eh_processo_hte_api(client, id_proc, item=item) if (client and id_proc) else False
+        tem_sent = (
+            ultimo_ato_judicial_eh_sentenca_api(client, id_proc, antes_de_id=antes_de)
+            if (client and id_proc and eh_hte)
+            else False
+        )
+        if not (eh_hte and tem_sent):
+            logger.info('[CUSTAS_EXTI] %s: custas em Conhecimento sem HTE+Sentenca -> sem acao automatica', num_proc)
+            return True
+
     res_acordo = registrar_custas_acordo_api(client, id_proc) if (client and id_proc) else {'tem_acordo': False}
 
     if res_acordo.get('tem_acordo'):
@@ -1652,7 +1717,7 @@ def _eh_comprovante_deposito_judicial_liberacao(texto: str, item: Any = None) ->
 def executar_liberacao_comprovante_deposito(driver: Any, item: Any) -> bool:
     """Regra de Liberação (`Bruna Liberacao`):
     - Exige comprovante real de pagamento por depósito judicial (dados bancários ou valores bloqueados NÃO ensejam liberação).
-    - Exige localizar no processo ato judicial anterior determinando pagamento (homologação de cálculos, sentença/despacho de pagamento ou cobrança de valor remanescente).
+    - Exige localizar no processo ato judicial anterior determinando pagamento (homologação de cálculos, sentença/despacho de pagamento ou cobrança de valor remanescente), OU depósito judicial com anexo (`v2.5.110`).
     """
     from fluxos.peticao.api.contexto_api import (
         ato_anterior_determina_pagamento_api,
@@ -1663,8 +1728,12 @@ def executar_liberacao_comprovante_deposito(driver: Any, item: Any) -> bool:
     num_proc = getattr(item, 'numero_processo', '') or ''
     id_doc_str = str(getattr(item, 'id_item', '') or '').strip()
     antes_de = int(id_doc_str) if id_doc_str.isdigit() else None
+    meta_norm = normalizar_texto(
+        f"{getattr(item, 'tipo_peticao', '') or ''} {getattr(item, 'descricao', '') or ''}"
+    )
 
     client, id_proc = resolver_cliente_e_processo(driver, item)
+    txt_norm = ''
     if client and id_proc and id_doc_str:
         try:
             txt_pet = extrair_texto_documento_api(client, id_proc, id_doc_str, timeout=20, usar_ocr=False) or ''
@@ -1685,10 +1754,19 @@ def executar_liberacao_comprovante_deposito(driver: Any, item: Any) -> bool:
         else False
     )
     if not tem_comando_pgto:
-        logger.info('[LIBERACAO] %s: nenhum ato anterior determinando pagamento/calculos/remanescente -> sem acao automatica', num_proc)
-        return True
+        menciona_dep_judicial = (
+            'deposito judicial' in txt_norm
+            or 'guia de deposito judicial' in txt_norm
+            or 'deposito judicial' in meta_norm
+        )
+        tem_anexo = _peticao_tem_anexo(driver, item) if menciona_dep_judicial else False
+        if not (menciona_dep_judicial and tem_anexo is True):
+            logger.info('[LIBERACAO] %s: nenhum ato anterior determinando pagamento/calculos/remanescente nem deposito judicial com anexo -> sem acao automatica', num_proc)
+            return True
+        logger.info('[LIBERACAO] %s: deposito judicial com anexo (sem despacho previo de pagamento) -> Bruna Liberacao', num_proc)
+    else:
+        logger.info('[LIBERACAO] %s: comprovante de deposito judicial + comando anterior de pagamento -> Bruna Liberacao', num_proc)
 
-    logger.info('[LIBERACAO] %s: comprovante de deposito judicial + comando anterior de pagamento -> Bruna Liberacao', num_proc)
     return bool(_gigs('-1', '', 'Bruna Liberacao')(driver, item))
 
 
@@ -1776,8 +1854,63 @@ def executar_provgarantia_garantia_provisoria(driver, item) -> bool:
 executar_provgarantia_garantia_provisoria.__name__ = 'provgarantia_garantia_provisoria'
 
 
+_TERMOS_COMPROVANTE_CUSTAS_BLOQUEIO_ACORDO = (
+    'comprovante de pagamento das custas',
+    'comprovante de recolhimento de custas',
+    'pagamento das custas processuais',
+    'recolhimento das custas',
+)
+
+
+def _peticao_bloqueada_acordo_sentenca_ou_custas(driver: Any, item: Any) -> Optional[str]:
+    """Espelha guarda v2.5.111 do RoboPJE: bloqueia sentença/despacho de acordo ou HTE quando
+    trata de custas ou quando o último ato judicial assinado já é Sentença."""
+    desc_norm = normalizar_texto(getattr(item, 'descricao', '') or '') if item is not None else ''
+    if 'custas' in desc_norm:
+        return 'descricao_custas'
+    try:
+        from fluxos.peticao.api.contexto_api import (
+            extrair_texto_documento_api,
+            resolver_cliente_e_processo,
+            ultimo_ato_judicial_eh_sentenca_api,
+        )
+        client, id_proc = resolver_cliente_e_processo(driver, item)
+        id_doc_str = str(getattr(item, 'id_item', '') or '').strip()
+        antes_de = int(id_doc_str) if id_doc_str.isdigit() else None
+        if client and id_proc:
+            if ultimo_ato_judicial_eh_sentenca_api(client, id_proc, antes_de_id=antes_de):
+                return 'ultimo_ato_sentenca'
+            if id_doc_str:
+                txt = normalizar_texto(
+                    extrair_texto_documento_api(client, id_proc, id_doc_str, timeout=15, usar_ocr=False) or ''
+                )
+                if txt and any(t in txt for t in _TERMOS_COMPROVANTE_CUSTAS_BLOQUEIO_ACORDO):
+                    return 'texto_comprovante_custas'
+    except Exception as e:
+        logger.debug('[ACORDO_HOM] falha na guarda sentenca/custas: %s', e)
+    return None
+
+
+def executar_transacao_hte(driver: Any, item: Any) -> bool:
+    """Minuta Transação HTE (`ato_xphte`), bloqueando quando já houver Sentença ou se tratar de custas (v2.5.111)."""
+    from fluxos.peticao.api.contexto_api import executar_wrapper_ato
+
+    num_proc = getattr(item, 'numero_processo', '') or ''
+    motivo = _peticao_bloqueada_acordo_sentenca_ou_custas(driver, item)
+    if motivo:
+        logger.info('[HTE] %s: bloqueado (%s) -> sem acao (ato_xphte)', num_proc, motivo)
+        return True
+    if ato_xphte:
+        return executar_wrapper_ato(ato_xphte, driver)
+    return False
+
+
+executar_transacao_hte.__name__ = 'ato_xphte'
+
+
 def executar_homologacao_acordo_ou_hte(driver: Any, item: Any) -> bool:
     """Minuta Sentença de homologação de acordo:
+    - Bloqueia se o último ato judicial já for Sentença ou se a petição tratar de comprovante de custas (`v2.5.111`).
     - Se a classe judicial do processo for HTE -> `ato_de_hte` (Sentença, modelo 'de hte').
     - Caso contrário -> `ato_xpacopad` (Sentença, modelo 'xpacopad').
     """
@@ -1788,6 +1921,11 @@ def executar_homologacao_acordo_ou_hte(driver: Any, item: Any) -> bool:
     )
 
     num_proc = getattr(item, 'numero_processo', '') or ''
+    motivo = _peticao_bloqueada_acordo_sentenca_ou_custas(driver, item)
+    if motivo:
+        logger.info('[ACORDO_HOM] %s: bloqueado (%s) -> sem acao', num_proc, motivo)
+        return True
+
     client, id_proc = resolver_cliente_e_processo(driver, item)
     eh_hte = eh_processo_hte_api(client, id_proc, item=item)
     if eh_hte:
@@ -1805,6 +1943,79 @@ def executar_homologacao_acordo_ou_hte(driver: Any, item: Any) -> bool:
 
 
 executar_homologacao_acordo_ou_hte.__name__ = 'homologacao_acordo_ou_hte'
+
+
+_RE_CARTOES_TERMO = re.compile(
+    r'\b(?:operadoras?\s+de\s+cart(?:ao|oes)|maquininhas?|cielo|pagseguro|stone|getnet|mercado\s+pago)\b'
+)
+_CARTOES_TERMOS_BASE = (
+    'operadoras de cartao', 'operadora de cartao', 'operadoras de cartoes',
+    'maquininha', 'maquininhas', 'cielo', 'pagseguro', 'stone', 'getnet', 'mercado pago',
+)
+_CARTOES_VERBOS_PEDIDO = (
+    'oficio', 'oficie', 'expedicao', 'expedir', 'pesquisa', 'consulta',
+    'requer', 'solicita', 'pleiteia', 'pugna', 'penhora', 'bloqueio',
+)
+_CARTOES_EXCLUSAO_TEXTO = (
+    'respostas aos oficios',
+    'resposta ao oficio',
+    'resposta aos oficios',
+    'toma ciencia da resposta',
+    'complementacao da resposta ao oficio',
+    'aguarde o decurso do prazo de 30 dias',
+)
+_CARTOES_EXCLUSAO_DESPACHO = (
+    'aguarde-se resposta ao oficio',
+    'despacho com forca de oficio',
+    'nao esta amparada em convenio',
+)
+
+
+def _eh_pedido_oficio_cartoes(texto: str) -> bool:
+    """Espelha blindagem v2.5.99 (`pet_analise_cartoes`): exige operadora/maquininha no bloco de pedidos
+    próximo de pedido/ofício (200c) e exclui manifestações sobre resposta de ofício já expedido."""
+    if not texto:
+        return False
+    if any(x in texto for x in _CARTOES_EXCLUSAO_TEXTO):
+        return False
+    bloco_ped = _extrair_bloco_pedidos(texto)
+    if not _RE_CARTOES_TERMO.search(bloco_ped):
+        return False
+    return any(
+        _termo_proximo(bloco_ped, termo, _CARTOES_VERBOS_PEDIDO, max_dist=200)
+        for termo in _CARTOES_TERMOS_BASE
+        if termo in bloco_ped
+    )
+
+
+def executar_oficio_cartoes(driver: Any, item: Any) -> bool:
+    """Minuta `ato_cartao`, bloqueando se os últimos 3 despachos já determinaram ofício às operadoras
+    ou aguardar resposta (paridade RoboPJE v2.5.99)."""
+    from fluxos.peticao.api.contexto_api import (
+        executar_wrapper_ato,
+        resolver_cliente_e_processo,
+        ultimos_despachos_contem_api,
+    )
+
+    num_proc = getattr(item, 'numero_processo', '') or ''
+    client, id_proc = resolver_cliente_e_processo(driver, item)
+    id_doc_str = str(getattr(item, 'id_item', '') or '').strip()
+    antes_de = int(id_doc_str) if id_doc_str.isdigit() else None
+    if client and id_proc and ultimos_despachos_contem_api(
+        client,
+        id_proc,
+        _CARTOES_EXCLUSAO_DESPACHO,
+        antes_de_id=antes_de,
+        limite=3,
+    ):
+        logger.info('[CARTOES] %s: despacho recente ja expediu oficio / mandou aguardar resposta -> sem acao', num_proc)
+        return True
+    if ato_cartao:
+        return executar_wrapper_ato(ato_cartao, driver)
+    return False
+
+
+executar_oficio_cartoes.__name__ = 'ato_cartao'
 
 
 def _eh_contestacao_idpj(texto: str, item: Any = None) -> bool:
@@ -1852,7 +2063,8 @@ def _eh_pedido_idpj(texto: str, item: Any = None) -> bool:
 def _eh_juntada_jucesp_idpj(texto: str, item: Any = None) -> bool:
     """Identifica manifestação do exequente que referencia IDPJ e junta ficha JUCESP / dados de sócio / retificação
     de polo do IDPJ no bloco de pedidos (para confirmar se despacho anterior pediu ficha simplificada e disparar IDPJ).
-    Não intercepta petições que pedem pesquisas patrimoniais (CCS/INFOJUD/SISBAJUD/etc.)."""
+    Espelha v2.5.95: exige menção efetiva ao IDPJ ou JUCESP/retificação de polo no bloco de pedidos (não apenas histórico)
+    e não intercepta petições que pedem pesquisas patrimoniais (CCS/INFOJUD/SISBAJUD/etc.)."""
     if not texto or _eh_contestacao_idpj(texto, item=item):
         return False
     if not _RE_PEDIDO_IDPJ_INSTITUTO.search(texto):
@@ -1861,6 +2073,8 @@ def _eh_juntada_jucesp_idpj(texto: str, item: Any = None) -> bool:
     if extrair_pesquisas_pedidas(texto):
         return False
     bloco_ped = _extrair_bloco_pedidos(texto)
+    if not (_RE_PEDIDO_IDPJ_INSTITUTO.search(bloco_ped) or re.search(r'\b(?:ficha\s+(?:cadastral|simplificada|jucesp)|jucesp|junta\s+comercial|contrato\s+social|readequa\w*\s+(?:do\s+)?polo\s+passivo|retific\w*\s+(?:do\s+|o\s+)?polo\s+passivo)\b', bloco_ped)):
+        return False
     return bool(_RE_JUNTADA_JUCESP_IDPJ.search(bloco_ped))
 
 
@@ -2544,6 +2758,188 @@ def executar_contrarrazoes_conhecimento(driver: Any, item: Any = None) -> bool:
 executar_contrarrazoes_conhecimento.__name__ = 'contrarrazoes_conhecimento'
 
 
+_EXCLUSOES_AUDITORIA_POS_INDICACAO_MEIOS = (
+    'contrarrazoes',
+    'embargos a execucao',
+    'agravo de peticao',
+    'homologacao de acordo',
+    'extincao da execucao',
+    'comprovante de recolhimento de custas',
+    'deposito judicial',
+    'renuncia de mandato',
+    'renuncia ao mandato',
+    'contestacao ao idpj',
+)
+
+
+def _tentar_roteador_descricao_analise(
+    texto: str,
+    fase: str,
+    polo: str,
+    eh_reclamante: bool,
+    eh_perito: bool,
+    item: Any = None,
+    driver: Any = None,
+):
+    """Camada 1.5 (Ponto 1): usa `item.descricao` para priorizar o núcleo semântico confirmado
+    pelo texto cru antes da cascata linear cega de `_detectar_acao_analise`.
+    Retorna `(acao_encontrada, familias_afastadas)`."""
+    from fluxos.peticao.roteador_descricao import diagnosticar_nucleos_descricao
+
+    desc_raw = getattr(item, 'descricao', '') if item is not None else ''
+    if not desc_raw or eh_perito:
+        return None, frozenset()
+
+    diag = diagnosticar_nucleos_descricao(desc_raw, fase=fase, texto=texto)
+    if not diag.nucleos:
+        return None, frozenset()
+
+    em_exec = 'execucao' in fase
+    em_liq = 'liquidacao' in fase
+    em_conh = 'conhecimento' in fase
+
+    for nuc in diag.nucleos:
+        nid = nuc.id
+        if nid == 'acordo_descumprimento':
+            if _eh_pedido_descumprimento_acordo(texto) or any(
+                k in texto for k in ('descumprimento', 'inadimplemento', 'multa estipulada', 'execucao da multa', 'cobranca da multa', 'em atraso')
+            ):
+                if any(k in texto for k in ('atraso infimo', 'demora insignificante', 'atraso inferior a 5')) or bool(
+                    re.search(r'atraso\s+de\s+(?:[1-4]|um|dois|tres|quatro)\s+dias?', texto)
+                ):
+                    if ato_xpatr5:
+                        logger.info('[ROTEADOR_DESC] nucleo=%s -> ato_xpatr5', nid)
+                        return (_w(ato_xpatr5),), diag.familias_afastadas
+                logger.info('[ROTEADOR_DESC] nucleo=%s -> executar_acordo_descump_ou_iniciar_exec', nid)
+                return (executar_acordo_descump_ou_iniciar_exec,), diag.familias_afastadas
+
+        elif nid == 'custas_acordo':
+            if (em_liq or em_exec or em_conh) and _eh_juntada_custas(texto, item=item):
+                logger.info('[ROTEADOR_DESC] nucleo=%s -> executar_custas_exti_acordo', nid)
+                return (executar_custas_exti_acordo,), diag.familias_afastadas
+
+        elif nid == 'acordo_quitacao':
+            if (em_exec or em_liq) and _eh_comprovante_direto_acordo(texto, item=item):
+                logger.info('[ROTEADOR_DESC] nucleo=%s -> executar_comprovante_acordo_exti', nid)
+                return (executar_comprovante_acordo_exti,), diag.familias_afastadas
+
+        elif nid == 'acordo_homologacao':
+            desc_n = normalizar_texto(desc_raw)
+            if 'custas' not in desc_n and not any(t in texto for t in _TERMOS_COMPROVANTE_CUSTAS_BLOQUEIO_ACORDO):
+                if any(k in desc_n or k in texto for k in ('transacao extrajudicial', 'acordo extrajudicial')) and ato_xphte:
+                    logger.info('[ROTEADOR_DESC] nucleo=%s -> executar_transacao_hte', nid)
+                    return (executar_transacao_hte,), diag.familias_afastadas
+                if em_exec and 'acordo parcial' in (desc_n + ' ' + texto) and ato_xpacopar:
+                    logger.info('[ROTEADOR_DESC] nucleo=%s -> ato_xpacopar', nid)
+                    return (_w(ato_xpacopar),), diag.familias_afastadas
+                logger.info('[ROTEADOR_DESC] nucleo=%s -> executar_homologacao_acordo_ou_hte', nid)
+                return (executar_homologacao_acordo_ou_hte,), diag.familias_afastadas
+
+        elif nid == 'deposito_liberacao':
+            if em_exec and _eh_execucao_provisoria_garantia_integral(texto):
+                if driver is None or _eh_cumprimento_provisorio_sentenca_peticao(driver, item):
+                    logger.info('[ROTEADOR_DESC] nucleo=%s -> executar_provgarantia_garantia_provisoria', nid)
+                    return (executar_provgarantia_garantia_provisoria,), diag.familias_afastadas
+            if (em_exec or em_liq) and _eh_comprovante_deposito_judicial_liberacao(texto, item=item):
+                logger.info('[ROTEADOR_DESC] nucleo=%s -> executar_liberacao_comprovante_deposito', nid)
+                return (executar_liberacao_comprovante_deposito,), diag.familias_afastadas
+
+        elif nid == 'idpj_contestacao':
+            if em_exec and _eh_contestacao_idpj(texto, item=item) and ato_cont_idpj:
+                logger.info('[ROTEADOR_DESC] nucleo=%s -> ato_cont_idpj', nid)
+                return (_w(ato_cont_idpj),), diag.familias_afastadas
+
+        elif nid == 'idpj_pedido':
+            if em_exec and eh_reclamante and _eh_pedido_idpj(texto, item=item):
+                logger.info('[ROTEADOR_DESC] nucleo=%s -> executar_pedido_idpj_ou_jucesp', nid)
+                return (executar_pedido_idpj_ou_jucesp,), diag.familias_afastadas
+            if em_exec and eh_reclamante and _eh_juntada_jucesp_idpj(texto, item=item):
+                logger.info('[ROTEADOR_DESC] nucleo=%s -> executar_juntada_jucesp_idpj', nid)
+                return (executar_juntada_jucesp_idpj,), diag.familias_afastadas
+
+        elif nid == 'auditoria_pesquisas':
+            if em_exec and eh_reclamante:
+                if _eh_pedido_teimosinha(texto):
+                    logger.info('[ROTEADOR_DESC] nucleo=%s -> executar_teimosinha_ou_menos1ano', nid)
+                    return (executar_teimosinha_ou_menos1ano,), diag.familias_afastadas
+                from fluxos.peticao.auditoria_pesquisas import (
+                    eh_pedido_bloqueio_chave_pix_sisbajud,
+                    executar_pesquisa_patrimonial_auditada,
+                    extrair_pedido_penhora_veiculo,
+                    extrair_pesquisas_pedidas,
+                )
+                if (
+                    extrair_pesquisas_pedidas(texto, modo_contextual=True)
+                    or eh_pedido_bloqueio_chave_pix_sisbajud(texto)
+                    or extrair_pedido_penhora_veiculo(texto)[0]
+                ):
+                    logger.info('[ROTEADOR_DESC] nucleo=%s -> executar_pesquisa_patrimonial_auditada', nid)
+                    return (executar_pesquisa_patrimonial_auditada,), diag.familias_afastadas
+
+        elif nid == 'calculos_impugnacao':
+            if (em_liq or em_exec) and polo != 'ativo' and _eh_impugnacao_calculos_liq(texto, item=item):
+                logger.info('[ROTEADOR_DESC] nucleo=%s -> executar_impugnacao_calculos_liq', nid)
+                return (executar_impugnacao_calculos_liq,), diag.familias_afastadas
+
+        elif nid == 'calculos_apresentacao':
+            if (em_liq or em_exec) and _eh_apresentacao_calculos_contexto(texto, item=item):
+                if polo == 'passivo' and ato_concor:
+                    logger.info('[ROTEADOR_DESC] nucleo=%s -> executar_calculos_passivo', nid)
+                    return (executar_calculos_passivo,), diag.familias_afastadas
+                if contesta_calc:
+                    logger.info('[ROTEADOR_DESC] nucleo=%s -> _executar_contesta_calc_ctx', nid)
+                    return (_executar_contesta_calc_ctx,), diag.familias_afastadas
+                if ato_respcalc:
+                    logger.info('[ROTEADOR_DESC] nucleo=%s -> executar_calculos_resp', nid)
+                    return (executar_calculos_resp,), diag.familias_afastadas
+
+        elif nid == 'dilacao_prazo':
+            if em_exec and any(x in texto for x in ('pagamento', 'parcela')) and ato_dilacao_pgto:
+                logger.info('[ROTEADOR_DESC] nucleo=%s -> ato_dilacao_pgto', nid)
+                return (_w(ato_dilacao_pgto),), diag.familias_afastadas
+            if any(
+                x in texto
+                for x in (
+                    'dilacao curta', 'breve dilacao', '48 horas', '2 dias', 'dois dias', '3 dias',
+                    'tres dias', 'obrigacao de fazer', 'baixa na ctps', 'retificacao da ctps', 'entrega das guias',
+                )
+            ) and ato_xpdil:
+                logger.info('[ROTEADOR_DESC] nucleo=%s -> ato_xpdil', nid)
+                return (_w(ato_xpdil),), diag.familias_afastadas
+            if ato_dilacao:
+                logger.info('[ROTEADOR_DESC] nucleo=%s -> ato_dilacao', nid)
+                return (_w(ato_dilacao),), diag.familias_afastadas
+
+        elif nid == 'obrigacao_fazer':
+            if (em_liq or em_exec) and not re.search(r'\b(?:dilacao|prorrogacao|prazo\s+(?:suplementar|adicional))\b', texto) and ato_xpcobf:
+                logger.info('[ROTEADOR_DESC] nucleo=%s -> ato_xpcobf', nid)
+                return (_w(ato_xpcobf),), diag.familias_afastadas
+
+        elif nid == 'aditamento_inicial':
+            if em_conh and eh_reclamante:
+                logger.info('[ROTEADOR_DESC] nucleo=%s -> executar_aditamento_conhecimento', nid)
+                return (executar_aditamento_conhecimento,), diag.familias_afastadas
+
+        elif nid == 'justificativa_ausencia':
+            if em_conh and _eh_justificativa_ausencia(texto, item=item):
+                logger.info('[ROTEADOR_DESC] nucleo=%s -> executar_justificativa_ausencia', nid)
+                return (executar_justificativa_ausencia,), diag.familias_afastadas
+
+        elif nid == 'penhora_rosto_ou_oficio':
+            if em_exec:
+                if _eh_comprovacao_protocolo_rosto(texto):
+                    logger.info('[ROTEADOR_DESC] nucleo=%s -> ato_180 (rosto)', nid)
+                    return ((_gigs('1', '', 'xs sob 6'), _w(ato_180)) if ato_180 else (_gigs('1', '', 'xs sob 6'),)), diag.familias_afastadas
+                if 'penhora no rosto dos autos' in texto:
+                    logger.info('[ROTEADOR_DESC] nucleo=%s -> executar_penhora_rosto_ou_sobrest', nid)
+                    return (executar_penhora_rosto_ou_sobrest,), diag.familias_afastadas
+                if _eh_comprovacao_protocolo_oficio_aguardar(texto) and ato_ag_oficio30:
+                    logger.info('[ROTEADOR_DESC] nucleo=%s -> ato_ag_oficio30', nid)
+                    return (_w(ato_ag_oficio30),), diag.familias_afastadas
+
+    return None, diag.familias_afastadas
+
+
 def _detectar_acao_analise(texto: str, dados: _Dados, item: Any = None, driver: Any = None):
     if not texto:
         return None
@@ -2553,6 +2949,7 @@ def _detectar_acao_analise(texto: str, dados: _Dados, item: Any = None, driver: 
     em_conh = 'conhecimento' in fase
     polo = _polo(item) if item is not None else ''
     eh_reclamante = (polo == 'ativo') if item is not None else True
+    eh_perito = bool(getattr(item, 'eh_perito', False))
 
     if _RE_CONTRARRAZOES_PECA.search(texto) and 'interpor o presente recurso' not in texto[:1500]:
         if em_conh and 'contraminuta' not in texto[:1500]:
@@ -2560,8 +2957,15 @@ def _detectar_acao_analise(texto: str, dados: _Dados, item: Any = None, driver: 
         return None
     if _RE_ESPOLIO_TERMO.search(texto) and _RE_ESPOLIO_CONTEXTO_DADOS.search(texto):
         return None
-    if not getattr(item, 'eh_perito', False) and _RE_MANIF_ESCL_PERICIAIS_TEXTO.search(texto):
+    if not eh_perito and _RE_MANIF_ESCL_PERICIAIS_TEXTO.search(texto):
         return None
+
+    # Camada 1.5 (Ponto 1): Roteador Prioritário por Descrição
+    acao_desc, familias_afastadas = _tentar_roteador_descricao_analise(
+        texto, fase, polo, eh_reclamante, eh_perito, item=item, driver=driver
+    )
+    if acao_desc is not None:
+        return acao_desc
 
     if any(x in texto for x in ['exames medicos', 'exames complementares', 'possa concluir o laudo']):
         return (_w(ato_exames_perito),) if ato_exames_perito else None
@@ -2621,8 +3025,8 @@ def _detectar_acao_analise(texto: str, dados: _Dados, item: Any = None, driver: 
     if _eh_pedido_convenio(texto, r'\bcrc[\s\-]?jud\b'):
         return (_gigs("1", "", "xs serp"), _w(ato_serp)) if ato_serp else (_gigs("1", "", "xs serp"),)
 
-    if any(x in texto for x in ['operadoras de cartao', 'maquininhas', 'cielo', 'pagseguro', 'stone', 'getnet', 'mercado pago']) and em_exec:
-        return (_w(ato_cartao),) if ato_cartao else None
+    if em_exec and _eh_pedido_oficio_cartoes(texto):
+        return (executar_oficio_cartoes,) if ato_cartao else None
     if ('penhora no rosto' in texto or 'rosto dos autos' in texto) and em_exec:
         if _eh_comprovacao_protocolo_rosto(texto):
             return (_gigs('1', '', 'xs sob 6'), _w(ato_180)) if ato_180 else (_gigs('1', '', 'xs sob 6'),)
@@ -2726,12 +3130,12 @@ def _detectar_acao_analise(texto: str, dados: _Dados, item: Any = None, driver: 
         return 'flag_apagar'
     if em_conh and _eh_replica_ou_razoes_finais_texto(texto, item=item):
         return (executar_replica_ou_razoes_finais_apagar,)
-    if 'assistente tecnico' in texto:
+    if not eh_perito and 'assistente tecnico' in texto:
         if _eh_peticao_proprio_assistente(texto, item) or _despacho_admitiu_assistentes(driver, item):
             return None
         return (_gigs("1", "", "xs audx"), _w(ato_assistente)) if ato_assistente else (_gigs("1", "", "xs audx"),)
     em_liq = 'liquidacao' in fase
-    if (em_liq or em_exec) and _eh_juntada_custas(texto, item=item):
+    if (em_liq or em_exec or em_conh) and _eh_juntada_custas(texto, item=item):
         return (executar_custas_exti_acordo,)
     if (em_exec or em_liq) and _eh_comprovante_direto_acordo(texto, item=item):
         return (executar_comprovante_acordo_exti,)
@@ -2748,11 +3152,11 @@ def _detectar_acao_analise(texto: str, dados: _Dados, item: Any = None, driver: 
         return (executar_impugnacao_calculos_liq,)
     if (em_liq or em_exec) and _eh_apresentacao_calculos_contexto(texto, item=item):
         if polo == 'passivo' and ato_concor:
-            return (_w(ato_concor),)
+            return (executar_calculos_passivo,)
         if contesta_calc:
             return (_executar_contesta_calc_ctx,)
         if ato_respcalc:
-            return (_w(ato_respcalc),)
+            return (executar_calculos_resp,)
     if any(x in texto for x in ['juizo universal', 'habilitacao de credito', 'habilitacao do credito', 'certidao para habilitacao']):
         return (_w(ato_xpcju),) if ato_xpcju else None
     _RENUNCIA_PAR2_EXCLUSOES = (
@@ -2768,8 +3172,13 @@ def _detectar_acao_analise(texto: str, dados: _Dados, item: Any = None, driver: 
         return (_w(ato_xp765),) if ato_xp765 else None
     if any(x in texto for x in ['autos principais', 'processo principal']) and any(x in texto for x in ['suspens', 'sobrest', 'aguardar retorno']) and em_exec:
         return (_w(ato_xpsusp),) if ato_xpsusp else None
-    if any(x in texto for x in ['homologacao de transacao extrajudicial', 'transacao extrajudicial', 'acordo extrajudicial']) and not ('custas' in texto or 'habilitacao' in texto):
-        return (_w(ato_xphte),) if ato_xphte else None
+    _desc_it_norm = normalizar_texto(getattr(item, 'descricao', '') or '') if item is not None else ''
+    _eh_custas_bloqueio_acordo = (
+        'custas' in _desc_it_norm
+        or any(x in texto for x in _TERMOS_COMPROVANTE_CUSTAS_BLOQUEIO_ACORDO)
+    )
+    if any(x in texto for x in ['homologacao de transacao extrajudicial', 'transacao extrajudicial', 'acordo extrajudicial']) and not ('custas' in texto or 'habilitacao' in texto or _eh_custas_bloqueio_acordo):
+        return (executar_transacao_hte,) if ato_xphte else None
     if any(x in texto for x in ['acordo parcial', 'homologacao parcial do acordo', 'homologacao de acordo parcial']) and em_exec:
         return (_w(ato_xpacopar),) if ato_xpacopar else None
     if any(x in texto for x in [
@@ -2779,7 +3188,7 @@ def _detectar_acao_analise(texto: str, dados: _Dados, item: Any = None, driver: 
         'ratificacao do acordo',
         'ratificacao de acordo',
         'ratifica o acordo',
-    ]) and not any(
+    ]) and not _eh_custas_bloqueio_acordo and not any(
         x in texto for x in ['parcial', 'extrajudicial', 'descumprimento', 'inadimplemento']
     ):
         return (executar_homologacao_acordo_ou_hte,)
@@ -2815,6 +3224,18 @@ def _detectar_acao_analise(texto: str, dados: _Dados, item: Any = None, driver: 
         return (_w(ato_xprena),) if ato_xprena else None
     if any(x in texto for x in ['art. 836', 'art 836', 'questao ja decidida', 'materia ja decidida']):
         return (_w(ato_xp836),) if ato_xp836 else None
+
+    # Fallback contextual em Execução (Ponto 2): petição do exequente sem regra específica
+    # após despacho anterior de indicação (ou reiteração) de meios -> Auditoria de Execução contextual.
+    if (
+        em_exec
+        and eh_reclamante
+        and not eh_perito
+        and 'auditoria_pesquisas' not in familias_afastadas
+        and not any(exc in texto for exc in _EXCLUSOES_AUDITORIA_POS_INDICACAO_MEIOS)
+    ):
+        from fluxos.peticao.auditoria_pesquisas import executar_auditoria_pos_indicacao_meios
+        return (executar_auditoria_pos_indicacao_meios,)
     return None
 
 
@@ -3031,8 +3452,14 @@ def _regras(item, driver=None):
     f      = _nfase(item)
     polo   = _polo(item)
     perito = getattr(item, 'eh_perito', False)
+    parte_n = normalizar_texto(getattr(item, 'parte', '') or '')
+    eh_interno_juizo = (
+        tipo.startswith('planilha de atualizacao')
+        or any(p in parte_n for p in ('servidor', 'magistrado', 'juiz', 'diretor de secretaria', 'assessor'))
+    )
 
     return [
+        ('ignorar',  eh_interno_juizo,                                                                      None),
         ('ignorar',  'embargos de declaracao' in tipo,                                                      None),
         ('execucao_direta', 'conhecimento' in f and any(x in tipo or x in desc for x in ('contrarrazoes', 'contra-razoes', 'contra razoes')), (executar_contrarrazoes_conhecimento,)),
         ('ignorar',  any(x in tipo or x in desc for x in ('contrarrazoes', 'contra-razoes', 'contra razoes')), None),
@@ -3061,7 +3488,7 @@ def _regras(item, driver=None):
         ('execucao_direta', 'embargos a execucao' in tipo and 'execucao' in f and ato_emb_exec,                        (_w(ato_emb_exec),)),
         ('execucao_direta', 'recurso ordinario' in tipo and 'conhecimento' in f and polo in ('ativo', 'passivo'), (executar_recurso_ordinario,)),
         ('execucao_direta', 'habilitacao' in tipo and callable(checar_habilitacao),        (lambda driver, item: checar_habilitacao(item, driver),)),
-        ('execucao_direta', ('ratificacao do acordo' in desc or ('ratifica' in desc and 'acordo' in desc)) and (ato_xpacopad or ato_de_hte or ato_homacordo), (executar_homologacao_acordo_ou_hte,)),
+        ('execucao_direta', ('ratificacao do acordo' in desc or ('ratifica' in desc and 'acordo' in desc)) and 'custas' not in desc and (ato_xpacopad or ato_de_hte or ato_homacordo), (executar_homologacao_acordo_ou_hte,)),
         ('execucao_direta', 'desistencia' in tipo and 'conhecimento' in f and ato_desistencia, (_w(ato_desistencia),)),
         ('execucao_direta', ('emenda' in tipo or 'aditamento' in tipo or 'aditamento' in desc or 'emenda a inicial' in desc or 'emenda da inicial' in desc) and 'conhecimento' in f and (ato_inicialsub or ato_aditamento), (executar_aditamento_conhecimento,)),
         ('execucao_direta', tipo == 'acordo' and 'ratificacao do acordo' not in desc and not ('ratifica' in desc and 'acordo' in desc) and ato_ratificar_acordo, (_w(ato_ratificar_acordo),)),
@@ -3070,8 +3497,8 @@ def _regras(item, driver=None):
         ('execucao_direta', 'simba' in desc and ato_naosimba,                                              (_w(ato_naosimba),)),
         ('execucao_direta', ('teimosinha' in desc or 'sisbajud' in desc) and not any(x in desc for x in ['suspens', 'cancel', 'revog', 'flexibiliz', 'desbloque']) and ato_teim, (executar_teimosinha_ou_menos1ano,)),
         ('execucao_direta', 'recurso adesivo' in tipo and ato_adesivo,                                   (_w(ato_adesivo),)),
-        ('execucao_direta', 'apresentacao de calculos' in tipo and polo == 'passivo' and ('liquidacao' in f or 'execucao' in f) and ato_concor, (_w(ato_concor),)),
-        ('execucao_direta', 'calculos' in tipo and (contesta_calc or ato_respcalc),                                           (lambda driver, item: contesta_calc(item, driver),) if contesta_calc else (_w(ato_respcalc),) if ato_respcalc else None),
+        ('execucao_direta', 'apresentacao de calculos' in tipo and polo == 'passivo' and ('liquidacao' in f or 'execucao' in f) and ato_concor, (executar_calculos_passivo,)),
+        ('execucao_direta', 'calculos' in tipo and 'planilha de atualizacao' not in tipo and (contesta_calc or ato_respcalc), (executar_calculos_contesta,)),
         ('execucao_direta', ('contestacao' in tipo or 'impugnacao' in tipo) and polo == 'passivo' and 'execucao' in f and 'idpj' in desc and ato_cont_idpj, (_w(ato_cont_idpj),)),
         ('execucao_direta', 'desconsideracao da personalidade' in tipo and polo == 'ativo' and 'execucao' in f and (ato_idpjgeral or ato_jucesp), (executar_pedido_idpj_ou_jucesp,)),
         ('execucao_direta', 'assistente' in tipo,                                         (executar_assistente_tecnico_condicional,)),
@@ -3079,12 +3506,12 @@ def _regras(item, driver=None):
         ('execucao_direta', _cond_impugnacao_liq(item, driver=driver) and ato_concor,                                 (_w(ato_concor),)),
         ('execucao_direta', 'caged' in desc,                                              (_gigs("-1", "", "xs pec"), _w(ato_prevjud)) if ato_prevjud else (_gigs("-1", "", "xs pec"),)),
         ('execucao_direta', 'concordancia' in desc and 'liquidacao' in f,               (_gigs("1", "Silas", "Homologacao"),)),
-        ('execucao_direta', ('liquidacao' in f or 'execucao' in f) and 'custas' in desc, (executar_custas_exti_acordo,)),
+        ('execucao_direta', ('liquidacao' in f or 'execucao' in f or 'conhecimento' in f) and 'custas' in desc and not any(x in desc for x in ('isencao de custas', 'dispensa de custas')), (executar_custas_exti_acordo,)),
         ('execucao_direta', ('liquidacao' in f or 'execucao' in f) and _eh_desc_comprovante_acordo(desc), (executar_comprovante_acordo_exti,)),
-        ('execucao_direta', bool(re.search(r'comprovante|deposito|pagamento|guia', desc)) and not any(x in desc for x in ('dados bancarios', 'bloqueio', 'bloqueado', 'alvara')) and not (('liquidacao' in f or 'execucao' in f) and ('custas' in desc or _eh_desc_comprovante_acordo(desc))), (executar_liberacao_comprovante_deposito,)),
+        ('execucao_direta', bool(re.search(r'comprovante|deposito|pagamento|guia', desc)) and not any(x in desc for x in ('dados bancarios', 'bloqueio', 'bloqueado', 'alvara', 'custas')) and not (('liquidacao' in f or 'execucao' in f) and ('custas' in desc or _eh_desc_comprovante_acordo(desc))), (executar_liberacao_comprovante_deposito,)),
         ('execucao_direta', any(x in desc for x in ['certidao de credito', 'juizo universal', 'habilitacao de credito', 'habilitacao do credito']) and ato_xpcju, (_w(ato_xpcju),)),
         ('execucao_direta', any(x in desc for x in ['adiamento de audiencia', 'adiamento da audiencia', 'redesignacao de audiencia', 'redesignacao da audiencia']) and 'conhecimento' in f and ato_xp765, (_w(ato_xp765),)),
-        ('execucao_direta', (any(x in desc for x in ['transacao extrajudicial', 'acordo extrajudicial']) or 'transacao extrajudicial' in tipo) and ato_xphte, (_w(ato_xphte),)),
+        ('execucao_direta', (any(x in desc for x in ['transacao extrajudicial', 'acordo extrajudicial']) or 'transacao extrajudicial' in tipo) and 'custas' not in desc and ato_xphte, (executar_transacao_hte,)),
         ('execucao_direta', 'acordo parcial' in desc and 'execucao' in f and ato_xpacopar, (_w(ato_xpacopar),)),
         ('execucao_direta', 'obrigacao de fazer' in desc and not any(x in desc for x in ('dilacao', 'prorrogacao')) and ('liquidacao' in f or 'execucao' in f) and ato_xpcobf, (_w(ato_xpcobf),)),
         ('execucao_direta', 'documento novo' in desc and 'conhecimento' in f and polo == 'ativo' and ato_xpdocrda, (_w(ato_xpdocrda),)),

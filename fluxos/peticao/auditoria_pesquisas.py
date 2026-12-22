@@ -995,9 +995,14 @@ def _extrair_sentenca_ao_redor(texto: str, start: int, end: int, max_dist: int =
 def extrair_pesquisas_pedidas(
     texto_peticao: str,
     catalogo: Optional[list[ConfigPesquisaMonitorada]] = None,
+    *,
+    modo_contextual: bool = False,
 ) -> list[str]:
     """Extrai quais pesquisas do catálogo estão efetivamente sendo PEDIDAS na petição
-    (excluindo menções de histórico, suspensão, chave PIX isolada ou ressalvas 'sem prejuízo' / 'já deferidas')."""
+    (excluindo menções de histórico, suspensão, chave PIX isolada ou ressalvas 'sem prejuízo' / 'já deferidas').
+    Quando `modo_contextual=True` (pós-despacho de indicação de meios), se o bloco formal de pedidos não
+    encontrar nada, faz uma segunda passagem sobre o texto completo aceitando menções válidas fora de
+    negações/menções descritivas."""
     if not texto_peticao:
         return []
     from fluxos.peticao.regras_execucao import _extrair_bloco_pedidos
@@ -1006,44 +1011,55 @@ def extrair_pesquisas_pedidas(
     texto_norm = normalizar_texto(texto_peticao)
     bloco = _extrair_bloco_pedidos(texto_norm)
 
-    pedidas: list[str] = []
-    for cfg in cats:
-        if not cfg.ativa:
-            continue
-        encontrou_pedido = False
-        for pat in cfg.termos_peticao:
-            for m in re.finditer(pat, bloco):
-                sentenca = _extrair_sentenca_ao_redor(bloco, m.start(), m.end(), max_dist=200)
-                if _RE_NEGACAO_PEDIDO_PESQ.search(sentenca):
-                    continue
-                if _RE_MENCAO_DESCRITIVA_BASES_PESQ.search(sentenca):
-                    continue
-                if cfg.id == 'sisbajud' and _RE_CHAVE_PIX.search(sentenca) and not _RE_TEIMOSINHA_EXPLICITA.search(sentenca):
-                    continue
-                if cfg.id == 'renajud' and _RE_RENAJUD_CONSTRICAO_CONCRETA.search(sentenca):
-                    # Pedido concreto de restrição/penhora sobre veículo já localizado não é reiteração de pesquisa RENAJUD
-                    continue
-                if cfg.id == 'arisp' and _RE_ARISP_PENHORA_CONCRETA.search(sentenca):
-                    # Pedido concreto de penhora de imóvel já localizado na ARISP não é nova consulta ARISP
-                    continue
-                if cfg.id == 'infojud' and _RE_INFOJUD_REFERENCIA_EXISTENTE.search(sentenca):
-                    # Menção aos dados já obtidos da e-Financeira/INFOJUD como fundamento de outro pedido não é nova pesquisa INFOJUD
-                    continue
-                if cfg.id == 'sisbajud':
-                    if _RE_VERBO_PEDIDO_PESQ.search(sentenca):
+    def _varrer(alvo: str, exigir_verbo: bool) -> list[str]:
+        encontradas: list[str] = []
+        for cfg in cats:
+            if not cfg.ativa:
+                continue
+            encontrou_pedido = False
+            for pat in cfg.termos_peticao:
+                for m in re.finditer(pat, alvo):
+                    sentenca = _extrair_sentenca_ao_redor(alvo, m.start(), m.end(), max_dist=200)
+                    if _RE_NEGACAO_PEDIDO_PESQ.search(sentenca):
+                        continue
+                    if _RE_MENCAO_DESCRITIVA_BASES_PESQ.search(sentenca):
+                        continue
+                    if cfg.id == 'sisbajud' and _RE_CHAVE_PIX.search(sentenca) and not _RE_TEIMOSINHA_EXPLICITA.search(sentenca):
+                        continue
+                    if cfg.id == 'renajud' and _RE_RENAJUD_CONSTRICAO_CONCRETA.search(sentenca):
+                        # Pedido concreto de restrição/penhora sobre veículo já localizado não é reiteração de pesquisa RENAJUD
+                        continue
+                    if cfg.id == 'arisp' and _RE_ARISP_PENHORA_CONCRETA.search(sentenca):
+                        # Pedido concreto de penhora de imóvel já localizado na ARISP não é nova consulta ARISP
+                        continue
+                    if cfg.id == 'infojud' and _RE_INFOJUD_REFERENCIA_EXISTENTE.search(sentenca):
+                        # Menção aos dados já obtidos da e-Financeira/INFOJUD como fundamento de outro pedido não é nova pesquisa INFOJUD
+                        continue
+                    if not exigir_verbo:
                         encontrou_pedido = True
                         break
-                    continue
-                ini = max(0, m.start() - 220)
-                fim = min(len(bloco), m.end() + 220)
-                trecho = bloco[ini:fim]
-                if _RE_VERBO_PEDIDO_PESQ.search(trecho):
-                    encontrou_pedido = True
+                    if cfg.id == 'sisbajud':
+                        if _RE_VERBO_PEDIDO_PESQ.search(sentenca):
+                            encontrou_pedido = True
+                            break
+                        continue
+                    ini = max(0, m.start() - 220)
+                    fim = min(len(alvo), m.end() + 220)
+                    trecho = alvo[ini:fim]
+                    if _RE_VERBO_PEDIDO_PESQ.search(trecho):
+                        encontrou_pedido = True
+                        break
+                if encontrou_pedido:
                     break
             if encontrou_pedido:
-                break
-        if encontrou_pedido:
-            pedidas.append(cfg.id)
+                encontradas.append(cfg.id)
+        return encontradas
+
+    pedidas = _varrer(bloco, exigir_verbo=True)
+    if not pedidas and modo_contextual:
+        pedidas = _varrer(texto_norm, exigir_verbo=True)
+        if not pedidas:
+            pedidas = _varrer(texto_norm, exigir_verbo=False)
     return pedidas
 
 
@@ -1628,6 +1644,8 @@ def executar_pesquisa_patrimonial_auditada(
     driver: Any,
     item: Any,
     texto_peticao: Optional[str] = None,
+    *,
+    modo_contextual: bool = False,
 ) -> bool:
     """Executa a auditoria na timeline, injeta relatório tagueado pós-Vistos, cria GIGS e minuta despacho."""
     from atos.wrappers_ato import (
@@ -1648,10 +1666,11 @@ def executar_pesquisa_patrimonial_auditada(
     )
     from fluxos.peticao.api.contexto_api import (
         executar_wrapper_ato,
-        extrair_texto_peticao_via_api,
+        extrair_texto_peticao_com_anexos_api,
         resolver_cliente_e_processo,
     )
     from fluxos.peticao.core.extracao import criar_gigs
+    from pje_api.gigs import criar_comentario_api
 
     num_proc = getattr(item, 'numero_processo', '') or ''
     client, id_proc = resolver_cliente_e_processo(driver, item)
@@ -1670,14 +1689,14 @@ def executar_pesquisa_patrimonial_auditada(
     if not texto:
         id_doc_pet = str(getattr(item, 'id_item', '') or '').strip()
         if id_doc_pet:
-            texto = extrair_texto_peticao_via_api(client, id_proc, id_doc_pet) or ''
+            texto = extrair_texto_peticao_com_anexos_api(client, id_proc, id_doc_pet) or ''
 
     catalogo = carregar_catalogo_pesquisas()
-    pedidas = extrair_pesquisas_pedidas(texto or '', catalogo)
+    pedidas = extrair_pesquisas_pedidas(texto or '', catalogo, modo_contextual=modo_contextual)
     pede_pix = eh_pedido_bloqueio_chave_pix_sisbajud(texto or '')
     pede_penh_veic, _ = extrair_pedido_penhora_veiculo(texto or '')
     if not pedidas and not pede_pix and not pede_penh_veic:
-        logger.info('[AUD_PESQ] %s: nenhuma pesquisa/penhora de veiculo identificada nos pedidos', num_proc)
+        logger.info('[AUD_PESQ] %s: nenhuma pesquisa/penhora de veiculo identificada nos pedidos (contextual=%s)', num_proc, modo_contextual)
         return False
 
     auditoria = auditar_pesquisas_timeline_api(client, id_proc, catalogo)
@@ -1737,6 +1756,17 @@ def executar_pesquisa_patrimonial_auditada(
     except Exception as e:
         logger.debug('[AUD_PESQ] %s: falha ao listar GIGS existentes: %s', num_proc, e)
 
+    try:
+        coms_atuais = client.comentarios_gigs(id_proc) if hasattr(client, 'comentarios_gigs') else None
+        for com in coms_atuais or []:
+            if not isinstance(com, dict):
+                continue
+            obs_com = normalizar_texto(str(com.get('descricao') or com.get('observacao') or '')).strip()
+            if obs_com:
+                gigs_existentes_norm.add(obs_com)
+    except Exception as e:
+        logger.debug('[AUD_PESQ] %s: falha ao listar comentarios GIGS existentes: %s', num_proc, e)
+
     acoes_gigs = decisao.gigs_acoes
     if not acoes_gigs and (decisao.gigs_obs or decisao.gigs_extras):
         acoes_gigs = tuple(('1', '', g) for g in (decisao.gigs_obs, *decisao.gigs_extras) if g)
@@ -1746,7 +1776,13 @@ def executar_pesquisa_patrimonial_auditada(
             logger.info('[AUD_PESQ] %s: GIGS %r ja existe em aberto no processo — pulado', num_proc, obs_gigs)
             continue
         try:
-            criar_gigs(driver, dias_gigs, resp_gigs, obs_gigs)
+            eh_comentario = (not str(dias_gigs or '').strip()) and (not str(resp_gigs or '').strip())
+            if eh_comentario:
+                res_com = criar_comentario_api(client, obs_gigs, id_processo=id_proc)
+                if not res_com.get('ok'):
+                    logger.warning('[AUD_PESQ] %s: falha ao criar comentario GIGS %s: %s', num_proc, obs_gigs, res_com.get('error'))
+            else:
+                criar_gigs(driver, dias_gigs, resp_gigs, obs_gigs)
             gigs_existentes_norm.add(obs_norm)
         except Exception as e:
             logger.warning('[AUD_PESQ] %s: falha ao criar GIGS %s: %s', num_proc, obs_gigs, e)
@@ -1775,3 +1811,34 @@ def executar_pesquisa_patrimonial_auditada(
 
 
 executar_pesquisa_patrimonial_auditada.__name__ = 'auditoria_pesquisas_patrimoniais'
+
+
+def executar_auditoria_pos_indicacao_meios(
+    driver: Any,
+    item: Any,
+    texto_peticao: Optional[str] = None,
+) -> bool:
+    """Fallback contextual em Execução (Ponto 2):
+    Quando nenhuma regra específica casou para petição do exequente, verifica se algum dos últimos 2
+    despachos/decisões na timeline determinou indicação (ou reiteração) de meios eficazes; em caso
+    positivo, aciona a auditoria de execução em `modo_contextual=True`."""
+    from fluxos.peticao.contexto_processual import ContextoProcessual
+
+    num_proc = getattr(item, 'numero_processo', '') or ''
+    ctx = ContextoProcessual.criar(driver, item, texto=texto_peticao or '')
+    if not ctx.client or not ctx.id_proc:
+        logger.debug('[AUD_MEIOS] %s: cliente/id_proc indisponivel -> sem acao', num_proc)
+        return True
+    if not ctx.despacho_anterior_eh_indicacao_meios(qtd=2):
+        logger.info('[AUD_MEIOS] %s: despacho anterior nao e de indicacao de meios -> sem acao', num_proc)
+        return True
+    logger.info('[AUD_MEIOS] %s: despacho anterior de indicacao de meios confirmado -> acionando auditoria contextual', num_proc)
+    return executar_pesquisa_patrimonial_auditada(
+        driver,
+        item,
+        texto_peticao=texto_peticao,
+        modo_contextual=True,
+    )
+
+
+executar_auditoria_pos_indicacao_meios.__name__ = 'auditoria_pos_indicacao_meios'

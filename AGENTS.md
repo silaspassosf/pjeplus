@@ -40,8 +40,9 @@ Objetivo: entregar edições reais rápido, sem loop de exploração.
   4. Criar e enviar a tag de release correspondente (`git tag v<versao> && git push origin v<versao>`) para disparar o GitHub Actions (`release.yml`) e publicar `robopje.user.js` no GitHub Release.
   - Não considerar a alteração em `RoboPJE/` concluída sem bump + validação + commit + push + tag de release.
 
-## Subagentes de pesquisa
-- Sempre que delegar pesquisa ou exploração de código via `invoke_subagent`, usar um modelo menor (`Model: "flash"` para pesquisas gerais ou `"flash_lite"` para buscas simples/rápidas), reservando o modelo principal para síntese, planejamento e edição.
+## Subagentes de pesquisa e economia de recursos
+- **Sem DSH por padrão:** usar os próprios subagentes do Antigravity (`invoke_subagent`) em vez do DeepSeek Harness (`/dsh`), salvo pedido explícito do usuário.
+- **Hierarquia de modelos (preferir Helium):** quando o modelo principal (**Neon** em esforço alto) estiver atuando em planejamento, arquitetura e edição, delegar pesquisas, leituras amplas de logs/backups e exploração de código preferencialmente para subagentes **Helium (`Model: "flash_lite"`)** — mais eficiente — recorrendo a **Hydrogen (`Model: "flash"`)** apenas quando necessário.
 
 ## Estilo
 - Português do Brasil, direto, sem preâmbulo.
